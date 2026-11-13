@@ -1,10 +1,16 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { buildUberQuotePayload, cancelUberDelivery, createUberDelivery, createUberDeliveryQuote, getUberDelivery, listUberDeliveries, UberDirectApiError, UberDirectConfigError, normalizeUberAddress, verifyUberWebhookSignature, verifyUberWebhookSignatureForSecret } from "../uberDirect";
+import { buildUberQuotePayload, cancelUberDelivery, createUberDelivery, createUberDeliveryQuote, getUberDelivery, listUberDeliveries, UberDirectApiError, UberDirectConfigError, normalizeUberAddress, normalizeUberPhone, verifyUberWebhookSignature, verifyUberWebhookSignatureForSecret } from "../uberDirect";
 import { validateUberQuoteSettings } from "../uberDirectConfig";
 import { logger } from "../logger";
 
 describe("Uber Direct security boundaries", () => {
+  it("normalizes saved US profile phone formats to provider E.164", () => {
+    expect(normalizeUberPhone("(310) 555-0123")).toBe("+13105550123");
+    expect(normalizeUberPhone("1-310-555-0123")).toBe("+13105550123");
+    expect(normalizeUberPhone("+44 20 7946 0958")).toBe("+442079460958");
+  });
+
   it("builds the reviewed quote shape with synthetic server-owned values and exact provider types", () => {
     const payload = buildUberQuotePayload({
       pickupAddress: "100 Synthetic Pickup Way, Fixture City, CA 90001",

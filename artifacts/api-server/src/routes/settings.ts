@@ -101,6 +101,7 @@ async function ensureAdminSettingsSchema(): Promise<void> {
     sql`ALTER TABLE "admin_settings" ADD COLUMN IF NOT EXISTS "privacy_blur_on_background" boolean NOT NULL DEFAULT true`,
     sql`ALTER TABLE "admin_settings" ADD COLUMN IF NOT EXISTS "privacy_print_blocking_enabled" boolean NOT NULL DEFAULT true`,
     sql`ALTER TABLE "admin_settings" ADD COLUMN IF NOT EXISTS "privacy_protected_roles" text[] NOT NULL DEFAULT ARRAY['user','csr','supervisor','admin','global_admin']::text[]`,
+    sql`ALTER TABLE "admin_settings" ADD COLUMN IF NOT EXISTS "screen_privacy_mode" text NOT NULL DEFAULT 'off'`,
     sql`ALTER TABLE "admin_settings" ADD COLUMN IF NOT EXISTS "customer_disclaimer_text" text NOT NULL DEFAULT 'Before using MyOrder.fun, you confirm that you are authorized to access this customer account, that the information you provide is accurate, and that you agree to follow all applicable terms, privacy, ordering, pickup, and payment policies.'`,
     sql`ALTER TABLE "admin_settings" ADD COLUMN IF NOT EXISTS "customer_disclaimer_version" integer NOT NULL DEFAULT 1`,
     sql`CREATE TABLE IF NOT EXISTS "customer_disclaimer_acceptances" ("id" serial PRIMARY KEY, "tenant_id" integer NOT NULL REFERENCES "tenants"("id"), "user_id" integer NOT NULL REFERENCES "users"("id"), "disclaimer_version" integer NOT NULL, "accepted_at" timestamp with time zone NOT NULL DEFAULT now())`,
@@ -159,6 +160,7 @@ function mapSettings(s: typeof adminSettingsTable.$inferSelect) {
     privacyBlurOnBackground: s.privacyBlurOnBackground ?? true,
     privacyPrintBlockingEnabled: s.privacyPrintBlockingEnabled ?? true,
     privacyProtectedRoles: s.privacyProtectedRoles ?? ["user", "csr", "supervisor", "admin", "global_admin"],
+    screenPrivacyMode: (["off", "sensitive", "all"] as const).includes(s.screenPrivacyMode as "off" | "sensitive" | "all") ? s.screenPrivacyMode : "off",
     customerDisclaimerText: s.customerDisclaimerText,
     customerDisclaimerVersion: s.customerDisclaimerVersion ?? 1,
     updatedAt: s.updatedAt,
@@ -537,6 +539,7 @@ router.put("/admin/settings", requirePermission("settings.manage_tenant"), requi
     "receiptLineNameMode", "salesTaxMode", "salesTaxRate", "cashDiscountEnabled", "cashDiscountType", "cashDiscountValue",
     "privacyModeEnabled", "sensitiveScreensProtectionEnabled", "watermarkSensitiveScreens",
     "privacyBlurOnBackground", "privacyPrintBlockingEnabled", "privacyProtectedRoles",
+    "screenPrivacyMode",
   ];
   const body = (req.body ?? {}) as Record<string, unknown>;
   const update: Record<string, unknown> = {};
@@ -587,6 +590,10 @@ router.put("/admin/settings", requirePermission("settings.manage_tenant"), requi
     }
     update.cashDiscountValue = String(value);
   }
+  if (body.screenPrivacyMode !== undefined && !["off", "sensitive", "all"].includes(String(body.screenPrivacyMode))) {
+    res.status(400).json({ error: "screenPrivacyMode must be off, sensitive, or all" });
+    return;
+  }
   if (body.orderRoutingRule !== undefined) {
     if (typeof body.orderRoutingRule !== "string" || !(ROUTING_RULES as readonly string[]).includes(body.orderRoutingRule)) {
       res.status(400).json({ error: `orderRoutingRule must be one of ${ROUTING_RULES.join(", ")}` });
@@ -635,6 +642,7 @@ router.put("/admin/settings", requirePermission("settings.manage_tenant"), requi
     .returning();
   const financialFields = Object.keys(update).filter(key => ["salesTaxMode", "salesTaxRate", "cashDiscountEnabled", "cashDiscountType", "cashDiscountValue"].includes(key));
   if (financialFields.length) await writeAuditLog({ actorId: req.dbUser!.id, actorEmail: req.dbUser!.email, actorRole: req.dbUser!.role, tenantId: updated.tenantId, action: "settings.financial_rules.updated", resourceType: "admin_settings", resourceId: String(updated.id), metadata: { fields: financialFields }, ipAddress: req.ip });
+  if (Object.prototype.hasOwnProperty.call(update, "screenPrivacyMode")) await writeAuditLog({ actorId: req.dbUser!.id, actorEmail: req.dbUser!.email, actorRole: req.dbUser!.role, tenantId: updated.tenantId, action: "privacy.screen_policy_updated", resourceType: "admin_settings", resourceId: String(updated.id), metadata: { previousMode: existing.screenPrivacyMode ?? "off", mode: updated.screenPrivacyMode ?? "off" }, ipAddress: req.ip });
   res.json(mapSettings(updated));
 });
 

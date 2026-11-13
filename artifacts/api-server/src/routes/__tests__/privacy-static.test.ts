@@ -20,6 +20,7 @@ describe("privacy protection implementation", () => {
   const sensitiveScreen = platformSrc("components/privacy/SensitiveScreen.tsx");
   const css = platformSrc("index.css");
   const app = platformSrc("App.tsx");
+  const settingsPage = platformSrc("pages/admin/settings-page.tsx");
 
   it("derives privacy event user, role, and tenant from req.dbUser only", () => {
     expect(privacyRoute).toContain("router.use(requireAuth, loadDbUser, requireDbUser, requireApproved)");
@@ -37,10 +38,12 @@ describe("privacy protection implementation", () => {
   });
 
   it("tenant-scopes privacy settings and restricts updates to admins", () => {
-    expect(privacyRoute).toContain('router.put("/admin/privacy-settings", requireRole("admin", "global_admin")');
+    expect(privacyRoute).toContain('router.put("/admin/privacy-settings", requireRole("admin", "global_admin"), requirePermission("settings.manage_tenant")');
     expect(privacyRoute).toContain("const tenantId = req.dbUser!.tenantId");
     expect(privacyRoute).toContain("where(eq(adminSettingsTable.tenantId, tenantId))");
     expect(privacyRoute).not.toMatch(/req\.body\.(tenant|tenantId|company|companyId)/);
+    expect(privacyRoute).toContain("and(eq(adminSettingsTable.id, existing.id), eq(adminSettingsTable.tenantId, tenantId))");
+    expect(privacyRoute).toContain('screenPrivacyMode: z.enum(["off", "sensitive", "all"])');
   });
 
   it("protects sensitive routes without relying on route inventory comments", () => {
@@ -67,5 +70,13 @@ describe("privacy protection implementation", () => {
     expect(sensitiveScreen).toContain("function maskEmail");
     expect(sensitiveScreen).toContain("maskEmail(userEmail)");
     expect(sensitiveScreen).not.toMatch(/\[userEmail \|\| "unknown user"/);
+  });
+
+  it("ships default-off tenant capture policy choices and accurate limitations", () => {
+    expect(settingsPage).toContain('screenPrivacyMode: "off"');
+    expect(settingsPage).toContain('value="sensitive"');
+    expect(settingsPage).toContain('value="all"');
+    expect(settingsPage).toContain("screenCaptureDetectionLimitation");
+    expect(app).toContain("shouldProtectScreen(screenPrivacyMode, location)");
   });
 });

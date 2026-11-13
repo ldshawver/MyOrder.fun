@@ -9,6 +9,7 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { useGetCurrentUser, setAuthTokenGetter } from "@workspace/api-client-react";
 import SensitiveScreen from "@/components/privacy/SensitiveScreen";
+import ScreenPrivacyProtection from "@/components/privacy/ScreenPrivacyProtection";
 import NdaModal from "@/components/nda-modal";
 import SessionWatermark from "@/components/session-watermark";
 import Layout from "@/components/layout";
@@ -16,6 +17,7 @@ import { normalizeNotificationRole } from "@/hooks/usePushNotifications";
 import { canAccessStaffRoute, normalizeApplicationRole } from "@/lib/routingPolicy";
 import { getAccountApprovalScreenStatus } from "@/lib/accountApprovalError";
 import ProfileCompletion from "@/components/ProfileCompletion";
+import { shouldProtectScreen, type ScreenPrivacyMode } from "@/lib/screenPrivacyPolicy";
 
 import NotFound from "@/pages/not-found";
 import PendingPage from "@/pages/pending";
@@ -298,7 +300,9 @@ function AuthenticatedApp() {
   const { isLoaded: clerkLoaded, isSignedIn, user: clerkUser } = useUser();
   const { signOut } = useClerk();
   const { getToken } = useAuth();
+  const [location] = useLocation();
   const [authTokenReady, setAuthTokenReady] = useState(false);
+  const [screenPrivacyMode, setScreenPrivacyMode] = useState<ScreenPrivacyMode>("off");
   const { setBranding } = useBrand();
 
   useEffect(() => {
@@ -356,6 +360,32 @@ function AuthenticatedApp() {
       .catch(() => { /* platform defaults remain active */ });
     return () => { cancelled = true; };
   }, [authTokenReady, getToken, setBranding, user]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!authTokenReady || !user) {
+      setScreenPrivacyMode("off");
+      return;
+    }
+    getToken()
+      .then((token) => fetch("/api/admin/privacy-settings", { headers: token ? { Authorization: `Bearer ${token}` } : {} }))
+      .then(async response => response.ok ? response.json() as Promise<{ screenPrivacyMode?: ScreenPrivacyMode }> : null)
+      .then(settings => {
+        if (!cancelled && settings && ["off", "sensitive", "all"].includes(settings.screenPrivacyMode ?? "")) {
+          setScreenPrivacyMode(settings.screenPrivacyMode ?? "off");
+        }
+      })
+      .catch(() => { if (!cancelled) setScreenPrivacyMode("off"); });
+    const onPolicyChange = (event: Event) => {
+      const mode = (event as CustomEvent<{ mode?: ScreenPrivacyMode }>).detail?.mode;
+      if (mode && ["off", "sensitive", "all"].includes(mode)) setScreenPrivacyMode(mode);
+    };
+    window.addEventListener("myorder:screen-privacy-policy", onPolicyChange);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("myorder:screen-privacy-policy", onPolicyChange);
+    };
+  }, [authTokenReady, getToken, user]);
 
   const [disclaimer, setDisclaimer] = useState<{ text: string; version: number; required: boolean } | null>(null);
   const [disclaimerLoading, setDisclaimerLoading] = useState(false);
@@ -517,8 +547,20 @@ function AuthenticatedApp() {
     );
   }
 
+  const auditCaptureEvent = async (event: "detected" | "ended") => {
+    try {
+      const token = await getToken();
+      if (!token) return;
+      await fetch("/api/privacy/events", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ eventType: event === "detected" ? "screen_capture_detected" : "screen_capture_ended", route: location }),
+      });
+    } catch { /* privacy auditing must never interrupt application work */ }
+  };
+
   return (
-    <>
+    <ScreenPrivacyProtection mode={screenPrivacyMode} protectedScreen={shouldProtectScreen(screenPrivacyMode, location)} onCaptureEvent={event => { void auditCaptureEvent(event); }}>
       {disclaimer && <NdaModal userEmail={user.email} text={disclaimer.text} version={disclaimer.version} accepting={disclaimerAccepting} error={disclaimerError} onAccept={acceptDisclaimer} />}
       <SessionWatermark email={user.email} />
       <Layout user={user}>
@@ -605,7 +647,7 @@ function AuthenticatedApp() {
           <Route component={NotFound} />
         </Switch>
       </Layout>
-    </>
+    </ScreenPrivacyProtection>
   );
 }
 

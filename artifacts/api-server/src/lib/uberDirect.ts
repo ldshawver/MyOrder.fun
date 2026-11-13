@@ -204,7 +204,14 @@ function validateUberAddress(value: UberAddress): UberAddress {
 }
 
 export function normalizeUberPhone(value: string): string {
-  const normalized = value.trim().replace(/[\s().-]/g, "");
+  const compact = value.trim().replace(/[\s().-]/g, "");
+  // Profiles historically accept ordinary US national formatting as well as
+  // E.164. Normalize the unambiguous NANP forms at the provider boundary.
+  const normalized = /^\d{10}$/.test(compact)
+    ? `+1${compact}`
+    : /^1\d{10}$/.test(compact)
+      ? `+${compact}`
+      : compact;
   if (!/^\+[1-9]\d{7,14}$/.test(normalized)) throw new UberDirectConfigError("Uber Direct requires a valid saved contact phone number.");
   return normalized;
 }

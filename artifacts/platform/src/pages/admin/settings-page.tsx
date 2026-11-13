@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { resolveBranding, type ResolvedBranding } from "@/lib/branding";
+import { getScreenCaptureDetector, screenCaptureDetectionLimitation, startMyOrderScreenCapture } from "@/lib/screenCaptureDetection";
+import type { ScreenPrivacyMode } from "@/lib/screenPrivacyPolicy";
 
 
 type BusinessAddress = {
@@ -137,6 +139,7 @@ type AdminSettings = {
   privacyBlurOnBackground: boolean;
   privacyPrintBlockingEnabled: boolean;
   privacyProtectedRoles: string[];
+  screenPrivacyMode: ScreenPrivacyMode;
   customerDisclaimerText: string;
   customerDisclaimerVersion: number;
 };
@@ -213,6 +216,7 @@ const DEFAULTS: AdminSettings = {
   privacyBlurOnBackground: true,
   privacyPrintBlockingEnabled: true,
   privacyProtectedRoles: ["user", "csr", "supervisor", "admin", "global_admin"],
+  screenPrivacyMode: "off",
   customerDisclaimerText: "Before using MyOrder.fun, you confirm that you are authorized to access this customer account, that the information you provide is accurate, and that you agree to follow all applicable terms, privacy, ordering, pickup, and payment policies.",
   customerDisclaimerVersion: 1,
 };
@@ -223,6 +227,7 @@ export default function AdminSettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [captureTestMessage, setCaptureTestMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [bannerUploadIndex, setBannerUploadIndex] = useState<number | null>(null);
   const [bannerUploadError, setBannerUploadError] = useState<string | null>(null);
@@ -427,7 +432,12 @@ export default function AdminSettingsPage() {
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify(settings),
       });
-      if (!res.ok) { const d = await res.json(); setError(d.error ?? "Save failed"); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) { setError(data.error ?? "Save failed"); return; }
+      if (["off", "sensitive", "all"].includes(data.screenPrivacyMode)) {
+        setSettings(current => ({ ...current, screenPrivacyMode: data.screenPrivacyMode }));
+        window.dispatchEvent(new CustomEvent("myorder:screen-privacy-policy", { detail: { mode: data.screenPrivacyMode } }));
+      }
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
     } catch (e) {
@@ -604,6 +614,27 @@ export default function AdminSettingsPage() {
     setSettings(s => ({ ...s, [key]: value }));
   }
 
+  async function runCaptureDetectionTest() {
+    setCaptureTestMessage(null);
+    const support = getScreenCaptureDetector().getSnapshot().status;
+    if (support === "unsupported") {
+      setCaptureTestMessage(`This browser does not support MyOrder.fun display capture. ${screenCaptureDetectionLimitation}`);
+      return;
+    }
+    if (settings.screenPrivacyMode === "off") {
+      setCaptureTestMessage("Save Sensitive screens only or All supported application screens before running the capture test.");
+      return;
+    }
+    try {
+      await startMyOrderScreenCapture();
+      setCaptureTestMessage("Browser capture started. The privacy lock should now be visible. Stop sharing with the browser control, then select Check Again.");
+    } catch (error) {
+      setCaptureTestMessage(error instanceof Error && /Permission|NotAllowed|denied/i.test(error.message)
+        ? "Screen sharing was cancelled or denied. No capture signal was activated."
+        : error instanceof Error ? error.message : "Screen capture could not be started.");
+    }
+  }
+
   function BusinessField({ label, error, children }: { label: string; error?: string; children: React.ReactNode }) {
     return <label className="space-y-1 text-xs"><span className="font-semibold text-muted-foreground uppercase tracking-widest">{label}</span>{children}{error && <span className="block text-[11px] text-red-300">{error}</span>}</label>;
   }
@@ -744,6 +775,21 @@ export default function AdminSettingsPage() {
           <div className="glass-card rounded-2xl p-5 border border-border/40">
             <div className="text-xs font-semibold text-muted-foreground uppercase tracking-widest mb-4">Privacy & Screenshot Deterrence</div>
             <div className="mb-4 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-200">Web/PWA apps cannot fully block screenshots. These controls add best-effort blur, print hiding, visible watermarks, and audit logging.</div>
+            <div className="mb-5 rounded-xl border border-primary/30 bg-primary/5 p-4">
+              <label className="block text-sm font-medium" htmlFor="screen-privacy-mode">Screen Privacy Protection</label>
+              <p className="mt-1 text-xs leading-5 text-muted-foreground">Conceals protected content only for browser display capture started through MyOrder.fun. Existing tenants default to Off.</p>
+              <Select value={settings.screenPrivacyMode} onValueChange={value => set("screenPrivacyMode", value as ScreenPrivacyMode)}>
+                <SelectTrigger id="screen-privacy-mode" className="mt-3 w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="off">Off</SelectItem>
+                  <SelectItem value="sensitive">Sensitive screens only</SelectItem>
+                  <SelectItem value="all">All supported application screens</SelectItem>
+                </SelectContent>
+              </Select>
+              <p className="mt-3 text-xs leading-5 text-muted-foreground">{screenCaptureDetectionLimitation}</p>
+              <Button type="button" variant="outline" className="mt-4" onClick={() => void runCaptureDetectionTest()}>Run real browser capture test</Button>
+              {captureTestMessage && <p className="mt-3 text-xs leading-5" role="status">{captureTestMessage}</p>}
+            </div>
             <SettingRow label="Enable privacy mode" description="Apply tenant-scoped protection defaults to sensitive screens.">
               <Switch checked={settings.privacyModeEnabled} onCheckedChange={v => set("privacyModeEnabled", v)} />
             </SettingRow>

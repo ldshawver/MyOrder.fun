@@ -1,4 +1,10 @@
 @import "tailwindcss";
+
+.screen-privacy-locked-content {
+  visibility: hidden !important;
+  pointer-events: none !important;
+  user-select: none !important;
+}
 @import "tw-animate-css";
 @plugin "@tailwindcss/typography";
 
