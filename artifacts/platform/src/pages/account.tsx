@@ -196,6 +196,13 @@ export default function Account() {
       <div className="border-b border-border/50 pb-6">
         <h1 className="text-3xl font-bold tracking-tight mb-2" data-testid="text-title">Account Settings</h1>
         <p className="text-muted-foreground" data-testid="text-subtitle">Manage your profile and security preferences.</p>
+        <nav className="mt-4 flex flex-wrap gap-2" data-testid="account-hub">
+          <Link href="/profile" className="rounded-lg border px-3 py-1.5 text-xs font-semibold">Profile</Link>
+          <Link href="/account" className="rounded-lg border border-primary/40 bg-primary/10 px-3 py-1.5 text-xs font-semibold">Account Settings</Link>
+          <Link href="/credits" className="rounded-lg border px-3 py-1.5 text-xs font-semibold">Credit</Link>
+          <Link href="/notifications" className="rounded-lg border px-3 py-1.5 text-xs font-semibold">Notifications</Link>
+          <Link href="/orders/history" className="rounded-lg border px-3 py-1.5 text-xs font-semibold">Order History</Link>
+        </nav>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-8">

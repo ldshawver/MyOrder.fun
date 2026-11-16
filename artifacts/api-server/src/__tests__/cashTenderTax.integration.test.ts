@@ -709,7 +709,7 @@ integrationDescribe("Cash tender tax via conversion, order, and closeout routes"
     expect(Number(final.rows[0]?.confirmed)).toBe(6);
     expect(Number(final.rows[0]?.sales)).toBe(1);
     expect(Number(final.rows[0]?.ledger)).toBe(1);
-    expect(final.rows[0]).toMatchObject({ status: "completed", payment_status: "paid" });
+    expect(final.rows[0]).toMatchObject({ status: "submitted", payment_status: "paid" });
   }, 60_000);
 
   it("rolls back order, snapshot, payment, and inventory writes when reservation cannot be completed", async () => {

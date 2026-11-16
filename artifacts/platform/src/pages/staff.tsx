@@ -2351,16 +2351,18 @@ function CustomerServiceRepQueueContent() {
               return (
                 <section key={section.id} className="space-y-3" data-testid={`orders-section-${section.id}`}>
                   <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">{section.title}</h2>
-                  {rows.map((order) => (
-                    <FulfillmentCard
-                      key={order.id}
-                      order={order}
-                      now={now}
-                      onRefresh={refresh}
-                      getToken={getToken}
-                      isAdmin={isAdmin}
-                    />
-                  ))}
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3 items-start" data-testid="orders-card-grid">
+                    {rows.map((order) => (
+                      <FulfillmentCard
+                        key={order.id}
+                        order={order}
+                        now={now}
+                        onRefresh={refresh}
+                        getToken={getToken}
+                        isAdmin={isAdmin}
+                      />
+                    ))}
+                  </div>
                 </section>
               );
             })

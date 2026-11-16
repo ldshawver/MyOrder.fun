@@ -762,6 +762,7 @@ export const ListOrdersResponse = zod.object({
   "handoffCompletedByUserId": zod.number().nullish(),
   "createdAt": zod.coerce.date(),
   "updatedAt": zod.coerce.date(),
+  "completedAt": zod.coerce.date().nullish(),
   "serverNow": zod.coerce.date().optional()
 })),
   "total": zod.number(),
@@ -984,6 +985,7 @@ export const GetOrderResponse = zod.object({
   "handoffCompletedByUserId": zod.number().nullish(),
   "createdAt": zod.coerce.date(),
   "updatedAt": zod.coerce.date(),
+  "completedAt": zod.coerce.date().nullish(),
   "serverNow": zod.coerce.date().optional()
 })
 
@@ -1797,6 +1799,7 @@ export const GetRecentOrdersResponse = zod.object({
   "handoffCompletedByUserId": zod.number().nullish(),
   "createdAt": zod.coerce.date(),
   "updatedAt": zod.coerce.date(),
+  "completedAt": zod.coerce.date().nullish(),
   "serverNow": zod.coerce.date().optional()
 })),
   "total": zod.number(),

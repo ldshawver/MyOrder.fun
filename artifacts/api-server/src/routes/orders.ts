@@ -4,6 +4,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { isFinanciallyClosedForFulfillment } from "../lib/orderCloseEligibility";
 import { resolveCustomerFulfillment, shiftDeliveryMode } from "../lib/shiftDeliveryMode";
 import { customerVisibleNote, orderStageView } from "../lib/orderStage";
+import { cashPaymentUpdate } from "../lib/cashSettlement";
+import { cashDrawerPlan } from "../lib/cashDrawerRequest";
+import { initialPickupReadyAt, quoteDurationMinutes, startedPickupReadyAt } from "../lib/customerReadyClock";
 import { deliveryUpdateLabel } from "../lib/deliveryUpdate";
 import { canAdminStartDefaultQueueOrder } from "../lib/adminQueueStart";
 import {
@@ -45,7 +48,7 @@ import {
   AddOrderNoteParams,
   AddOrderNoteBody,
 } from "@workspace/api-zod";
-import { requireAuth, loadDbUser, requireDbUser, requireRole, requireApproved, requireCustomerCheckoutAccess, writeAuditLog, normalizeRole } from "../lib/auth";
+import { requireAuth, loadDbUser, requireDbUser, requireRole, requireApproved, requireCustomerCheckoutAccess, requireCustomerSelfServiceAccess, writeAuditLog, normalizeRole } from "../lib/auth";
 import { requirePermission } from "../lib/roles";
 import { requireTenantContext } from "../lib/tenantContext";
 import { quantityText, quantityUnits } from "../lib/exactQuantity";
@@ -302,10 +305,19 @@ const CUSTOMER_CHECKOUT_GET_PATHS = new Set([
   "/orders/pickup-availability",
 ]);
 
+function isCustomerOwnOrderRead(req: Request): boolean {
+  if (req.method !== "GET" || normalizeRole(req.dbUser?.role) !== "user") return false;
+  return req.path === "/orders" || /^\/orders\/\d+$/.test(req.path) || /^\/orders\/\d+\/stage$/.test(req.path);
+}
+
 function requireOrderRouteApproval(req: Request, res: Response, next: NextFunction): void {
   if ((req.method === "POST" && CUSTOMER_CHECKOUT_POST_PATHS.has(req.path))
     || (req.method === "GET" && CUSTOMER_CHECKOUT_GET_PATHS.has(req.path))) {
     requireCustomerCheckoutAccess(req, res, next);
+    return;
+  }
+  if (isCustomerOwnOrderRead(req)) {
+    requireCustomerSelfServiceAccess(req, res, next);
     return;
   }
   requireApproved(req, res, next);
@@ -1369,8 +1381,8 @@ router.post("/orders", requireCurrentCustomerDisclaimerAcceptance("orders.create
         routingStatus: routing.routingStatus,
         routingMessage: routing.routingMessage,
         routedAt: now,
-        promisedMinutes: routing.promisedMinutes,
-        estimatedReadyAt: routing.estimatedReadyAt,
+        promisedMinutes: 30,
+        estimatedReadyAt: initialPickupReadyAt(now),
         fulfillmentStatus: "submitted",
         finalConfirmationAt,
         legalDisclaimerAccepted: checkoutConfirmation?.acceptedAllSalesFinal === true,
@@ -1759,7 +1771,7 @@ router.post("/orders", requireCurrentCustomerDisclaimerAcceptance("orders.create
     action: "ORDER_ASSIGNED",
     resourceType: "order",
     resourceId: String(order.id),
-    metadata: { routeSource: routing.routeSource, assignedCsrUserId: routing.assignedCsrUserId, promisedMinutes: routing.promisedMinutes },
+    metadata: { routeSource: routing.routeSource, assignedCsrUserId: routing.assignedCsrUserId, promisedMinutes: 30 },
     ipAddress: req.ip,
   });
 
@@ -1809,8 +1821,8 @@ router.post("/orders", requireCurrentCustomerDisclaimerAcceptance("orders.create
     total: finalTotal,
     itemCount: normalizedLines.reduce((s, l) => s + l.quantity, 0),
     routedAt: now.toISOString(),
-    estimatedReadyAt: routing.estimatedReadyAt.toISOString(),
-    promisedMinutes: routing.promisedMinutes,
+    estimatedReadyAt: initialPickupReadyAt(now).toISOString(),
+    promisedMinutes: 30,
   });
 
   res.status(201).json(GetOrderResponse.parse(orderObj));
@@ -1857,6 +1869,9 @@ async function startDefaultQueueOrder(req: Request, res: Response, order: typeof
       fulfillmentStatus: "in_progress",
       routeSource: "supervisor_override",
       routedTo: "default_queue",
+      estimatedReadyAt: startedPickupReadyAt(now),
+      promisedMinutes: 15,
+      etaAdjustedBySupervisor: false,
       updatedAt: now,
     }).where(and(
       eq(ordersTable.id, order.id),
@@ -1952,6 +1967,9 @@ async function acceptOrder(req: Request, res: Response): Promise<void> {
       assignedShiftId: shift.id,
       routeSource: "active_csr",
       routedTo: "csr_shift",
+      estimatedReadyAt: startedPickupReadyAt(now),
+      promisedMinutes: 15,
+      etaAdjustedBySupervisor: false,
     })
     .where(and(
       eq(ordersTable.id, orderId),
@@ -2189,19 +2207,11 @@ router.post("/orders/:id/closeout", requireRole("global_admin", "admin", "superv
       locationId = location?.id ?? null;
     }
 
-    const now = new Date();
     const creditCents = moneyToCents(order.customerCreditApplied) ?? 0;
     if (creditCents > 0) await consumeCustomerCredit(tx, { tenantId, customerId: order.customerId, actorUserId: actor.id, orderId, amountCents: creditCents, idempotencyKey: `consume:cash:${parsed.data.idempotencyKey}` });
-    const [updated] = await tx.update(ordersTable).set({
-      paymentStatus: "paid", paymentMethod: creditCents > 0 ? "customer_credit+cash" : "cash", selectedPaymentMethod: "cash",
-      amountTendered: (tenderedCents / 100).toFixed(2), changeGiven: (changeCents / 100).toFixed(2), remainingTenderAmount: (dueCents / 100).toFixed(2),
-      paymentToken: null,
-      status: order.deliveryMethod === "uber_direct" ? "confirmed" : "completed",
-      fulfillmentStatus: order.deliveryMethod === "uber_direct" ? "submitted" : "completed",
-      completedAt: order.deliveryMethod === "uber_direct" ? null : now,
-      completedByUserId: order.deliveryMethod === "uber_direct" ? null : actor.id,
-      routingStatus: "closed",
-    }).where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId), eq(ordersTable.paymentStatus, "unpaid"))).returning();
+    const [updated] = await tx.update(ordersTable).set(
+      cashPaymentUpdate({ dueCents, tenderedCents, changeCents, creditCents }),
+    ).where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId), eq(ordersTable.paymentStatus, "unpaid"))).returning();
     if (!updated) return { status: 409, error: "A concurrent closeout already completed this order" } as const;
     // Consume the reservation only after the authoritative cash payment has
     // been committed in this same transaction.  This keeps payment,
@@ -2245,7 +2255,62 @@ router.post("/orders/:id/closeout", requireRole("global_admin", "admin", "superv
   await queueUberDeliveryForPaidOrder(tenantId, outcome.updated.id).catch(() => {
     logger.warn({ tenantId, orderId: outcome.updated.id, failure: "handoff_unavailable" }, "Uber Direct handoff will require recovery");
   });
-  res.json({ ...(await buildOrderResponse(outcome.updated)), cash: { amountDue: outcome.ledger.amount, amountTendered: outcome.ledger.amountTendered, changeGiven: outcome.ledger.changeGiven, idempotent: outcome.idempotent } });
+  const drawerPlan = cashDrawerPlan({
+    idempotentReplay: outcome.idempotent,
+    printEnabled: process.env.RECEIPT_PRINT_ENABLED === "true",
+  });
+  let drawer: { requested: boolean; dispatched: boolean; drawerOpened: false; reason: string | null } = {
+    requested: drawerPlan.request,
+    dispatched: false,
+    drawerOpened: false,
+    reason: drawerPlan.reason,
+  };
+  if (drawerPlan.dispatch) {
+    try {
+      const { requestPosCashDrawer } = await import("../lib/printService");
+      drawer = await requestPosCashDrawer({
+        tenantId,
+        orderId,
+        actorUserId: actor.id,
+        shiftId: outcome.ledger.shiftId ?? null,
+      });
+    } catch {
+      drawer = { requested: true, dispatched: false, drawerOpened: false, reason: "drawer_failed" };
+    }
+  }
+  if (drawer.requested) {
+    await writeAuditLog({
+      actorId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      tenantId,
+      action: drawer.dispatched ? "CASH_DRAWER_REQUESTED" : "CASH_DRAWER_NOT_OPENED",
+      resourceType: "order",
+      resourceId: String(orderId),
+      metadata: {
+        cashierUserId: outcome.ledger.actorUserId,
+        amountTendered: outcome.ledger.amountTendered,
+        changeGiven: outcome.ledger.changeGiven,
+        recordedAt: outcome.ledger.createdAt instanceof Date ? outcome.ledger.createdAt.toISOString() : null,
+        reason: drawer.reason,
+        dispatched: drawer.dispatched,
+        drawerOpened: false,
+      },
+      ipAddress: req.ip,
+    });
+  }
+  res.json({
+    ...(await buildOrderResponse(outcome.updated)),
+    cash: {
+      amountDue: outcome.ledger.amount,
+      amountTendered: outcome.ledger.amountTendered,
+      changeGiven: outcome.ledger.changeGiven,
+      idempotent: outcome.idempotent,
+      cashierUserId: outcome.ledger.actorUserId,
+      recordedAt: outcome.ledger.createdAt,
+    },
+    drawer,
+  });
 });
 
 // POST /api/orders/:id/mark-ready — supervisor-only ready toggle.
@@ -2578,16 +2643,33 @@ router.get("/orders/:id/stage", async (req, res): Promise<void> => {
   }
   let courierStatus: string | null = null;
   let courierState: string | null = null;
+  let courierName: string | null = null;
+  let liveArrivalAt: string | null = null;
   if (order.deliveryMethod === "uber_direct") {
     const [delivery] = await db.select({
       requestState: uberDeliveryFulfillmentsTable.requestState,
       providerStatus: uberDeliveryFulfillmentsTable.providerStatus,
+      providerDeliveryId: uberDeliveryFulfillmentsTable.providerDeliveryId,
     }).from(uberDeliveryFulfillmentsTable)
       .where(and(eq(uberDeliveryFulfillmentsTable.tenantId, tenantId), eq(uberDeliveryFulfillmentsTable.orderId, orderId)))
       .limit(1);
     courierState = delivery?.requestState ?? null;
     courierStatus = delivery?.providerStatus ?? null;
+    if (delivery?.providerDeliveryId) {
+      try {
+        const config = await getUberDirectRuntimeConfig(tenantId);
+        if (config) {
+          const display = readUberCourierDisplay(await getUberDelivery(delivery.providerDeliveryId, config));
+          courierName = display.driverName;
+          liveArrivalAt = display.arrivalAt;
+        }
+      } catch {
+        courierName = null;
+        liveArrivalAt = null;
+      }
+    }
   }
+  const checklist = order.handoffChecklist as { departed?: boolean; arrived?: boolean } | null;
   res.json(orderStageView({
     preparerFirstName,
     preparerLastName,
@@ -2600,12 +2682,21 @@ router.get("/orders/:id/stage", async (req, res): Promise<void> => {
     pickupAt: order.pickupAt,
     deliveryMethod: order.deliveryMethod,
     departedAt: order.handoffCompletedAt,
+    fulfillmentStatus: order.fulfillmentStatus,
+    status: order.status,
+    completedAt: order.completedAt,
+    etaAdjustedBySupervisor: order.etaAdjustedBySupervisor,
+    courierStatus,
+    courierName,
+    liveArrivalAt,
+    quoteDurationMinutes: quoteDurationMinutes(order.deliveryQuoteSnapshot),
+    arrived: checklist?.arrived === true,
     deliveryLabel: deliveryUpdateLabel({
       deliveryMethod: order.deliveryMethod,
       fulfillmentStatus: order.fulfillmentStatus,
       departedAt: order.handoffCompletedAt,
-      departed: (order.handoffChecklist as { departed?: boolean } | null)?.departed === true || Boolean(order.handoffCompletedAt),
-      arrived: (order.handoffChecklist as { arrived?: boolean } | null)?.arrived === true,
+      departed: checklist?.departed === true || Boolean(order.handoffCompletedAt),
+      arrived: checklist?.arrived === true,
       courierStatus,
       courierState,
     }),
@@ -3100,7 +3191,15 @@ async function updateOrderFulfillment(req: Request, res: Response, forcedFulfill
 
   const now = new Date();
   const update: Partial<typeof ordersTable.$inferInsert> = { fulfillmentStatus, status: fulfillmentStatus, updatedAt: now };
-  if (fulfillmentStatus === "in_progress") update.status = "in_progress";
+  if (fulfillmentStatus === "in_progress") {
+    update.status = "in_progress";
+    if (!order.acceptedAt) {
+      update.acceptedAt = now;
+      update.estimatedReadyAt = startedPickupReadyAt(now);
+      update.promisedMinutes = 15;
+      update.etaAdjustedBySupervisor = false;
+    }
+  }
   if (fulfillmentStatus === "preparing") { update.status = "preparing"; update.preparedAt = now; update.preparedByUserId = actor.id; }
   if (fulfillmentStatus === "ready") { update.status = "ready"; update.readyAt = now; }
   if (fulfillmentStatus === "completed") { update.status = "completed"; update.completedAt = now; update.completedByUserId = actor.id; }

@@ -28,6 +28,7 @@ import { normalizeNotificationRole, usePushNotifications } from "@/hooks/usePush
 import { CatalogNotice } from "@/components/CatalogNotice";
 import { PayPalCheckoutButton } from "@/components/PayPalCheckoutButton";
 import { isOrderAccessFailure } from "@/lib/orderLoadState";
+import { cashChangeDue, moneyLabel } from "@/lib/cashTender";
 
 type OrderWithTracking = Order & {
   serverNow?: string;
@@ -322,6 +323,8 @@ export default function OrderDetail() {
   const [showCashCloseout, setShowCashCloseout] = useState(false);
   const [amountTendered, setAmountTendered] = useState("");
   const [cashInternalNote, setCashInternalNote] = useState("");
+  const cashIdempotencyKey = useRef("");
+  const [cashReceipt, setCashReceipt] = useState<{ changeGiven: string; drawerDispatched: boolean; drawerReason: string | null } | null>(null);
 
   const { data: user } = useGetCurrentUser({ query: { queryKey: ["getCurrentUser"] } });
   const { getToken } = useAuth();
@@ -342,7 +345,10 @@ export default function OrderDetail() {
 
   useEffect(() => {
     if (!order || new URLSearchParams(window.location.search).get("cashCloseout") !== "1") return;
-    setAmountTendered(Number(order.total).toFixed(2));
+    if (!cashIdempotencyKey.current) {
+      cashIdempotencyKey.current = globalThis.crypto?.randomUUID?.() ?? `cash-${order.id}-${Date.now()}`;
+    }
+    setAmountTendered(moneyLabel(order.remainingTenderAmount ?? order.total));
     setShowCashCloseout(true);
   }, [order]);
 
@@ -416,32 +422,52 @@ export default function OrderDetail() {
   }
 
 
+  function cashKey() {
+    if (cashIdempotencyKey.current.length >= 8) return cashIdempotencyKey.current;
+    const key = globalThis.crypto?.randomUUID?.() ?? `cash-${id}-${Date.now()}`;
+    cashIdempotencyKey.current = key;
+    return key;
+  }
+
   async function closeOutCash() {
-    if (!order) return;
+    if (!order || cashReceipt) return;
+    const due = order.remainingTenderAmount ?? order.total;
+    const quote = cashChangeDue(amountTendered, due);
+    if (!quote.valid || quote.change == null) {
+      setCloseoutMessage(quote.reason === "insufficient" ? "Amount tendered is insufficient" : "Enter a valid cash amount");
+      return;
+    }
     setCloseoutBusy("cash");
     setCloseoutMessage(null);
     try {
       const token = await getToken();
-      const idempotencyKey = globalThis.crypto?.randomUUID?.() ?? `cash-${order.id}-${Date.now()}`;
       const res = await fetch(`/api/orders/${order.id}/closeout`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({
           paymentMethod: "cash",
-          amountTendered,
+          amountTendered: amountTendered.trim(),
           internalNote: cashInternalNote || undefined,
-          idempotencyKey,
+          idempotencyKey: cashKey(),
           supervisorOverride: userRole === "supervisor" || userRole === "admin" || userRole === "global_admin",
         }),
       });
-      const data = await res.json().catch(() => ({}));
+      const data = await res.json().catch(() => ({})) as {
+        error?: string;
+        action?: string;
+        cash?: { changeGiven?: string };
+        drawer?: { dispatched?: boolean; reason?: string | null };
+      };
       if (!res.ok) {
         setCloseoutMessage(data.error ?? "Failed to close out order");
         if (data.action === "open_general_queue_cash_session") return;
         throw new Error(data.error ?? "Failed to close out order");
       }
-      setCloseoutMessage(`Cash recorded. Change due: $${Number(data.cash?.changeGiven ?? 0).toFixed(2)}.`);
-      setShowCashCloseout(false);
+      setCashReceipt({
+        changeGiven: typeof data.cash?.changeGiven === "string" ? data.cash.changeGiven : quote.change,
+        drawerDispatched: data.drawer?.dispatched === true,
+        drawerReason: typeof data.drawer?.reason === "string" ? data.drawer.reason : null,
+      });
       queryClient.invalidateQueries({ queryKey: getGetOrderQueryKey(id) });
     } catch (err) {
       setCloseoutMessage(err instanceof Error ? err.message : "Failed to close out order");
@@ -529,6 +555,7 @@ export default function OrderDetail() {
 
   const requestedCredit = Number(creditAmount) || 0;
   const unpaidBalance = order.remainingTenderAmount ?? order.total;
+  const cashQuote = cashChangeDue(amountTendered, unpaidBalance);
   const maxApplicableCredit = Math.min(creditBalance ?? 0, unpaidBalance);
   const remainingAfterCredit = Math.max(unpaidBalance - Math.min(requestedCredit, maxApplicableCredit), 0);
 
@@ -962,23 +989,25 @@ export default function OrderDetail() {
                     </div>
                   )}
 
-                  <Button className="w-full rounded-xl font-semibold text-xs h-10" onClick={() => { setAmountTendered(Number(unpaidBalance).toFixed(2)); setShowCashCloseout(true); }} disabled={closeoutBusy !== null} data-testid="button-closeout-cash">
+                  {(canEditStatus || userRole === "supervisor") && <Button className="w-full rounded-xl font-semibold text-xs h-10" onClick={() => { cashKey(); setAmountTendered(moneyLabel(unpaidBalance)); setShowCashCloseout(true); }} disabled={closeoutBusy !== null || cashReceipt !== null} data-testid="button-closeout-cash">
                     <Banknote size={14} className="mr-2" /> Close as Cash Paid
-                  </Button>
-                  {showCashCloseout && (
+                  </Button>}
+                  {(canEditStatus || userRole === "supervisor") && showCashCloseout && !cashReceipt && (
                     <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-3" data-testid="cash-closeout-dialog">
                       <div className="font-semibold text-sm">Confirm cash payment for order #{order.id}</div>
                       <div className="grid grid-cols-2 gap-3 text-xs">
-                        <div>Trusted amount due<br /><strong className="text-base">${Number(unpaidBalance).toFixed(2)}</strong></div>
-                        <div>Calculated change<br /><strong className="text-base">${Math.max(0, Number(amountTendered || 0) - Number(unpaidBalance)).toFixed(2)}</strong></div>
+                        <div>Trusted amount due<br /><strong className="text-base" data-testid="cash-amount-due">${moneyLabel(unpaidBalance)}</strong></div>
+                        <div>Calculated change<br /><strong className="text-base" data-testid="cash-change-preview">{cashQuote.change == null ? "—" : `$${cashQuote.change}`}</strong></div>
                       </div>
-                      <Label htmlFor="cash-tendered">Amount tendered</Label>
+                      <Label htmlFor="cash-tendered">Cash received</Label>
                       <Input id="cash-tendered" inputMode="decimal" value={amountTendered} onChange={(event) => setAmountTendered(event.target.value)} data-testid="input-cash-tendered" />
+                      {amountTendered.trim() && cashQuote.reason === "invalid" && <p className="text-xs text-red-300" data-testid="cash-tender-error">Enter a dollar amount like 20.00.</p>}
+                      {cashQuote.reason === "insufficient" && <p className="text-xs text-red-300" data-testid="cash-tender-error">Cash received is less than the amount due.</p>}
                       <Label htmlFor="cash-note">Internal note (optional)</Label>
                       <Textarea id="cash-note" maxLength={500} value={cashInternalNote} onChange={(event) => setCashInternalNote(event.target.value)} data-testid="input-cash-note" />
-                      <p className="text-xs text-amber-300">Confirm only after physically receiving the tendered cash. This creates an audited cash-ledger entry and cannot be undone here.</p>
+                      <p className="text-xs text-amber-300">Confirm only after physically receiving the cash. The payment is recorded once. Opening the drawer does not post it again.</p>
                       <div className="flex flex-wrap gap-2">
-                        <Button onClick={() => void closeOutCash()} disabled={closeoutBusy !== null || Number(amountTendered) < Number(unpaidBalance)} data-testid="button-confirm-cash-closeout">Confirm Cash Paid</Button>
+                        <Button onClick={() => void closeOutCash()} disabled={closeoutBusy !== null || !cashQuote.valid} data-testid="button-confirm-cash-closeout">Confirm Cash Paid</Button>
                         <Button variant="outline" onClick={() => setShowCashCloseout(false)}>Cancel</Button>
                         {closeoutMessage?.includes("General Queue cash session") && canManageRouting && (
                           <Link href={`/staff?openGeneralQueue=1&returnOrder=${order.id}`} className="inline-flex items-center rounded-lg border px-3 py-2 text-xs font-semibold" data-testid="button-open-general-queue-session">
@@ -988,11 +1017,23 @@ export default function OrderDetail() {
                       </div>
                     </div>
                   )}
-                  {closeoutMessage && <div className="text-[11px] text-muted-foreground">{closeoutMessage}</div>}
+                  {closeoutMessage && <div className="text-[11px] text-muted-foreground" data-testid="cash-closeout-message">{closeoutMessage}</div>}
 
                   {/* Provider-verified PayPal checkout */}
                   <PayPalCheckoutButton orderId={order.id} eligibilityAmount={Number(order.remainingTenderAmount ?? order.total)} getToken={getToken} onCaptured={() => { void queryClient.invalidateQueries({ queryKey: getGetOrderQueryKey(id) }); }} />
 
+                </div>
+              )}
+
+              {cashReceipt && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 text-center" data-testid="cash-change-due">
+                  <div className="text-[10px] font-semibold uppercase tracking-widest text-muted-foreground">Change due</div>
+                  <div className="font-mono text-4xl font-bold tracking-tight">${moneyLabel(cashReceipt.changeGiven)}</div>
+                  <p className="mt-2 text-sm" data-testid="cash-drawer-status">
+                    {cashReceipt.drawerDispatched
+                      ? "The drawer is opening. Count this change before you close it."
+                      : "Payment is recorded. The drawer did not open. Do not enter this payment again."}
+                  </p>
                 </div>
               )}
 

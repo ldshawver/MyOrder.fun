@@ -611,6 +611,7 @@ export interface Order {
   readyAt?: string | null;
   etaAdjustedBySupervisor?: boolean;
   fulfillmentStatus?: OrderFulfillmentStatus;
+  completedAt?: string | null;
   trackingUrl?: string | null;
   trackingSubmittedAt?: string | null;
   handoffChecklist?: HandoffChecklist | null;

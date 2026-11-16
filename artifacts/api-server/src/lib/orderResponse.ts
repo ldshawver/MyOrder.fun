@@ -92,6 +92,7 @@ export async function buildOrderResponse(order: typeof ordersTable.$inferSelect)
     readyAt: order.readyAt ?? null,
     etaAdjustedBySupervisor: order.etaAdjustedBySupervisor ?? false,
     fulfillmentStatus: order.fulfillmentStatus ?? null,
+    completedAt: order.completedAt ?? null,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     serverNow: new Date(),

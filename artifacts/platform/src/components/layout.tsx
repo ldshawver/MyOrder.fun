@@ -118,11 +118,11 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
       roles: ALL_ROLES,
       items: [
         { href: "/catalog", label: "Catalogue", icon: FlaskConical, roles: ALL_ROLES, mobileShow: true },
-        { href: "/cart", label: isCustomer ? "My Cart" : "Cart", icon: ShoppingCart, roles: ALL_ROLES, mobileShow: true },
+        { href: "/cart", label: isCustomer ? "My Cart" : "Cart", mobileLabel: "Cart", icon: ShoppingCart, roles: ALL_ROLES, mobileShow: true },
         {
           href: "/orders",
-          label: "Order Status",
-          mobileLabel: "Order Status",
+          label: "Orders",
+          mobileLabel: "Orders",
           icon: ListTodo,
           roles: ["user"],
           mobileShow: true,
@@ -133,7 +133,6 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
           mobileLabel: "Zappy",
           icon: MessageSquare,
           roles: ALL_ROLES,
-          mobileShow: true,
         },
         {
           href: "/profile",
@@ -155,8 +154,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
       defaultOpen: true,
       items: [
         { href: "/orders", label: "Orders", mobileLabel: "Orders", icon: ListTodo, roles: SHIFT_ROLES, mobileShow: true },
-        { href: "/staff/completed", label: "Completed Orders", icon: ClipboardCheck, roles: SHIFT_ROLES },
-        { href: "/staff", label: "Shift info", icon: ClipboardList, roles: SHIFT_ROLES },
+        { href: "/staff", label: "Shift info", mobileLabel: "Shift", icon: ClipboardList, roles: SHIFT_ROLES, mobileShow: true },
         { href: "/orders/history", label: "Order history", icon: ClipboardList, roles: SHIFT_ROLES },
         {
           href: "/csr-settings",
@@ -543,8 +541,9 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
                 </Link>
               );
             })}
-            <Link
+            {isCustomer && <Link
               href="/account"
+              data-testid="mobile-nav-account"
               className={`flex flex-col items-center gap-0.5 px-3 py-2 rounded-xl transition-all min-w-[56px] ${
                 isActive("/account") ? "text-primary" : "text-muted-foreground"
               }`}
@@ -553,7 +552,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
                 <User size={20} strokeWidth={isActive("/account") ? 2.5 : 1.8} />
               </div>
               <span className="text-[10px] font-medium">Account</span>
-            </Link>
+            </Link>}
           </div>
         </nav>
       </div>

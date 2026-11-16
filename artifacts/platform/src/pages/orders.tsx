@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getGetOrderQueryKey, useGetOrder, useListOrders, useGetCurrentUser } from "@workspace/api-client-react";
 import { Link, useLocation } from "wouter";
 import { canAccessStaffRoute } from "@/lib/routingPolicy";
@@ -8,8 +8,7 @@ import AnimatedHourglass from "@/components/AnimatedHourglass";
 import { CustomerOrderStage } from "@/components/CustomerOrderStage";
 import { SupervisorDelayedOrders } from "@/components/SupervisorDelayedOrders";
 import { normalizeNotificationRole } from "@/hooks/usePushNotifications";
-
-const CLOSED_ORDER_STATES = new Set(["completed", "cancelled", "canceled", "refunded", "voided", "archived", "delivered"]);
+import { customerOrderIsCurrent } from "@/lib/orderTracker";
 
 function StatusBadge({ status }: { status: string }) {
   const cls = `status-${status.toLowerCase()}`;
@@ -46,11 +45,20 @@ export default function Orders() {
   const isSupervisor = userRole === "global_admin" || userRole === "admin";
 
   // The API enforces tenant and ownership scoping; customers see only their own persisted orders.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 15_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const visibleOrders = useMemo(() => data?.orders ?? [], [data?.orders]);
   const liveOrderId = useMemo(() => {
-    const live = visibleOrders.filter(order => !CLOSED_ORDER_STATES.has(order.status.toLowerCase()));
+    const live = visibleOrders.filter(order => customerOrderIsCurrent({
+      status: order.status,
+      fulfillmentStatus: order.fulfillmentStatus,
+      completedAt: order.completedAt ?? null,
+    }, nowMs));
     return live.sort((a, b) => b.id - a.id)[0]?.id ?? 0;
-  }, [visibleOrders]);
+  }, [nowMs, visibleOrders]);
   const { data: liveOrder, isLoading: isLiveLoading } = useGetOrder(
     liveOrderId,
     { query: { enabled: isCustomer && liveOrderId > 0, queryKey: getGetOrderQueryKey(liveOrderId) } },
@@ -72,12 +80,15 @@ export default function Orders() {
     return <StaffQueue />;
   }
 
-  if (isCustomer) {
+  if (isCustomer && !historyView) {
     return (
       <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight" data-testid="text-title">Order Status</h1>
-          <p className="text-muted-foreground text-sm mt-1">The order being prepared right now.</p>
+        <div className="flex items-end justify-between gap-4">
+          <div>
+            <h1 className="text-2xl md:text-3xl font-bold tracking-tight" data-testid="text-title">Orders</h1>
+            <p className="text-muted-foreground text-sm mt-1">Your active order and live tracking.</p>
+          </div>
+          <Link href="/orders/history" className="text-sm font-semibold text-primary hover:underline" data-testid="link-order-history">Order History</Link>
         </div>
         {isLoading || (liveOrderId > 0 && isLiveLoading) ? (
           <div className="flex flex-col items-center justify-center py-24 gap-6">
@@ -90,8 +101,8 @@ export default function Orders() {
             <div className="w-14 h-14 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center mb-4">
               <ShoppingCart size={24} className="text-primary" />
             </div>
-            <h3 className="font-semibold text-base mb-2">No order is being prepared</h3>
-            <p className="text-sm text-muted-foreground max-w-xs mb-6">When you place an order, the hourglass and preparation updates show up here.</p>
+            <h3 className="font-semibold text-base mb-2">No Current Orders</h3>
+            <p className="text-sm text-muted-foreground max-w-xs mb-6">When you place an order, the hourglass and preparation updates show up here. Finished orders stay in Order History.</p>
             <Link href="/cart" className="inline-flex items-center gap-2 text-sm font-semibold bg-primary text-primary-foreground px-5 py-2.5 rounded-xl hover:opacity-90 transition-all">
               <ShoppingCart size={15} />
               My Cart
@@ -108,7 +119,7 @@ export default function Orders() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl md:text-3xl font-bold tracking-tight" data-testid="text-title">
-            {historyView ? "Order history" : isCustomer ? "My Orders" : "Orders"}
+            {historyView ? "Order History" : "Orders"}
           </h1>
           <p className="text-muted-foreground text-sm mt-1">
             {isCustomer

@@ -255,6 +255,12 @@ async function dispatchBridge(
       if (typeof requestedMedia === "string" && requestedMedia.trim()) bridgeBody.media = requestedMedia;
       bridgeBody.raw = false;
     }
+    const openCashDrawer = (job.payloadJson as Record<string, unknown> | null)?.openCashDrawer === true;
+    if (openCashDrawer) {
+      bridgeBody.openCashDrawer = true;
+      bridgeBody.raw = true;
+      bridgeBody.role = "no_sale";
+    }
 
     const res = await fetch(`${printer.bridgeUrl}/print`, {
       method: "POST",
@@ -468,6 +474,53 @@ async function rerouteFailedReceiptToBrightek(
     }
   }
   return true;
+}
+
+/**
+ * Ask the existing POS bridge to open the cash drawer. The pulse stays in the
+ * bridge. This text has no drawer bytes. CUPS acceptance is not treated as
+ * proof that the drawer moved.
+ */
+export async function requestPosCashDrawer(input: {
+  tenantId: number;
+  orderId: number;
+  actorUserId: number;
+  shiftId: number | null;
+}): Promise<{ requested: true; dispatched: boolean; drawerOpened: false; reason: string | null }> {
+  const printer = await findBrightekPos80(input.tenantId);
+  if (!printer || printer.supportsCashDrawer !== true) {
+    return { requested: true, dispatched: false, drawerOpened: false, reason: "printer_unavailable" };
+  }
+  const idempotencyKey = `cash_drawer:${input.tenantId}:${input.orderId}`;
+  const [existing] = await db.select({ id: printJobsTable.id }).from(printJobsTable).where(eq(printJobsTable.idempotencyKey, idempotencyKey)).limit(1);
+  if (existing) return { requested: true, dispatched: false, drawerOpened: false, reason: "already_requested" };
+  const [job] = await db.insert(printJobsTable).values({
+    tenantId: input.tenantId,
+    locationId: null,
+    shiftId: input.shiftId,
+    orderId: input.orderId,
+    printerId: printer.id,
+    operatorUserId: input.actorUserId,
+    jobType: "no_sale",
+    status: "queued",
+    idempotencyKey,
+    renderFormat: "text",
+    payloadJson: { openCashDrawer: true },
+    renderedText: "CASH SALE",
+    maxRetries: 1,
+  }).returning();
+  if (!job) return { requested: true, dispatched: false, drawerOpened: false, reason: "printer_unavailable" };
+  try {
+    await dispatchReceiptJob(job, printer);
+  } catch {
+    return { requested: true, dispatched: false, drawerOpened: false, reason: "drawer_failed" };
+  }
+  const [stored] = await db.select({ status: printJobsTable.status }).from(printJobsTable)
+    .where(and(eq(printJobsTable.tenantId, input.tenantId), eq(printJobsTable.id, job.id))).limit(1);
+  if (stored?.status === "printed" || stored?.status === "sending") {
+    return { requested: true, dispatched: true, drawerOpened: false, reason: null };
+  }
+  return { requested: true, dispatched: false, drawerOpened: false, reason: "drawer_failed" };
 }
 
 /**

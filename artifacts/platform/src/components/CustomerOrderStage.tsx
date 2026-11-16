@@ -5,7 +5,7 @@ import { CheckCircle2, Clock, ExternalLink, MapPin, Truck, UserRound } from "luc
 import { getGetOrderQueryKey } from "@workspace/api-client-react";
 import AnimatedHourglass from "@/components/AnimatedHourglass";
 import { useOrderEvents } from "@/hooks/useOrderEvents";
-import { customerTracker } from "@/lib/orderTracker";
+import { customerTracker, type CustomerPhase } from "@/lib/orderTracker";
 
 type StagePayload = {
   preparerName: string | null;
@@ -18,6 +18,15 @@ type StagePayload = {
   deliveryMethod: string | null;
   deliveryLabel: string | null;
   departedAt: string | null;
+  fulfillmentStatus: string | null;
+  status: string | null;
+  completedAt: string | null;
+  etaAdjustedBySupervisor: boolean;
+  courierStatus: string | null;
+  courierName: string | null;
+  liveArrivalAt: string | null;
+  quoteDurationMinutes: number | null;
+  arrived: boolean;
 };
 
 export type StageOrder = {
@@ -26,8 +35,11 @@ export type StageOrder = {
   fulfillmentStatus?: string | null;
   createdAt: string | Date;
   updatedAt?: string | Date | null;
+  acceptedAt?: string | Date | null;
   estimatedReadyAt?: string | Date | null;
+  etaAdjustedBySupervisor?: boolean | null;
   readyAt?: string | Date | null;
+  completedAt?: string | Date | null;
   serverNow?: string | Date | null;
   deliveryMethod?: string | null;
   deliveryFee?: number | null;
@@ -46,7 +58,7 @@ function clock(value?: string | null) {
   if (!value) return null;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
-  return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  return date.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 }
 
 function withoutGeneralQueueNote(value: string | null | undefined): string | null {
@@ -54,6 +66,8 @@ function withoutGeneralQueueNote(value: string | null | undefined): string | nul
   const kept = value.split(/\n+/).map(line => line.trim()).filter(line => line && !/general\s*que/i.test(line));
   return kept.length ? kept.join("\n") : null;
 }
+
+const STEP_ORDER: CustomerPhase[] = ["placed", "preparing", "packaging", "ready_pickup", "courier_pickup", "en_route", "arriving", "delivered"];
 
 export function CustomerOrderStage({ order }: { order: StageOrder }) {
   const { getToken } = useAuth();
@@ -66,7 +80,7 @@ export function CustomerOrderStage({ order }: { order: StageOrder }) {
     setElapsed(0);
     const timer = setInterval(() => setElapsed(performance.now() - start), 1000);
     return () => clearInterval(timer);
-  }, [order.serverNow]);
+  }, [order.serverNow, stage?.acceptedAt, stage?.fulfillmentStatus, stage?.courierStatus, stage?.completedAt]);
 
   useEffect(() => {
     let cancelled = false;
@@ -91,43 +105,47 @@ export function CustomerOrderStage({ order }: { order: StageOrder }) {
   });
 
   const serverNow = Date.parse(asIso(order.serverNow) ?? "");
+  const method = stage?.deliveryMethod ?? order.deliveryMethod;
+  const delivery = method === "uber_direct" || method === "csr_delivery" || method === "manual_delivery";
   const tracker = customerTracker({
     createdAt: asIso(order.createdAt) ?? new Date().toISOString(),
+    acceptedAt: stage?.acceptedAt ?? asIso(order.acceptedAt),
     estimatedReadyAt: stage?.estimatedReadyAt ?? asIso(order.estimatedReadyAt),
+    etaAdjustedBySupervisor: stage?.etaAdjustedBySupervisor ?? order.etaAdjustedBySupervisor ?? false,
     readyAt: stage?.readyAt ?? asIso(order.readyAt),
-    fulfillmentStatus: order.fulfillmentStatus,
-    status: order.status,
-    deliveryMethod: stage?.deliveryMethod ?? order.deliveryMethod,
+    completedAt: stage?.completedAt ?? asIso(order.completedAt),
+    fulfillmentStatus: stage?.fulfillmentStatus ?? order.fulfillmentStatus,
+    status: stage?.status ?? order.status,
+    deliveryMethod: method,
+    departedAt: stage?.departedAt ?? null,
+    arrived: stage?.arrived === true,
+    courierStatus: stage?.courierStatus ?? null,
+    quoteDurationMinutes: stage?.quoteDurationMinutes ?? order.deliveryQuote?.duration ?? null,
+    liveArrivalAt: stage?.liveArrivalAt ?? null,
   }, Number.isFinite(serverNow) ? serverNow + elapsed : Date.now());
 
-  const method = stage?.deliveryMethod ?? order.deliveryMethod;
-  const personal = method === "csr_delivery" || method === "manual_delivery";
-  const uber = method === "uber_direct";
-  const delivery = personal || uber;
-  const state = (order.fulfillmentStatus ?? order.status ?? "submitted").toLowerCase();
-  const accepted = Boolean(stage?.acceptedAt);
-  const ready = tracker.phase === "ready" || state === "ready";
-  const finished = tracker.phase === "completed" || state === "completed" || state === "delivered";
-  const preparing = accepted || ["in_progress", "preparing", "processing", "accepted"].includes(state);
-  const preparer = stage?.preparerName || (accepted || preparing ? "The store" : "Waiting to start");
+  if (!tracker.visible) return null;
+
+  const preparer = stage?.preparerName || "Waiting to start";
   const steps = [
-    { id: "received", label: "Received", detail: "Your order is in." },
-    { id: "started", label: "Started", detail: accepted || preparing ? "Your order is being prepared." : "Preparation has not started." },
-    { id: "preparing", label: "Preparing", detail: tracker.label },
-    { id: "ready", label: personal ? "Heading out" : uber ? "Driver" : "Ready", detail: personal ? "Your order is ready for delivery." : uber ? "Driver updates appear here." : "Ready to pickup." },
-    { id: "finish", label: finished ? "Complete" : delivery ? "On the way" : "Pickup", detail: finished ? "This order is finished." : delivery ? "On the way to you." : "Come pick it up." },
+    { id: "preparing", label: "Preparing", phases: ["placed", "preparing"] },
+    { id: "packaging", label: "Packaging", phases: ["packaging"] },
+    { id: "ready", label: delivery ? "Ready for courier pickup" : "Ready for pickup", phases: ["ready_pickup", "courier_pickup"] },
+    ...(delivery ? [
+      { id: "en_route", label: "Driver en route", phases: ["en_route"] },
+      { id: "arriving", label: "Driver arriving", phases: ["arriving"] },
+    ] : []),
+    { id: "delivered", label: delivery ? "Delivered" : "Picked up", phases: ["delivered"] },
   ];
-  const current = finished ? 4 : ready ? 3 : preparing ? 2 : accepted ? 1 : 0;
+  const currentRank = STEP_ORDER.indexOf(tracker.phase);
   const remaining = tracker.remainingMs;
   const mins = Math.floor((remaining ?? 0) / 60000);
   const secs = Math.floor(((remaining ?? 0) % 60000) / 1000);
-  const readyClock = clock(stage?.readyAt ?? asIso(order.readyAt)) ?? clock(stage?.estimatedReadyAt ?? asIso(order.estimatedReadyAt));
-  const pickupAtDate = stage?.pickupAt ? new Date(stage.pickupAt) : null;
-  const pickupClock = pickupAtDate && !Number.isNaN(pickupAtDate.getTime())
-    ? pickupAtDate.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
-    : null;
+  const finished = tracker.phase === "delivered";
+  const ready = tracker.phase === "ready_pickup" || tracker.phase === "courier_pickup";
   const specialNotes = withoutGeneralQueueNote(stage ? stage.specialNotes : order.notes);
   const pickupInstructions = withoutGeneralQueueNote(stage?.pickupInstructions);
+  const arrivalLabel = clock(tracker.arrivalAt);
 
   return (
     <section className="stage-aurora relative overflow-hidden rounded-3xl border border-primary/30 p-5 sm:p-8" data-testid="customer-hourglass-panel">
@@ -138,29 +156,29 @@ export function CustomerOrderStage({ order }: { order: StageOrder }) {
       `}</style>
       <div className="relative grid gap-8 lg:grid-cols-[280px_1fr]">
         <div className="flex flex-col items-center text-center">
-          <AnimatedHourglass size={230} message={tracker.label} progress={tracker.phase === "placed" && tracker.progress === 0 ? undefined : tracker.progress} />
+          <AnimatedHourglass size={230} message={tracker.label} progress={tracker.progress} />
           <div className="mt-2 w-full" data-testid="hourglass-countdown">
-            <div className={`font-mono text-4xl font-bold tracking-tight ${tracker.phase === "overdue" ? "text-amber-300" : "text-primary"}`}>
-              {finished ? "Done" : ready ? "Ready" : remaining == null ? "15:00" : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`}
+            <div className="font-mono text-4xl font-bold tracking-tight text-primary" data-testid="customer-countdown">
+              {finished ? "Done" : ready ? "Ready" : remaining == null ? "--:--" : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`}
             </div>
             <p className="mt-1 text-[11px] uppercase tracking-[0.22em] text-muted-foreground">
-              {finished ? "order complete" : ready ? "ready now" : remaining == null ? "starts when your order is accepted" : tracker.phase === "overdue" ? "finishing up" : "until ready"}
+              {finished ? "order complete" : ready ? "ready now" : tracker.phase === "placed" ? "estimated ready time" : "until ready"}
             </p>
           </div>
           <p className="mt-3 max-w-xs text-sm text-foreground/90" data-testid="customer-stage-message" role="status" aria-live="polite">{tracker.label}</p>
         </div>
         <div className="space-y-4">
-          <ol className="grid gap-2 sm:grid-cols-5" data-testid="customer-order-steps">
-            {steps.map((step, index) => {
-              const done = index < current || finished;
-              const active = index === current && !finished;
+          <ol className="grid gap-2 sm:grid-cols-3" data-testid="customer-order-steps">
+            {steps.map((step) => {
+              const rank = Math.min(...step.phases.map(phase => STEP_ORDER.indexOf(phase as CustomerPhase)));
+              const done = currentRank > rank || finished;
+              const active = step.phases.includes(tracker.phase);
               return (
-                <li key={step.id} className={`rounded-2xl border px-3 py-3 ${done ? "border-emerald-400/40 bg-emerald-500/10" : active ? "border-primary/50 bg-primary/15" : "border-border/40 bg-background/40"}`}>
+                <li key={step.id} className={`rounded-2xl border px-3 py-3 ${done ? "border-emerald-400/40 bg-emerald-500/10" : active ? "border-primary/50 bg-primary/15" : "border-border/40 bg-background/40"}`} data-testid={`customer-step-${step.id}`}>
                   <div className="flex items-center gap-1.5 text-xs font-semibold">
                     {done ? <CheckCircle2 size={13} className="text-emerald-300" /> : <span className={`inline-block h-2 w-2 rounded-full ${active ? "animate-pulse bg-primary" : "bg-muted-foreground/40"}`} />}
                     {step.label}
                   </div>
-                  <p className="mt-1 text-[11px] leading-snug text-muted-foreground">{step.detail}</p>
                 </li>
               );
             })}
@@ -169,14 +187,12 @@ export function CustomerOrderStage({ order }: { order: StageOrder }) {
             <div className="rounded-2xl border border-border/40 bg-background/70 p-4">
               <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-widest text-primary"><UserRound size={13} /> Preparing</div>
               <div className="mt-1 text-lg font-semibold" data-testid="customer-preparer">{preparer}</div>
-              <p className="text-xs text-muted-foreground">{accepted || preparing ? "Accepted and in progress." : "The countdown starts when this order is accepted."}</p>
             </div>
             <div className="rounded-2xl border border-border/40 bg-background/70 p-4">
               <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-widest text-primary"><Clock size={13} /> Ready</div>
-              <div className="mt-1 text-lg font-semibold" data-testid="customer-ready-time">{ready ? "Ready now" : readyClock ? `Around ${readyClock}` : "15 minutes after it starts"}</div>
-              {pickupClock && !delivery && <p className="text-xs text-muted-foreground">Scheduled pickup {pickupClock}</p>}
+              <div className="mt-1 text-lg font-semibold" data-testid="customer-ready-time">{ready || finished ? tracker.label : clock(tracker.pickupReadyAt) ? `Around ${clock(tracker.pickupReadyAt)}` : "30 minutes"}</div>
             </div>
-            {pickupInstructions && (
+            {pickupInstructions && !delivery && (
               <div className="rounded-2xl border border-border/40 bg-background/70 p-4 sm:col-span-2" data-testid="customer-pickup-instructions">
                 <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-widest text-primary"><MapPin size={13} /> Pickup</div>
                 <p className="mt-1 text-sm whitespace-pre-wrap">{pickupInstructions}</p>
@@ -190,12 +206,12 @@ export function CustomerOrderStage({ order }: { order: StageOrder }) {
             )}
           </div>
           {delivery && (
-            <div className="rounded-2xl border border-primary/30 bg-background/75 p-4" data-testid={personal ? "customer-personal-delivery" : "customer-uber-info"}>
+            <div className="rounded-2xl border border-primary/30 bg-background/75 p-4" data-testid={method === "uber_direct" ? "customer-uber-info" : "customer-personal-delivery"}>
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-primary"><Truck size={14} /> Delivery</div>
               <div className="mt-2 grid gap-3 text-sm sm:grid-cols-3">
-                <div><div className="text-[10px] uppercase text-muted-foreground">Status</div><div data-testid="customer-courier-status">{stage?.deliveryLabel ?? (personal ? "Your order is being prepared for delivery." : "Driver updates appear here.")}</div></div>
-                <div><div className="text-[10px] uppercase text-muted-foreground">Fee</div><div>{order.deliveryFee != null ? `$${order.deliveryFee.toFixed(2)}` : "Quoted at checkout"}</div></div>
-                <div><div className="text-[10px] uppercase text-muted-foreground">Arrival</div><div>{clock(order.deliveryQuote?.dropoffEta) ?? (order.deliveryQuote?.duration ? `${order.deliveryQuote.duration} min` : "Waiting for dispatch")}</div></div>
+                <div><div className="text-[10px] uppercase text-muted-foreground">Status</div><div data-testid="customer-courier-status">{stage?.deliveryLabel ?? tracker.label}</div></div>
+                <div><div className="text-[10px] uppercase text-muted-foreground">Courier</div><div data-testid="customer-courier-name">{stage?.courierName ?? "Waiting for a courier"}</div></div>
+                <div><div className="text-[10px] uppercase text-muted-foreground">Arrival</div><div data-testid="customer-arrival">{arrivalLabel ?? "Waiting for dispatch"}</div></div>
               </div>
               {order.trackingUrl && (
                 <a href={order.trackingUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline">

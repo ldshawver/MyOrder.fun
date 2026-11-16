@@ -38,6 +38,8 @@ describe("CSR order board", () => {
     expect(orders.map(csrStatusLabel)).toEqual(["General Queue", "Claim", "In progress", "Ready", "Closed"]);
     const placed = orders.filter(order => csrOrderSection(order) != null);
     expect(new Set(placed.map(order => order.id)).size).toBe(placed.length);
+    expect(csrOrderSection({ fulfillmentStatus: "submitted", status: "submitted", assignedCsrUserId: 9, assignedShiftId: 4 })).toBe("in_progress");
+    expect(csrOrderSection({ fulfillmentStatus: "ready", status: "ready", assignedCsrUserId: 9, assignedShiftId: 4 })).toBe("ready");
   });
 
   it("shows elapsed time, the promised ready time, and the delivery kind", () => {

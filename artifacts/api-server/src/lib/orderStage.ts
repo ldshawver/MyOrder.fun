@@ -12,6 +12,15 @@ export type OrderStageView = {
   deliveryMethod: string | null;
   deliveryLabel: string | null;
   departedAt: string | null;
+  fulfillmentStatus: string | null;
+  status: string | null;
+  completedAt: string | null;
+  etaAdjustedBySupervisor: boolean;
+  courierStatus: string | null;
+  courierName: string | null;
+  liveArrivalAt: string | null;
+  quoteDurationMinutes: number | null;
+  arrived: boolean;
 };
 
 function iso(value: Date | string | null | undefined): string | null {
@@ -46,6 +55,15 @@ export function orderStageView(input: {
   deliveryMethod?: string | null;
   deliveryLabel?: string | null;
   departedAt?: Date | string | null;
+  fulfillmentStatus?: string | null;
+  status?: string | null;
+  completedAt?: Date | string | null;
+  etaAdjustedBySupervisor?: boolean | null;
+  courierStatus?: string | null;
+  courierName?: string | null;
+  liveArrivalAt?: Date | string | null;
+  quoteDurationMinutes?: number | null;
+  arrived?: boolean | null;
 }): OrderStageView {
   const preparerName = `${input.preparerFirstName ?? ""} ${input.preparerLastName ?? ""}`.trim() || null;
   return {
@@ -63,5 +81,14 @@ export function orderStageView(input: {
       departedAt: input.departedAt,
     }),
     departedAt: iso(input.departedAt),
+    fulfillmentStatus: input.fulfillmentStatus ?? null,
+    status: input.status ?? null,
+    completedAt: iso(input.completedAt),
+    etaAdjustedBySupervisor: input.etaAdjustedBySupervisor === true,
+    courierStatus: input.courierStatus ?? null,
+    courierName: input.courierName ?? null,
+    liveArrivalAt: iso(input.liveArrivalAt),
+    quoteDurationMinutes: typeof input.quoteDurationMinutes === "number" ? input.quoteDurationMinutes : null,
+    arrived: input.arrived === true,
   };
 }
