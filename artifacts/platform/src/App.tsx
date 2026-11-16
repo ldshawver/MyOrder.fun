@@ -572,6 +572,7 @@ function AuthenticatedApp() {
           <Route path="/catalog/:id" component={CatalogItemDetail} />
 
           <Route path="/orders" component={Orders} />
+          {isStaff && <Route path="/orders/history">{() => protect(<Orders />)}</Route>}
           <Route path="/cart" component={NewOrder} />
           <Route path="/checkout" component={NewOrder} />
           <Route path="/order-workspace" component={LegacyCartRedirect} />
@@ -583,6 +584,8 @@ function AuthenticatedApp() {
           {/* Keep this direct route ahead of conditional route fragments. Wouter's
               Switch treats a fragment as a candidate, which previously shadowed
               /staff for supervisor and admin sessions. */}
+          {isStaff && <Route path="/staff/completed">{() => protect(<StaffQueue />)}</Route>}
+          {isStaff && <Route path="/staff/info">{() => protect(<StaffQueue />)}</Route>}
           {isStaff && <Route path="/staff">{() => protect(<StaffQueue />)}</Route>}
 
           {appRole === "global_admin" && (

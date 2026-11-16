@@ -88,6 +88,8 @@ import { CartItemUnavailableError, requireCartLinesAvailable, WooAvailabilityPro
 import { groupSpecialReservationDemands, loadCheckoutSpecialComponents, specialComponentSnapshot, syncCatalogStockForInventoryItem } from "../lib/specialComponents";
 import { buildSafeMerchantPayloadLines } from "../lib/merchantPayloadValidator";
 import { buildOrderResponse } from "../lib/orderResponse";
+import { personalDeliveryProgress } from "../lib/personalDeliveryProgress";
+import { quotedArrival, readUberCourierDisplay } from "../lib/staffCourierDisplay";
 import {
   sendOrderStatusSmsEmailIfAllowed,
   shouldSendNotificationChannel,
@@ -97,6 +99,7 @@ import { publishOrderEvent, subscribe, getRecentEventsForClient } from "../lib/o
 import {
   createUberDeliveryQuote,
   formatUberAddress,
+  getUberDelivery,
   getUberPickupAction,
   normalizeUberAddress,
   UberDirectApiError,
@@ -2452,17 +2455,49 @@ router.get("/orders/:id/courier", async (req, res): Promise<void> => {
   const orderId = Number(req.params.id);
   if (!Number.isSafeInteger(orderId) || orderId <= 0) { res.status(400).json({ error: "Invalid order id" }); return; }
   const tenantId = req.authorizedTenantId!;
-  const [order] = await db.select({ id: ordersTable.id, customerId: ordersTable.customerId, deliveryMethod: ordersTable.deliveryMethod })
-    .from(ordersTable).where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId))).limit(1);
-  if (!order || (normalizeRole(req.dbUser!.role) === "user" && order.customerId !== req.dbUser!.id)) {
+  const role = normalizeRole(req.dbUser!.role);
+  const [order] = await db.select({
+    id: ordersTable.id,
+    customerId: ordersTable.customerId,
+    deliveryMethod: ordersTable.deliveryMethod,
+    deliveryQuoteSnapshot: ordersTable.deliveryQuoteSnapshot,
+  }).from(ordersTable).where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId))).limit(1);
+  if (!order || (role === "user" && order.customerId !== req.dbUser!.id)) {
     res.status(404).json({ error: "Not found" }); return;
   }
   if (order.deliveryMethod !== "uber_direct") { res.status(404).json({ error: "No courier delivery for this order" }); return; }
-  const [delivery] = await db.select({ requestState: uberDeliveryFulfillmentsTable.requestState, providerStatus: uberDeliveryFulfillmentsTable.providerStatus })
-    .from(uberDeliveryFulfillmentsTable)
+  const [delivery] = await db.select({
+    requestState: uberDeliveryFulfillmentsTable.requestState,
+    providerStatus: uberDeliveryFulfillmentsTable.providerStatus,
+    providerDeliveryId: uberDeliveryFulfillmentsTable.providerDeliveryId,
+  }).from(uberDeliveryFulfillmentsTable)
     .where(and(eq(uberDeliveryFulfillmentsTable.tenantId, tenantId), eq(uberDeliveryFulfillmentsTable.orderId, orderId)))
     .limit(1);
-  res.json({ orderId, state: delivery?.requestState ?? "payment_pending", courierStatus: delivery?.providerStatus ?? null });
+  const body: { orderId: number; state: string; courierStatus: string | null; driverName?: string | null; arrivalAt?: string | null } = {
+    orderId,
+    state: delivery?.requestState ?? "payment_pending",
+    courierStatus: delivery?.providerStatus ?? null,
+  };
+  if (role !== "user") {
+    let driverName: string | null = null;
+    let arrivalAt = quotedArrival(order.deliveryQuoteSnapshot);
+    if (delivery?.providerDeliveryId) {
+      try {
+        const config = await getUberDirectRuntimeConfig(tenantId);
+        if (config) {
+          const live = await getUberDelivery(delivery.providerDeliveryId, config);
+          const display = readUberCourierDisplay(live);
+          driverName = display.driverName;
+          if (display.arrivalAt) arrivalAt = display.arrivalAt;
+        }
+      } catch {
+        driverName = null;
+      }
+    }
+    body.driverName = driverName;
+    body.arrivalAt = arrivalAt;
+  }
+  res.json(body);
 });
 
 router.post("/orders/:id/courier/request", requireRole("admin", "global_admin", "csr"), async (req, res): Promise<void> => {
@@ -2569,6 +2604,8 @@ router.get("/orders/:id/stage", async (req, res): Promise<void> => {
       deliveryMethod: order.deliveryMethod,
       fulfillmentStatus: order.fulfillmentStatus,
       departedAt: order.handoffCompletedAt,
+      departed: (order.handoffChecklist as { departed?: boolean } | null)?.departed === true || Boolean(order.handoffCompletedAt),
+      arrived: (order.handoffChecklist as { arrived?: boolean } | null)?.arrived === true,
       courierStatus,
       courierState,
     }),
@@ -3243,6 +3280,66 @@ router.post("/orders/:id/delivery/tracking-link", async (req, res): Promise<void
     metadata: { trackingUrl: body.data.trackingUrl }, ipAddress: req.ip,
   });
   res.json({ trackingUrl: updated.trackingUrl, trackingSubmittedAt: updated.trackingSubmittedAt });
+});
+
+// POST /api/orders/:id/delivery/personal-progress — assigned CSR marks personal delivery departed or arrived.
+// Does not change payment, totals, fulfillment status, or the order id.
+router.post("/orders/:id/delivery/personal-progress", requireRole("global_admin", "admin", "supervisor", "csr"), async (req, res): Promise<void> => {
+  const actor = req.dbUser!;
+  const orderId = Number(req.params.id);
+  const step = req.body?.step;
+  if (!Number.isSafeInteger(orderId) || orderId <= 0 || (step !== "depart" && step !== "arrive") || Object.keys(req.body ?? {}).length !== 1) {
+    res.status(400).json({ error: "Invalid delivery progress" });
+    return;
+  }
+  const tenantId = req.authorizedTenantId!;
+  const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).limit(1);
+  if (!order) { res.status(404).json({ error: "Not found" }); return; }
+  const role = normalizeRole(actor.role);
+  if (role === "csr") {
+    const [shift] = await db.select().from(labTechShiftsTable).where(and(
+      eq(labTechShiftsTable.tenantId, tenantId),
+      eq(labTechShiftsTable.id, order.assignedShiftId ?? -1),
+      eq(labTechShiftsTable.techId, actor.id),
+      eq(labTechShiftsTable.status, "active"),
+    )).limit(1);
+    if (!shift || !isShiftOrderRoutable(shift)) { res.status(403).json({ error: "Assigned active CSR shift required" }); return; }
+  }
+  const decision = personalDeliveryProgress({
+    deliveryMethod: order.deliveryMethod,
+    fulfillmentStatus: order.fulfillmentStatus,
+    checklist: (order.handoffChecklist as Record<string, unknown> | null) ?? null,
+    step,
+    actorRole: role,
+    actorIsAssignee: order.assignedCsrUserId === actor.id,
+  });
+  if (!decision.ok) { res.status(decision.status).json({ error: decision.error }); return; }
+  const [updated] = await db.update(ordersTable)
+    .set({ handoffChecklist: decision.checklist, updatedAt: new Date() })
+    .where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId), eq(ordersTable.fulfillmentStatus, "ready")))
+    .returning();
+  if (!updated) { res.status(409).json({ error: "Begin delivery after the order is ready." }); return; }
+  await writeAuditLog({
+    actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, tenantId,
+    action: step === "depart" ? "PERSONAL_DELIVERY_BEGUN" : "PERSONAL_DELIVERY_ARRIVED",
+    resourceType: "order", resourceId: String(orderId),
+    metadata: { step }, ipAddress: req.ip,
+  });
+  publishOrderEvent({
+    type: "order.updated",
+    orderId: updated.id,
+    tenantId: updated.tenantId,
+    customerId: updated.customerId,
+    assignedCsrUserId: updated.assignedCsrUserId ?? null,
+    fulfillmentStatus: updated.fulfillmentStatus ?? null,
+    status: updated.status,
+    estimatedReadyAt: updated.estimatedReadyAt ? new Date(updated.estimatedReadyAt).toISOString() : null,
+    acceptedAt: updated.acceptedAt ? new Date(updated.acceptedAt).toISOString() : null,
+    etaAdjustedBySupervisor: updated.etaAdjustedBySupervisor ?? false,
+    routeSource: updated.routeSource ?? null,
+    reason: "delivery_progress",
+  });
+  res.json({ orderId, departed: decision.checklist.departed === true, arrived: decision.checklist.arrived === true });
 });
 
 // PATCH /api/orders/:id/delivery/handoff-checklist — CSR updates courier handoff checklist

@@ -100,20 +100,21 @@ export function CustomerOrderStage({ order }: { order: StageOrder }) {
     deliveryMethod: stage?.deliveryMethod ?? order.deliveryMethod,
   }, Number.isFinite(serverNow) ? serverNow + elapsed : Date.now());
 
-  const personal = (stage?.deliveryMethod ?? order.deliveryMethod) === "csr_delivery";
-  const uber = (stage?.deliveryMethod ?? order.deliveryMethod) === "uber_direct";
+  const method = stage?.deliveryMethod ?? order.deliveryMethod;
+  const personal = method === "csr_delivery" || method === "manual_delivery";
+  const uber = method === "uber_direct";
   const delivery = personal || uber;
   const state = (order.fulfillmentStatus ?? order.status ?? "submitted").toLowerCase();
   const accepted = Boolean(stage?.acceptedAt);
   const ready = tracker.phase === "ready" || state === "ready";
   const finished = tracker.phase === "completed" || state === "completed" || state === "delivered";
   const preparing = accepted || ["in_progress", "preparing", "processing", "accepted"].includes(state);
-  const preparer = stage?.preparerName || (accepted || preparing ? "Your specialist" : "Waiting for a specialist");
+  const preparer = stage?.preparerName || (accepted || preparing ? "The store" : "Waiting to start");
   const steps = [
     { id: "received", label: "Received", detail: "Your order is in." },
-    { id: "started", label: "Started", detail: accepted || preparing ? `${preparer} is on it.` : "A specialist will start it." },
+    { id: "started", label: "Started", detail: accepted || preparing ? "Your order is being prepared." : "Preparation has not started." },
     { id: "preparing", label: "Preparing", detail: tracker.label },
-    { id: "ready", label: personal ? "Heading out" : uber ? "Driver" : "Ready", detail: personal ? "Your specialist brings it to you." : uber ? "Driver updates land here." : "Ready for pickup." },
+    { id: "ready", label: personal ? "Heading out" : uber ? "Driver" : "Ready", detail: personal ? "Your order is ready for delivery." : uber ? "Driver updates appear here." : "Ready to pickup." },
     { id: "finish", label: finished ? "Complete" : delivery ? "On the way" : "Pickup", detail: finished ? "This order is finished." : delivery ? "On the way to you." : "Come pick it up." },
   ];
   const current = finished ? 4 : ready ? 3 : preparing ? 2 : accepted ? 1 : 0;
@@ -192,7 +193,7 @@ export function CustomerOrderStage({ order }: { order: StageOrder }) {
             <div className="rounded-2xl border border-primary/30 bg-background/75 p-4" data-testid={personal ? "customer-personal-delivery" : "customer-uber-info"}>
               <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-widest text-primary"><Truck size={14} /> Delivery</div>
               <div className="mt-2 grid gap-3 text-sm sm:grid-cols-3">
-                <div><div className="text-[10px] uppercase text-muted-foreground">Status</div><div data-testid="customer-courier-status">{stage?.deliveryLabel ?? (personal ? "Your specialist is handling this delivery." : "Driver updates appear here.")}</div></div>
+                <div><div className="text-[10px] uppercase text-muted-foreground">Status</div><div data-testid="customer-courier-status">{stage?.deliveryLabel ?? (personal ? "Your order is being prepared for delivery." : "Driver updates appear here.")}</div></div>
                 <div><div className="text-[10px] uppercase text-muted-foreground">Fee</div><div>{order.deliveryFee != null ? `$${order.deliveryFee.toFixed(2)}` : "Quoted at checkout"}</div></div>
                 <div><div className="text-[10px] uppercase text-muted-foreground">Arrival</div><div>{clock(order.deliveryQuote?.dropoffEta) ?? (order.deliveryQuote?.duration ? `${order.deliveryQuote.duration} min` : "Waiting for dispatch")}</div></div>
               </div>

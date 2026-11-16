@@ -121,10 +121,10 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
         { href: "/cart", label: isCustomer ? "My Cart" : "Cart", icon: ShoppingCart, roles: ALL_ROLES, mobileShow: true },
         {
           href: "/orders",
-          label: isCustomer ? "Order Status" : "Orders",
-          mobileLabel: isCustomer ? "Order Status" : "Orders",
+          label: "Order Status",
+          mobileLabel: "Order Status",
           icon: ListTodo,
-          roles: ALL_ROLES,
+          roles: ["user"],
           mobileShow: true,
         },
         {
@@ -154,7 +154,10 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
       roles: SHIFT_ROLES,
       defaultOpen: true,
       items: [
-        { href: "/staff", label: "Shift / Queue", icon: ListTodo, roles: SHIFT_ROLES },
+        { href: "/orders", label: "Orders", mobileLabel: "Orders", icon: ListTodo, roles: SHIFT_ROLES, mobileShow: true },
+        { href: "/staff/completed", label: "Completed Orders", icon: ClipboardCheck, roles: SHIFT_ROLES },
+        { href: "/staff", label: "Shift info", icon: ClipboardList, roles: SHIFT_ROLES },
+        { href: "/orders/history", label: "Order history", icon: ClipboardList, roles: SHIFT_ROLES },
         {
           href: "/csr-settings",
           label: "CSR Settings",
@@ -256,6 +259,8 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
   const mobileNavItems = visibleNavItems.filter(item => item.mobileShow);
 
   function isActive(href: string) {
+    if (href === "/staff") return location === "/staff" || location === "/staff/" || location.startsWith("/staff/info");
+    if (href === "/orders") return location === "/orders" || location === "/orders/";
     return location === href || (location.startsWith(href + "/") && href !== "/global-admin");
   }
 
@@ -504,8 +509,8 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
                         : `${queueStatus.queueCounts.defaultQueue} open/unassigned order${queueStatus.queueCounts.defaultQueue === 1 ? "" : "s"}`}
                     </div>
                   </div>
-                  <Link href={queueStatus.activeShift ? "/staff" : "/staff?view=general"} className="inline-flex items-center justify-center rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground" data-testid="button-view-operational-queue">
-                    {queueStatus.activeShift ? "View Shift/Queue" : "View General Queue"}
+                  <Link href={queueStatus.activeShift ? "/orders" : "/staff"} className="inline-flex items-center justify-center rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground" data-testid="button-view-operational-queue">
+                    {queueStatus.activeShift ? "View Orders" : "View Shift info"}
                   </Link>
                 </div>
               )}

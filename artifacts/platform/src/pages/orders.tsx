@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 import { getGetOrderQueryKey, useGetOrder, useListOrders, useGetCurrentUser } from "@workspace/api-client-react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
+import { canAccessStaffRoute } from "@/lib/routingPolicy";
+import StaffQueue from "@/pages/staff";
 import { Plus, Package, Clock, ShieldAlert, ShoppingCart } from "lucide-react";
 import AnimatedHourglass from "@/components/AnimatedHourglass";
 import { CustomerOrderStage } from "@/components/CustomerOrderStage";
@@ -32,11 +34,13 @@ function PaymentBadge({ status }: { status: string }) {
 }
 
 export default function Orders() {
+  const [location] = useLocation();
+  const historyView = (location.split("?")[0] ?? location) === "/orders/history";
   const { data, isLoading } = useListOrders(
     { limit: 50 },
     { query: { queryKey: ["listOrders"] } }
   );
-  const { data: user } = useGetCurrentUser({ query: { queryKey: ["getCurrentUser"] } });
+  const { data: user, isLoading: userLoading } = useGetCurrentUser({ query: { queryKey: ["getCurrentUser"] } });
   const userRole = normalizeNotificationRole(user?.role);
   const isCustomer = userRole === "user";
   const isSupervisor = userRole === "global_admin" || userRole === "admin";
@@ -55,6 +59,18 @@ export default function Orders() {
   const hasPendingOrders = visibleOrders.some(o =>
     o.status === "pending" || o.status === "processing"
   );
+
+  if (userLoading) {
+    return (
+      <div className="flex flex-col items-center justify-center py-24 gap-6">
+        <AnimatedHourglass size={160} message="Loading your orders..." />
+      </div>
+    );
+  }
+
+  if (user && canAccessStaffRoute(user.role) && !historyView) {
+    return <StaffQueue />;
+  }
 
   if (isCustomer) {
     return (
@@ -92,12 +108,12 @@ export default function Orders() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl md:text-3xl font-bold tracking-tight" data-testid="text-title">
-            {isCustomer ? "My Orders" : "Orders"}
+            {historyView ? "Order history" : isCustomer ? "My Orders" : "Orders"}
           </h1>
           <p className="text-muted-foreground text-sm mt-1">
             {isCustomer
               ? "Showing only orders that belong to your signed-in account."
-              : "Operational handling has moved to Shift / Queue; this page remains tenant-scoped order history."}
+              : "Tenant order history. Open pickup and delivery orders are on Orders."}
           </p>
         </div>
         <Link

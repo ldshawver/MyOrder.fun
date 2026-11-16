@@ -166,6 +166,26 @@ router.get("/shift-queue/orders", requirePermission("queue.view"), async (req, r
   res.json({ orders: await Promise.all(orders.map(buildOrderResponse)), total: orders.length });
 });
 
+router.get("/shift-queue/completed", requirePermission("queue.view"), async (req, res): Promise<void> => {
+  const actor = req.dbUser!;
+  const tenantId = req.authorizedTenantId!;
+  const [shift] = await db.select({ id: labTechShiftsTable.id }).from(labTechShiftsTable).where(and(
+    eq(labTechShiftsTable.tenantId, tenantId),
+    eq(labTechShiftsTable.techId, actor.id),
+    eq(labTechShiftsTable.status, "active"),
+  )).limit(1);
+  if (!shift) {
+    res.json({ orders: [], total: 0, shiftId: null });
+    return;
+  }
+  const orders = await db.select().from(ordersTable).where(and(
+    eq(ordersTable.tenantId, tenantId),
+    eq(ordersTable.assignedShiftId, shift.id),
+    inArray(ordersTable.fulfillmentStatus, ["completed", "handed_off", "complete"]),
+  )).orderBy(desc(ordersTable.completedAt), desc(ordersTable.id));
+  res.json({ orders: await Promise.all(orders.map(buildOrderResponse)), total: orders.length, shiftId: shift.id });
+});
+
 router.get("/shift-queue/general", requirePermission("queue.view"), async (req, res): Promise<void> => {
   const tenantId = req.authorizedTenantId!;
   const orders = await db.select().from(ordersTable).where(and(

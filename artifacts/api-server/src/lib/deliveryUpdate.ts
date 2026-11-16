@@ -2,19 +2,20 @@ export function deliveryUpdateLabel(input: {
   deliveryMethod?: string | null;
   fulfillmentStatus?: string | null;
   departedAt?: Date | string | null;
+  departed?: boolean | null;
+  arrived?: boolean | null;
   courierStatus?: string | null;
   courierState?: string | null;
 }): string | null {
   const method = input.deliveryMethod;
-  if (method !== "csr_delivery" && method !== "uber_direct") return null;
+  if (method !== "csr_delivery" && method !== "uber_direct" && method !== "manual_delivery") return null;
   const state = (input.fulfillmentStatus ?? "").toLowerCase();
   const courier = input.courierStatus || input.courierState || "";
-  if (state === "completed" || state === "delivered" || courier === "delivered") {
-    return method === "csr_delivery" ? "Delivered by your specialist." : "Delivered.";
-  }
-  if (method === "csr_delivery") {
-    if (input.departedAt) return "Your specialist is on the way with your order.";
-    if (state === "ready") return "Your order is ready. Your specialist is heading out.";
+  if (state === "completed" || state === "delivered" || courier === "delivered") return "Delivered.";
+  if (method === "csr_delivery" || method === "manual_delivery") {
+    if (input.arrived) return "Your order has arrived.";
+    if (input.departed || input.departedAt) return "Your order is on the way to you.";
+    if (state === "ready") return "Your order is ready for delivery.";
     return "Your order is being prepared for delivery.";
   }
   const uberLabels: Record<string, string> = {

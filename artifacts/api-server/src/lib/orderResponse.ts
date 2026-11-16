@@ -1,12 +1,30 @@
-import { eq } from "drizzle-orm";
-import { db, orderItemsTable, ordersTable, usersTable } from "@workspace/db";
+import { and, eq } from "drizzle-orm";
+import { db, orderItemsTable, ordersTable, paymentAttemptsTable, usersTable } from "@workspace/db";
 import { displaySpecialComponents } from "./specialComponents";
 
 export async function buildOrderResponse(order: typeof ordersTable.$inferSelect) {
   const items = await db.select().from(orderItemsTable).where(eq(orderItemsTable.orderId, order.id));
   const customer = await db.select({ firstName: usersTable.firstName, lastName: usersTable.lastName, email: usersTable.email })
-    .from(usersTable).where(eq(usersTable.id, order.customerId)).limit(1);
+    .from(usersTable).where(and(eq(usersTable.id, order.customerId), eq(usersTable.tenantId, order.tenantId))).limit(1);
   const c = customer[0];
+  const attempts = await db.select({
+    id: paymentAttemptsTable.id,
+    fundingSource: paymentAttemptsTable.fundingSource,
+    state: paymentAttemptsTable.state,
+  }).from(paymentAttemptsTable).where(and(eq(paymentAttemptsTable.orderId, order.id), eq(paymentAttemptsTable.tenantId, order.tenantId)));
+  const ranked = [...attempts].sort((a, b) => b.id - a.id);
+  const fundingSource = ranked.find((attempt) => attempt.state === "captured" && attempt.fundingSource)?.fundingSource
+    ?? ranked.find((attempt) => attempt.fundingSource)?.fundingSource
+    ?? null;
+  let assignedCsrName: string | null = null;
+  if (order.assignedCsrUserId) {
+    const [csr] = await db.select({ firstName: usersTable.firstName, lastName: usersTable.lastName })
+      .from(usersTable)
+      .where(and(eq(usersTable.id, order.assignedCsrUserId), eq(usersTable.tenantId, order.tenantId)))
+      .limit(1);
+    const name = `${csr?.firstName ?? ""} ${csr?.lastName ?? ""}`.trim();
+    assignedCsrName = name || null;
+  }
   return {
     id: order.id,
     tenantId: order.tenantId,
@@ -18,6 +36,7 @@ export async function buildOrderResponse(order: typeof ordersTable.$inferSelect)
     paymentToken: order.paymentToken ?? "",
     paymentMethod: order.paymentMethod ?? "cash",
     selectedPaymentMethod: order.selectedPaymentMethod ?? order.paymentMethod ?? "cash",
+    fundingSource,
     subtotal: parseFloat(order.subtotal as string),
     tax: parseFloat((order.tax as string) ?? "0"),
     total: parseFloat(order.total as string),
@@ -52,6 +71,7 @@ export async function buildOrderResponse(order: typeof ordersTable.$inferSelect)
       id: i.id,
       catalogItemId: i.catalogItemId,
       catalogItemName: i.catalogItemName,
+      alavontName: i.alavontName ?? null,
       quantity: i.quantity,
       unitPrice: parseFloat(i.unitPrice as string),
       totalPrice: parseFloat(i.totalPrice as string),
@@ -60,6 +80,7 @@ export async function buildOrderResponse(order: typeof ordersTable.$inferSelect)
       };
     }),
     assignedCsrUserId: order.assignedCsrUserId ?? null,
+    assignedCsrName,
     assignedShiftId: order.assignedShiftId ?? null,
     routeSource: order.routeSource ?? null,
     routedAt: order.routedAt ?? null,

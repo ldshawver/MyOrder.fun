@@ -16,10 +16,38 @@ import { Input } from "@/components/ui/input";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@clerk/react";
 import { staffFulfillmentAction, STAFF_FULFILLMENT_STATUSES, staffVisibleFulfillmentState } from "@/lib/staffFulfillmentAction";
+import {
+  csrArrivalLabel,
+  csrDeliveryKind,
+  csrElapsedLabel,
+  csrFulfillmentKind,
+  csrItemName,
+  csrOrderLane,
+  csrOrderSection,
+  csrPaymentLabel,
+  csrPromisedLabel,
+  csrStatusLabel,
+  quotedDropoffEta,
+  sortOrdersOldestFirst,
+  type CsrBoardSection,
+} from "@/lib/csrOrderBoard";
+import { staffQueueView, visibleStaffPanels } from "@/lib/staffQueueViews";
 import { expectedEndingQuantity } from "@/lib/shiftInventory";
 
-type ExtendedOrder = Order & { fulfillmentStatus?: string; paymentMethod?: string };
-type ExtendedOrderItem = OrderItem & { labName?: string; luciferCruzName?: string; receiptName?: string };
+type ExtendedOrder = Order & {
+  fulfillmentStatus?: string | null;
+  paymentMethod?: string | null;
+  selectedPaymentMethod?: string | null;
+  fundingSource?: string | null;
+  assignedCsrName?: string | null;
+  assignedShiftId?: number | null;
+};
+type ExtendedOrderItem = OrderItem & {
+  labName?: string;
+  luciferCruzName?: string;
+  receiptName?: string;
+  alavontName?: string | null;
+};
 type GeneralQueueSessionState = {
   session: { id: number; status: string; openedAt: string; openingBalance: string; locationId: number; registerBoxId: number | null; locationName?: string; registerLabel?: string | null; accountableCash?: string; expectedClosingCash?: string; opener?: { firstName?: string | null; lastName?: string | null; email?: string | null } | null } | null;
   participants: { id: number; firstName?: string | null; lastName?: string | null; email?: string | null; joinedAt: string }[];
@@ -43,10 +71,10 @@ function formatCourierEta(value?: string | null) {
   return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-const STATUS_TABS = [
-  { value: "submitted", label: "Incoming" },
-  { value: "in_progress", label: "In Progress" },
-  { value: "ready", label: "Ready" },
+const ORDER_SECTIONS: { id: CsrBoardSection; title: string }[] = [
+  { id: "general", title: "General Queue" },
+  { id: "in_progress", title: "In Progress" },
+  { id: "ready", title: "Ready" },
 ];
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -1399,18 +1427,19 @@ const FULFILLMENT_STEPS = STAFF_FULFILLMENT_STATUSES.map(status => ({
   color: status === "in_progress" ? "yellow" : "emerald",
 }));
 
-function getOrderLateState(order: ExtendedOrder): { label: string; stale: boolean } | null {
+function getOrderLateState(order: ExtendedOrder, nowMs = Date.now()): { label: string; stale: boolean } | null {
   if (!order.estimatedReadyAt) return null;
   const etaMs = new Date(order.estimatedReadyAt).getTime();
   if (Number.isNaN(etaMs)) return null;
-  const lateMinutes = Math.floor((Date.now() - etaMs) / 60_000);
+  const lateMinutes = Math.floor((nowMs - etaMs) / 60_000);
   if (lateMinutes <= 0) return null;
   if (lateMinutes > 24 * 60) return { label: "Stale Order", stale: true };
   return { label: `${lateMinutes}m late`, stale: false };
 }
 
-function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
+function FulfillmentCard({ order, now, onRefresh, getToken, isAdmin }: {
   order: ExtendedOrder;
+  now: number;
   onRefresh: () => void;
   getToken: () => Promise<string | null>;
   isAdmin: boolean;
@@ -1422,6 +1451,7 @@ function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [actionMessage, setActionMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   const [courierState, setCourierState] = useState<string | null>(null);
+  const [courierDisplay, setCourierDisplay] = useState<{ driverName?: string | null; arrivalAt?: string | null; courierStatus?: string | null; state?: string | null } | null>(null);
   const [checklist, setChecklist] = useState<Record<string, boolean>>(
     (order.handoffChecklist as Record<string, boolean> | null) ?? {}
   );
@@ -1434,12 +1464,16 @@ function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
     const refresh = async () => {
       const token = await getToken();
       const response = await fetch(`/api/orders/${order.id}/courier`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-      if (response.ok && !stopped) setCourierState((await response.json() as { state: string }).state);
+      if (response.ok && !stopped) {
+        const body = await response.json() as { state?: string; driverName?: string | null; arrivalAt?: string | null; courierStatus?: string | null };
+        setCourierState(body.state ?? null);
+        setCourierDisplay(body);
+      }
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 15000);
     return () => { stopped = true; clearInterval(timer); };
-  }, [getToken, order.id, order.deliveryMethod]);
+  }, [getToken, order.id, order.deliveryMethod, order.updatedAt]);
 
   async function requestCourier() {
     setLoading("courier");
@@ -1502,10 +1536,31 @@ function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
         throw new Error(body?.error ?? `Request failed with HTTP ${res.status}`);
       }
       onRefresh();
-      setActionMessage({ kind: "success", text: status === "in_progress" ? (isAdmin ? "Order started." : "Order claimed and assigned to your active shift.") : "Order updated." });
+      const unclaimedNow = order.assignedCsrUserId == null && order.assignedShiftId == null;
+      setActionMessage({ kind: "success", text: status === "in_progress" ? (unclaimedNow ? "Order claimed." : "Order started.") : status === "ready" ? "Order ready." : "Order updated." });
     } catch (err) {
       console.error("Fulfillment action failed", err);
       setActionMessage({ kind: "error", text: err instanceof Error ? err.message : "The order could not be updated." });
+    } finally { setLoading(null); }
+  }
+
+  async function setPersonalProgress(step: "depart" | "arrive") {
+    if (loading !== null) return;
+    setLoading(step);
+    setActionMessage(null);
+    try {
+      const token = await getToken();
+      const res = await fetch(`/api/orders/${order.id}/delivery/personal-progress`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ step }),
+      });
+      const data = await res.json().catch(() => ({})) as { error?: string };
+      if (!res.ok) throw new Error(data.error ?? "Delivery progress was not saved");
+      onRefresh();
+      setActionMessage({ kind: "success", text: step === "depart" ? "Delivery started." : "Arrival recorded." });
+    } catch (err) {
+      setActionMessage({ kind: "error", text: err instanceof Error ? err.message : "Delivery progress was not saved" });
     } finally { setLoading(null); }
   }
 
@@ -1548,17 +1603,43 @@ function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
   }
 
   const activeStep = FULFILLMENT_STEPS.findIndex(s => s.status === staffVisibleFulfillmentState(fulfillment));
-  const lateState = getOrderLateState(order);
+  const lateState = getOrderLateState(order, now);
+  const lane = csrOrderLane(order);
+  const unclaimed = order.assignedCsrUserId == null && order.assignedShiftId == null;
+  const deliveryKind = csrDeliveryKind(order.deliveryMethod);
+  const progress = (order.handoffChecklist ?? {}) as { departed?: boolean; arrived?: boolean };
+  const departed = progress.departed === true;
+  const arrived = progress.arrived === true;
+  const elapsedLabel = csrElapsedLabel(order.createdAt, now);
+  const promisedLabel = csrPromisedLabel(order.estimatedReadyAt);
+  const arrivalLabel = csrArrivalLabel(courierDisplay?.arrivalAt ?? quotedDropoffEta(order.deliveryQuote));
+  const assignedLabel = order.assignedCsrName?.trim() || (order.assignedCsrUserId != null ? "Assigned CSR" : "Unassigned");
+  const paymentLabel = csrPaymentLabel(order.selectedPaymentMethod ?? order.paymentMethod, order.fundingSource);
+  const lateBorder = lateState ? (lateState.stale ? "border-red-400/60" : "border-amber-400/70 bg-amber-400/5") : "border-border/40";
+  const received = order.createdAt ? new Date(order.createdAt) : null;
+  const receivedLabel = received && !Number.isNaN(received.getTime())
+    ? received.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+    : "";
+
+  function stepAllowed(status: string) {
+    if (status === "in_progress") return lane === "incoming";
+    if (status === "ready") return lane === "in_process";
+    if (status === "completed") return lane === "ready";
+    return false;
+  }
 
   return (
-    <div className="glass-card rounded-2xl border border-border/40 overflow-hidden" data-testid={`row-queue-${order.id}`}>
+    <article className={`glass-card rounded-2xl border overflow-hidden ${lateBorder}`} data-testid={`row-queue-${order.id}`}>
       <div className="p-4 flex items-center gap-3">
         <div className="w-11 h-11 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center shrink-0">
-          <span className="text-xs font-mono font-bold text-primary">#{order.id}</span>
+          <Link href={`/orders/${order.id}`} className="text-xs font-mono font-bold text-primary" data-testid={`link-order-${order.id}`}>#{order.id}</Link>
         </div>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-sm font-semibold truncate">{order.customerName || "Unknown"}</span>
+            <span className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground" data-testid={`order-card-status-${order.id}`}>{csrStatusLabel(order)}</span>
+            <span className={`text-[10px] font-semibold uppercase tracking-wide rounded-full border px-2 py-0.5 ${csrFulfillmentKind(order.deliveryMethod) === "Delivery" ? "border-primary/30 bg-primary/10 text-primary" : "border-border/50"}`} data-testid={`order-card-fulfillment-${order.id}`}>{csrFulfillmentKind(order.deliveryMethod)}</span>
+            <span className="text-[10px] font-semibold" data-testid={`order-card-payment-${order.id}`}>{paymentLabel}</span>
             <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${order.paymentStatus === "paid" ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/20" : "bg-yellow-500/15 text-yellow-400 border-yellow-500/20"}`}>
               {order.paymentStatus === "paid" ? "PAID" : order.paymentStatus?.toUpperCase()}
             </span>
@@ -1584,10 +1665,13 @@ function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
           <div className="flex items-center gap-3 text-xs text-muted-foreground mt-0.5">
             <span className="flex items-center gap-1">
               <Clock size={10} />
-              {new Date(order.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+              Received {receivedLabel}
             </span>
+            {elapsedLabel && <span data-testid={`order-card-elapsed-${order.id}`}>{elapsedLabel}</span>}
+            <span data-testid={`order-card-csr-${order.id}`}>CSR: {assignedLabel}</span>
+            {promisedLabel && <span data-testid={`order-card-promised-${order.id}`}>{promisedLabel}</span>}
             <span>{safeItems.length} item{safeItems.length !== 1 ? "s" : ""}</span>
-            <span className="font-mono font-bold text-foreground">
+            <span className="font-mono font-bold text-foreground" data-testid={`order-card-total-${order.id}`}>
               ${order.total?.toLocaleString(undefined, { minimumFractionDigits: 2 })}
             </span>
             {order.deliveryMethod && order.deliveryMethod !== "pickup" && (
@@ -1691,7 +1775,7 @@ function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
           {safeItems.map((item, i) => (
             <div key={i} className="flex items-start gap-3 text-xs py-2 border-b border-border/20 last:border-0">
               <div className="flex-1">
-                <div className="font-semibold">{item.labName || item.catalogItemName}</div>
+                <div className="font-semibold">{csrItemName(item)}</div>
                 {item.luciferCruzName && item.luciferCruzName !== item.catalogItemName && (
                   <div className="text-muted-foreground text-[11px] mt-0.5">LC: {item.luciferCruzName}</div>
                 )}
@@ -1715,6 +1799,50 @@ function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
               </div>
             </div>
           ))}
+        </div>
+      )}
+      <ul className="px-4 pb-1 space-y-1 text-sm">
+        {safeItems.filter(item => (item.quantity ?? 0) > 0).map((item, index) => (
+          <li key={item.id ?? index} className="flex items-start justify-between gap-3">
+            <span className="min-w-0">
+              <span>{csrItemName(item)}</span>
+              {item.specialComponents && item.specialComponents.length > 0 && (
+                <span className="mt-0.5 block text-xs text-muted-foreground">
+                  {item.specialComponents.map(component => `${component.quantity ? `${component.quantity} ` : ""}${component.name}`).join(", ")}
+                </span>
+              )}
+            </span>
+            <span className="font-mono text-xs text-muted-foreground shrink-0">×{item.quantity}</span>
+          </li>
+        ))}
+      </ul>
+      {deliveryKind === "uber" && (
+        <div className="mx-4 rounded-xl border border-border/40 p-3 text-xs space-y-1" data-testid={`order-card-uber-${order.id}`}>
+          <div className="font-semibold">Uber delivery</div>
+          <div>Driver: {courierDisplay?.driverName?.trim() || "Waiting for Uber to assign a driver"}</div>
+          <div>Arrival: {arrivalLabel ?? "Waiting for an arrival time"}</div>
+          {(courierDisplay?.courierStatus || courierDisplay?.state || courierState) && <div>Status: {courierDisplay?.courierStatus || courierDisplay?.state || courierState}</div>}
+          {order.trackingUrl && (
+            <a href={order.trackingUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-semibold text-primary hover:underline">
+              Uber tracking <ExternalLink size={11} />
+            </a>
+          )}
+        </div>
+      )}
+      {deliveryKind === "personal" && (
+        <div className="mx-4 rounded-xl border border-border/40 p-3 text-xs space-y-2" data-testid={`order-card-personal-${order.id}`}>
+          <div className="font-semibold">Personal delivery</div>
+          <p className="whitespace-pre-wrap" data-testid={`order-card-address-${order.id}`}>{order.shippingAddress?.trim() || "No delivery address on this order."}</p>
+          {lane === "ready" && (
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Button type="button" size="sm" className="rounded-xl" disabled={loading !== null || departed} onClick={() => void setPersonalProgress("depart")} data-testid={`button-begin-delivery-${order.id}`}>
+                {loading === "depart" ? "Starting…" : departed ? "Delivery started" : "Begin delivery"}
+              </Button>
+              <Button type="button" size="sm" variant="outline" className="rounded-xl" disabled={loading !== null || !departed || arrived} onClick={() => void setPersonalProgress("arrive")} data-testid={`button-arrived-${order.id}`}>
+                {loading === "arrive" ? "Saving…" : arrived ? "Arrived" : "I have arrived"}
+              </Button>
+            </div>
+          )}
         </div>
       )}
       {actionMessage && (
@@ -1758,8 +1886,10 @@ function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
             return (
               <button
                 key={step.status}
-                disabled={loading === step.status}
+                type="button"
+                disabled={loading !== null || !stepAllowed(step.status)}
                 onClick={() => setFulfillmentStatus(step.status)}
+                data-testid={`button-fulfillment-${step.status}-${order.id}`}
                 className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-xl border transition-all ${
                   isActive
                     ? isLast
@@ -1775,7 +1905,7 @@ function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
                   : isDone && !isActive && !isLast
                   ? <CheckCircle2 size={11} />
                   : <Icon size={11} />}
-                {isAdmin && step.status === "in_progress" ? "Start" : step.label}
+                {step.status === "in_progress" ? (unclaimed ? "Claim" : "Start order") : step.status === "ready" ? "Order ready" : step.label}
               </button>
             );
           })}
@@ -1787,19 +1917,23 @@ function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
         </div>
         {order.deliveryMethod === "uber_direct" && courierState && <p className="mt-2 text-xs text-muted-foreground" role="status">Courier: {({ awaiting_staff_request: "Awaiting staff request", delivery_create_pending: "Request pending", delivery_created: "Courier requested", reconciliation_required: "Status under review", manual_reconciliation_required: "Operator review required", delivered: "Delivered", canceled: "Canceled" } as Record<string, string>)[courierState] ?? "Status pending"}</p>}
       </div>
-    </div>
+    </article>
   );
 }
 
 // ─── Main page ────────────────────────────────────────────────────────────────
 
 function CustomerServiceRepQueueContent() {
-  const [, navigate] = useLocation();
-  const [activeTab, setActiveTab] = useState("pending");
+  const [location, navigate] = useLocation();
+  const staffView = staffQueueView(location);
   const [summaryData, setSummaryData] = useState<SummaryData | null>(null);
   const [queueData, setQueueData] = useState<{ orders: ExtendedOrder[]; total: number }>({ orders: [], total: 0 });
   const [isLoadingQueue, setIsLoadingQueue] = useState(false);
   const [queueLoadError, setQueueLoadError] = useState<string | null>(null);
+  const [completedOrders, setCompletedOrders] = useState<ExtendedOrder[]>([]);
+  const [completedLoadError, setCompletedLoadError] = useState<string | null>(null);
+  const [isLoadingCompleted, setIsLoadingCompleted] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [showClockOutModal, setShowClockOutModal] = useState(false);
   const queryClient = useQueryClient();
   const { getToken } = useAuth();
@@ -1872,11 +2006,38 @@ function CustomerServiceRepQueueContent() {
     }
   }, [canManageGeneralSession, getToken]);
 
+  const fetchCompleted = useCallback(async () => {
+    if (staffView !== "completed") return;
+    setIsLoadingCompleted(true);
+    try {
+      const token = await getToken();
+      const res = await fetch("/api/shift-queue/completed", { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      if (!res.ok) throw new Error(res.status === 429 ? "Completed orders are temporarily rate-limited. Try again shortly." : "Could not load completed orders.");
+      const json = await res.json() as { orders?: ExtendedOrder[] };
+      setCompletedOrders(safeArray<ExtendedOrder>(json.orders));
+      setCompletedLoadError(null);
+    } catch (error) {
+      setCompletedLoadError(error instanceof Error ? error.message : "Could not load completed orders.");
+    } finally {
+      setIsLoadingCompleted(false);
+    }
+  }, [getToken, staffView]);
+
   const safeOrders = safeArray<ExtendedOrder>(queueData.orders);
-  const visibleOrders = safeOrders.filter(order => {
-    const lifecycle = order.fulfillmentStatus ?? (order.status === "pending" ? "submitted" : order.status === "processing" ? "preparing" : order.status);
-    return (lifecycle === "preparing" ? "in_progress" : lifecycle) === activeTab;
-  });
+  const ordersBySection: Record<CsrBoardSection, ExtendedOrder[]> = {
+    general: sortOrdersOldestFirst(safeOrders.filter(order => csrOrderSection(order) === "general")),
+    in_progress: sortOrdersOldestFirst(safeOrders.filter(order => csrOrderSection(order) === "in_progress")),
+    ready: sortOrdersOldestFirst(safeOrders.filter(order => csrOrderSection(order) === "ready")),
+  };
+  const openOrderCount = ordersBySection.general.length + ordersBySection.in_progress.length + ordersBySection.ready.length;
+  const search = location.includes("?") ? location.slice(location.indexOf("?") + 1) : "";
+  const panels = visibleStaffPanels(staffView, Boolean(shift), new URLSearchParams(search).has("openGeneralQueue"));
+  const pageTitle = staffView === "orders" ? "Orders" : staffView === "completed" ? "Completed Orders" : "Shift info";
+  const pageSubtitle = staffView === "orders"
+    ? "Pickup and delivery orders. Claim, prepare, and close each card."
+    : staffView === "completed"
+      ? "Orders closed during this shift."
+      : "Start shift, manage inventory, and track the cash bank.";
 
   const refresh = useCallback(() => {
     for (const queryKey of [
@@ -1892,24 +2053,35 @@ function CustomerServiceRepQueueContent() {
       queryClient.invalidateQueries({ queryKey });
     }
     void fetchQueue();
+    void fetchCompleted();
     refetchShift();
     void fetchGeneralSession();
-  }, [fetchGeneralSession, fetchQueue, queryClient, refetchShift]);
+  }, [fetchCompleted, fetchGeneralSession, fetchQueue, queryClient, refetchShift]);
 
   useOrderEvents(() => {
     refresh();
-  }, Boolean(shift));
+  }, Boolean(shift) || staffView === "orders");
 
   useEffect(() => {
     void fetchQueue();
     void fetchGeneralSession();
-  }, [fetchGeneralSession, fetchQueue, shift]);
+    void fetchCompleted();
+  }, [fetchCompleted, fetchGeneralSession, fetchQueue, shift]);
 
   useEffect(() => {
-    if (!shift) return;
-    const timer = setInterval(() => { refetchShift(); void fetchQueue(); }, 30_000);
+    const timer = setInterval(() => setNow(Date.now()), 30_000);
     return () => clearInterval(timer);
-  }, [shift, refetchShift, fetchQueue]);
+  }, []);
+
+  useEffect(() => {
+    if (!shift && staffView !== "orders" && staffView !== "completed") return;
+    const timer = setInterval(() => {
+      refetchShift();
+      void fetchQueue();
+      void fetchCompleted();
+    }, 30_000);
+    return () => clearInterval(timer);
+  }, [shift, staffView, refetchShift, fetchQueue, fetchCompleted]);
 
   const handleClockIn = async (snapshot: InventorySnapshot[], cashBankStart: number, setup: ShiftSetup) => {
     const token = await getToken();
@@ -2044,15 +2216,15 @@ function CustomerServiceRepQueueContent() {
   }
 
   return (
-    <div className="space-y-6 max-w-4xl mx-auto">
+    <div className={`space-y-6 mx-auto ${staffView === "orders" ? "max-w-7xl" : "max-w-4xl"}`}>
       {/* Header */}
       <div className="flex items-start justify-between">
         <div>
           <h1 className="text-2xl md:text-3xl font-bold tracking-tight" data-testid="text-title">
-            Shift Dashboard
+            {pageTitle}
           </h1>
           <p className="text-sm text-muted-foreground mt-1" data-testid="text-subtitle">
-            Start shift, manage inventory, track cash bank &amp; orders
+            {pageSubtitle}
           </p>
         </div>
         <Button variant="ghost" size="icon" className="h-9 w-9 rounded-xl" onClick={refresh} title="Refresh">
@@ -2065,7 +2237,7 @@ function CustomerServiceRepQueueContent() {
         <CsrAlertBanner currentUserId={user.id} onAccepted={refresh} />
       )}
 
-      <section className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-4" data-testid="general-queue-management">
+      {staffView === "info" && <section className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-4" data-testid="general-queue-management">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="font-semibold">View General Queue</h2>
@@ -2126,10 +2298,10 @@ function CustomerServiceRepQueueContent() {
         )}
         {sessionMessage && <p className="text-xs text-muted-foreground">{sessionMessage}</p>}
         {generalSessionLoadError && <div role="alert" className="flex items-center justify-between gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs"><span>{generalSessionLoadError}</span><Button size="sm" variant="outline" onClick={() => void fetchGeneralSession()}>Retry</Button></div>}
-      </section>
+      </section>}
 
-      {/* Shift panel */}
-      {isStaff && (
+      {/* Shift panel stays on Shift info. Orders is the card board. */}
+      {staffView === "info" && isStaff && (
         shiftLoading ? (
           <div className="h-24 animate-pulse bg-muted/20 rounded-2xl" />
         ) : shift ? (
@@ -2151,58 +2323,77 @@ function CustomerServiceRepQueueContent() {
       )}
 
       {/* Admin debug panel — clock-in/out calls */}
-      {isAdmin && debugEntries.length > 0 && (
+      {staffView === "info" && isAdmin && debugEntries.length > 0 && (
         <DebugPanel entries={debugEntries} onClear={() => setDebugEntries([])} />
       )}
 
-      {/* Order queue */}
-      <div className="space-y-4">
-        <div className="flex gap-1 p-1 bg-muted/20 border border-border/40 rounded-xl w-fit">
-          {STATUS_TABS.map((tab) => (
-            <button
-              key={tab.value}
-              onClick={() => setActiveTab(tab.value)}
-              className={`px-4 py-2 rounded-lg text-xs font-semibold tracking-wider uppercase transition-all ${
-                activeTab === tab.value
-                  ? "bg-primary text-primary-foreground shadow-lg shadow-primary/20"
-                  : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {queueLoadError && <div role="alert" data-testid="queue-load-error" className="flex items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-sm"><span>{queueLoadError}</span><Button size="sm" variant="outline" onClick={() => void fetchQueue()}>Retry</Button></div>}
-
-        {isLoadingQueue && safeOrders.length === 0 ? (
-          <div className="space-y-3">
-            {[1, 2, 3].map((i) => (
-              <div key={i} className="h-24 animate-pulse bg-muted/20 rounded-2xl" />
-            ))}
-          </div>
-        ) : visibleOrders.length === 0 ? (
-          <div className="glass-card rounded-2xl flex flex-col items-center justify-center py-20 text-center">
-            <div className="w-14 h-14 rounded-2xl bg-muted/20 flex items-center justify-center mb-4">
-              <Package size={24} className="text-muted-foreground" />
+      {panels.orderCards && (
+        <div className="space-y-6">
+          {queueLoadError && <div role="alert" data-testid="queue-load-error" className="flex items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-sm"><span>{queueLoadError}</span><Button size="sm" variant="outline" onClick={() => void fetchQueue()}>Retry</Button></div>}
+          {isLoadingQueue && safeOrders.length === 0 ? (
+            <div className="space-y-3">
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="h-24 animate-pulse bg-muted/20 rounded-2xl" />
+              ))}
             </div>
-            <h3 className="font-semibold text-sm mb-1">Queue is clear</h3>
-            <p className="text-xs text-muted-foreground">No {activeTab} orders right now.</p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {visibleOrders.map((order) => (
-              <FulfillmentCard
-                key={order.id}
-                order={order as ExtendedOrder}
-                onRefresh={refresh}
-                getToken={getToken}
-                isAdmin={isAdmin}
-              />
-            ))}
-          </div>
-        )}
-      </div>
+          ) : openOrderCount === 0 && !queueLoadError ? (
+            <div className="glass-card rounded-2xl flex flex-col items-center justify-center py-20 text-center">
+              <div className="w-14 h-14 rounded-2xl bg-muted/20 flex items-center justify-center mb-4">
+                <Package size={24} className="text-muted-foreground" />
+              </div>
+              <h3 className="font-semibold text-sm mb-1">Queue is clear</h3>
+              <p className="text-xs text-muted-foreground">No open pickup or delivery orders.</p>
+            </div>
+          ) : (
+            ORDER_SECTIONS.map((section) => {
+              const rows = ordersBySection[section.id];
+              if (rows.length === 0) return null;
+              return (
+                <section key={section.id} className="space-y-3" data-testid={`orders-section-${section.id}`}>
+                  <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground">{section.title}</h2>
+                  {rows.map((order) => (
+                    <FulfillmentCard
+                      key={order.id}
+                      order={order}
+                      now={now}
+                      onRefresh={refresh}
+                      getToken={getToken}
+                      isAdmin={isAdmin}
+                    />
+                  ))}
+                </section>
+              );
+            })
+          )}
+        </div>
+      )}
+
+      {panels.completedOrders && (
+        <div className="space-y-3">
+          {completedLoadError && <div role="alert" data-testid="completed-load-error" className="flex items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-sm"><span>{completedLoadError}</span><Button size="sm" variant="outline" onClick={() => void fetchCompleted()}>Retry</Button></div>}
+          {isLoadingCompleted && completedOrders.length === 0 ? (
+            <div className="space-y-3">
+              {[1, 2].map((i) => (
+                <div key={i} className="h-16 animate-pulse bg-muted/20 rounded-2xl" />
+              ))}
+            </div>
+          ) : completedOrders.length === 0 ? (
+            <div className="glass-card rounded-2xl py-16 text-center" data-testid="completed-orders-empty">
+              <h3 className="font-semibold text-sm mb-1">No completed orders in this shift.</h3>
+              {!shift && <p className="text-xs text-muted-foreground">Clock in on Shift info to see orders closed during your shift.</p>}
+            </div>
+          ) : (
+            completedOrders.map((order) => (
+              <Link key={order.id} href={`/orders/${order.id}`} className="glass-card rounded-2xl border border-border/40 p-4 flex items-center justify-between gap-3" data-testid={`link-completed-order-${order.id}`}>
+                <span className="font-mono text-sm font-bold text-primary">#{order.id}</span>
+                <span className="flex-1 truncate text-sm">{order.customerName || "Unknown"}</span>
+                <span className="text-xs uppercase text-muted-foreground">{order.fulfillmentStatus ?? order.status}</span>
+                <span className="font-mono text-sm">${order.total?.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+              </Link>
+            ))
+          )}
+        </div>
+      )}
 
       {/* Clock-out modal — collects ending inventory + cash */}
       {showClockOutModal && shift && (
