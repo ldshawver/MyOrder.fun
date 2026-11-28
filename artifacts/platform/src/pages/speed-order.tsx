@@ -8,12 +8,12 @@ import { useStorefrontClosure } from "@/components/StorefrontClosureNotice";
 
 type Slot = { slot: number; source: "pin" | "rank" | "empty"; catalogItemId: number | null; units: number; name: string | null; price: number | null; imageUrl: string | null };
 type CategoryPage = { items: Array<{ id: number; name: string; price: number }>; nextCursor: number | null };
-type Member = { id: number; name: string };
+type Member = { id: number; name: string; terms?: { text: string; version: number } };
 type PickupLocation = { locationId: number; locationName: string; configured: boolean; immediateAvailable: boolean; slots: Array<{ at: string; label: string }>; message: string };
 type CheckoutQuote = { merchandiseSubtotal: number; customerTax: number; deliveryFee: number; tipAmount: number; finalAmountDue: number; tenderDue: number; checkoutTaxQuoteToken: string; pickup?: { locationId: number; pickupAt: string } | null };
 type Conversion = { conversionToken: string; checkoutConversionToken?: string; confirmation: { acceptedAllSalesFinal: true; confirmedAt: string; legalDisclaimerText: string }; converted: { items: Array<{ catalogItemId: number; displayName: string; quantity: number; unitPrice: number; lineSubtotal: number }> } };
 
-const FINAL_SALE_TEXT = "All sales are final. I confirm the member reviewed the item list, quantities, server pricing, and pickup instructions before cash payment.";
+const FINAL_SALE_TEXT = "All sales are final. I confirm the customer reviewed the item list, quantities, server pricing, and pickup instructions before cash payment.";
 
 function errorMessage(value: unknown, fallback: string) {
   if (value && typeof value === "object") {
@@ -43,7 +43,7 @@ export default function SpeedOrder() {
   const [quote, setQuote] = useState<CheckoutQuote | null>(null);
   const [conversion, setConversion] = useState<Conversion | null>(null);
   const [amountTendered, setAmountTendered] = useState("");
-  const [busy, setBusy] = useState<"review" | "order" | null>(null);
+  const [busy, setBusy] = useState<"guest" | "review" | "order" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [success, setSuccess] = useState<{ orderId: number; total: number; change: number } | null>(null);
 
@@ -103,6 +103,22 @@ export default function SpeedOrder() {
     setQuantities(current => ({ ...current, [id]: Math.max(0, Math.min(99, (current[id] ?? 0) + delta)) }));
   };
 
+  async function selectGuest() {
+    setBusy("guest");
+    setActionError(null);
+    try {
+      const guest = await request<Member>("/api/speed-order/guest", { method: "POST" });
+      setAccepted(false);
+      invalidateReview();
+      setSelectedMember(guest);
+      setMemberQuery("");
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Guest could not be selected.");
+    } finally {
+      setBusy(null);
+    }
+  }
+
   const memberId = selectedMember?.id;
   useEffect(() => {
     const controller = new AbortController();
@@ -154,7 +170,9 @@ export default function SpeedOrder() {
     setBusy("order"); setActionError(null);
     try {
       const pickup = pickupAt && pickupAt !== "immediate" ? pickupAt : undefined;
-      const order = await request<{ id: number }>("/api/orders", { method: "POST", body: JSON.stringify({
+      const order = await request<{ id: number }>("/api/orders", { method: "POST",
+        headers: selectedMember.terms ? { "X-Speed-Order-Guest-Terms-Version": String(selectedMember.terms.version) } : undefined,
+        body: JSON.stringify({
         items: lines, selectedPaymentMethod: "cash", paymentMethod: "cash", pickupLocationId, ...(pickup ? { pickupAt: pickup } : {}),
         checkoutConversionToken: conversion.checkoutConversionToken ?? conversion.conversionToken,
         checkoutConversionSnapshot: Object.fromEntries(Object.entries(conversion).filter(([key]) => !["conversionToken", "checkoutConversionToken"].includes(key))),
@@ -179,7 +197,10 @@ export default function SpeedOrder() {
 
   return <section className="mx-auto max-w-4xl space-y-5" data-testid="speed-order-screen">
     <div><h1 className="text-2xl font-bold">Speed Order</h1><p className="mt-1 text-sm text-muted-foreground">Member pickup and cash checkout</p></div>
-    <div className="rounded-xl border bg-card p-4"><label className="text-sm font-semibold" htmlFor="member-search">1. Select member</label><div className="relative mt-2"><Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" /><Input id="member-search" className="h-11 pl-9" value={memberQuery} onChange={event => { setMemberQuery(event.target.value); setSelectedMember(null); }} placeholder="Search name or email" /></div>{selectedMember ? <div className="mt-2 rounded-lg bg-primary/10 p-3 font-medium">{selectedMember.name}</div> : <div className="mt-2 max-h-44 overflow-y-auto rounded-lg border">{membersLoading ? <p className="p-3 text-sm text-muted-foreground">Loading members…</p> : members.length ? members.map(member => <button type="button" key={member.id} onClick={() => { setSelectedMember(member); setMemberQuery(member.name); }} className="block min-h-11 w-full border-b px-3 py-2 text-left text-sm last:border-0 hover:bg-muted">{member.name}</button>) : <p className="p-3 text-sm text-muted-foreground">No eligible members found.</p>}</div>}</div>
+    <div className="rounded-xl border bg-card p-4"><label className="text-sm font-semibold" htmlFor="member-search">1. Select customer</label><div className="relative mt-2"><Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" /><Input id="member-search" disabled={busy !== null} className="h-11 pl-9" value={memberQuery} onChange={event => { setMemberQuery(event.target.value); setSelectedMember(null); }} placeholder="Search name or email" /></div>
+      <Button type="button" variant="outline" className="mt-2" disabled={busy !== null}
+        onClick={() => void selectGuest()}>Guest</Button>
+      {selectedMember ? <div className="mt-2 rounded-lg bg-primary/10 p-3 font-medium">{selectedMember.name}</div> : <div className="mt-2 max-h-44 overflow-y-auto rounded-lg border">{membersLoading ? <p className="p-3 text-sm text-muted-foreground">Loading members…</p> : members.length ? members.map(member => <button type="button" key={member.id} disabled={busy !== null} onClick={() => { setSelectedMember(member); setMemberQuery(member.name); }} className="block min-h-11 w-full border-b px-3 py-2 text-left text-sm last:border-0 hover:bg-muted">{member.name}</button>) : <p className="p-3 text-sm text-muted-foreground">No eligible members found.</p>}</div>}</div>
     <div className="rounded-xl border bg-card p-4">
       <div className="mb-3 flex items-center justify-between">
         <h2 className="font-semibold">2. Select products</h2>
@@ -269,6 +290,6 @@ export default function SpeedOrder() {
         </label>
       </fieldset>
     )}
-    <div className="sticky bottom-20 z-20 rounded-xl border bg-card p-4 shadow-xl md:bottom-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2"><ShoppingBasket className="h-5 w-5" /><span className="font-semibold">{itemCount} item{itemCount === 1 ? "" : "s"}</span></div>{quote && <span className="text-xl font-bold">${quote.tenderDue.toFixed(2)}</span>}</div>{quote && <div className="mt-3 space-y-1 rounded-lg bg-muted p-3 text-sm"><div className="flex justify-between"><span>Merchandise</span><span>${quote.merchandiseSubtotal.toFixed(2)}</span></div><div className="flex justify-between"><span>Tax</span><span>${quote.customerTax.toFixed(2)}</span></div><div className="flex justify-between font-bold"><span>Server total</span><span>${quote.finalAmountDue.toFixed(2)}</span></div><label className="mt-3 block font-medium" htmlFor="cash-tendered">Cash tendered</label><Input id="cash-tendered" inputMode="decimal" value={amountTendered} onChange={event => setAmountTendered(event.target.value)} /></div>}<label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" className="mt-1 h-4 w-4" checked={accepted} onChange={event => { setAccepted(event.target.checked); invalidateReview(); }} /><span>{FINAL_SALE_TEXT}</span></label>{actionError && <div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{actionError}</div>}{quote && pickupLocations.length > 0 && <div className="mt-3 text-xs text-muted-foreground">Pickup: {pickupLocations.find(location => location.locationId === pickupLocationId)?.locationName} · {pickupAt === "immediate" ? "as soon as available" : pickupLocations.flatMap(location => location.slots).find(slot => slot.at === pickupAt)?.label}</div>}<Button className="mt-3 min-h-12 w-full text-base" disabled={!selectedMember || !lines.length || !accepted || !pickupSelected || busy !== null} onClick={() => void (quote ? placeOrder() : reviewOrder())}>{busy ? "Working…" : quote ? "Accept cash & place order" : "Review server total"}</Button></div>
+    <div className="sticky bottom-20 z-20 rounded-xl border bg-card p-4 shadow-xl md:bottom-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2"><ShoppingBasket className="h-5 w-5" /><span className="font-semibold">{itemCount} item{itemCount === 1 ? "" : "s"}</span></div>{quote && <span className="text-xl font-bold">${quote.tenderDue.toFixed(2)}</span>}</div>{quote && <div className="mt-3 space-y-1 rounded-lg bg-muted p-3 text-sm"><div className="flex justify-between"><span>Merchandise</span><span>${quote.merchandiseSubtotal.toFixed(2)}</span></div><div className="flex justify-between"><span>Tax</span><span>${quote.customerTax.toFixed(2)}</span></div><div className="flex justify-between font-bold"><span>Server total</span><span>${quote.finalAmountDue.toFixed(2)}</span></div><label className="mt-3 block font-medium" htmlFor="cash-tendered">Cash tendered</label><Input id="cash-tendered" inputMode="decimal" value={amountTendered} onChange={event => setAmountTendered(event.target.value)} /></div>}<label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" className="mt-1 h-4 w-4" checked={accepted} onChange={event => { setAccepted(event.target.checked); invalidateReview(); }} /><span>{selectedMember?.terms && <span className="mb-2 block whitespace-pre-wrap">{selectedMember.terms.text}</span>}{FINAL_SALE_TEXT}{selectedMember?.terms && " I confirm the guest accepted the customer terms."}</span></label>{actionError && <div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{actionError}</div>}{quote && pickupLocations.length > 0 && <div className="mt-3 text-xs text-muted-foreground">Pickup: {pickupLocations.find(location => location.locationId === pickupLocationId)?.locationName} · {pickupAt === "immediate" ? "as soon as available" : pickupLocations.flatMap(location => location.slots).find(slot => slot.at === pickupAt)?.label}</div>}<Button className="mt-3 min-h-12 w-full text-base" disabled={!selectedMember || !lines.length || !accepted || !pickupSelected || busy !== null} onClick={() => void (quote ? placeOrder() : reviewOrder())}>{busy ? "Working…" : quote ? "Accept cash & place order" : "Review server total"}</Button></div>
   </section>;
 }
