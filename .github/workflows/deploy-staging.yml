@@ -189,10 +189,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Buffer the script before running Docker so child processes cannot consume
+          # the rest of the release commands from the SSH input stream.
+          printf -v remote_args ' %q' "$ACTION" "$RELEASE_SHA" "$RELEASE_TREE" "$MYORDER_STAGING_SOURCE_REPO" "$MYORDER_STAGING_ENV_FILE" "$MIGRATION_CONFIRMATION"
           ssh -i ~/.ssh/staging_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o "HostKeyAlias=${STAGING_VPS_HOST_KEY_ALIAS}" -o ServerAliveInterval=30 -p "$STAGING_VPS_PORT" \
             "${STAGING_VPS_USER}@${STAGING_VPS_TAILSCALE_HOST}" \
-            env STAFF_SESSION_LOCK_ENABLED=true bash -s -- "$ACTION" "$RELEASE_SHA" "$RELEASE_TREE" "$MYORDER_STAGING_SOURCE_REPO" "$MYORDER_STAGING_ENV_FILE" "$MIGRATION_CONFIRMATION" \
+            "STAFF_SESSION_LOCK_ENABLED=true bash -c 'script=\$(cat); exec bash -c \"\$script\" -- \"\$@\" < /dev/null' --${remote_args}" \
             < deploy/staging-release-remote.sh | tee remote.log
 
       - name: Verify staging origin identity and public Access
