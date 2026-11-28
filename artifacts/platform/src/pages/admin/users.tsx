@@ -519,10 +519,15 @@ export default function AdminUsers() {
   };
 
   const byRole = allUsers.filter((u) => matchesRoleTab(u.role, roleFilter));
-  const filtered =
-    statusFilter === "all"
-      ? byRole
-      : byRole.filter((u) => (u.status ?? "pending") === statusFilter);
+  const filtered = byRole.filter(user => statusFilter === "all" || (user.status ?? "pending") === statusFilter);
+  filtered.sort((a, b) => {
+    const firstA = a.firstName?.trim() ?? "";
+    const firstB = b.firstName?.trim() ?? "";
+    return Number(!firstA) - Number(!firstB)
+      || firstA.localeCompare(firstB, undefined, { sensitivity: "base" })
+      || (a.lastName ?? "").localeCompare(b.lastName ?? "", undefined, { sensitivity: "base" })
+      || a.id - b.id;
+  });
 
   const counts = {
     all:         byRole.length,

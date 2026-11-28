@@ -8,7 +8,7 @@ const rows = vi.hoisted(() => ({ catalog: [] as Record<string, unknown>[], selec
   settingsPresent: true, settingsError: null as Error | null,
   products: [] as Record<string, unknown>[], options: [] as Record<string, unknown>[],
   sellableSchema: "available" as "available" | "absent" | "partial", executeError: null as Error | null,
-  executedSql: [] as string[] }));
+  executedSql: [] as string[], sales: [] as Array<{ id: number; units: string }> }));
 
 vi.mock("../../lib/auth", () => ({
   requireAuth: (_req: unknown, _res: unknown, next: () => void) => next(),
@@ -26,6 +26,7 @@ vi.mock("drizzle-orm", () => ({
   and: vi.fn((...args: unknown[]) => ({ kind: "and", args })),
   asc: vi.fn((value: unknown) => value),
   eq: vi.fn((column: string, value: unknown) => ({ kind: "eq", column, value })),
+  inArray: vi.fn((column: string, value: unknown) => ({ kind: "in", column, value })),
   isNull: vi.fn((column: string) => ({ kind: "isNull", column })),
   sql: Object.assign(vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({ kind: "sql", text: [...strings].join("?"), values })), {
     raw: vi.fn((text: string) => ({ kind: "sql", text })),
@@ -38,7 +39,8 @@ vi.mock("@workspace/db", () => {
   const inventoryBalancesTable = { _name: "balances", tenantId: "tenantId", productId: "productId", quantityOnHand: "quantityOnHand", locationId: "locationId", inventoryKind: "inventoryKind", isSellable: "isSellable", quarantinedAt: "quarantinedAt" };
   const inventoryLocationsTable = { _name: "locations", tenantId: "tenantId", id: "id", isActive: "isActive" };
   const inventoryTemplatesTable = { _name: "templates" };
-  const orderItemsTable = { _name: "orderItems" };
+  const orderItemsTable = { _name: "orderItems", catalogItemId: "catalogItemId", quantity: "quantity" };
+  const ordersTable = { id: "id", tenantId: "tenantId", paymentStatus: "paymentStatus", status: "status" };
   type Condition = { kind: string; args?: Condition[]; column?: string; value?: unknown; text?: string; values?: string[] };
   // Evaluate the query predicates, so filtering only after SELECT cannot pass
   // the database-query assertion below.
@@ -91,6 +93,15 @@ vi.mock("@workspace/db", () => {
           if (rows.settingsError) throw rows.settingsError;
           return rows.settingsPresent ? [{ showOutOfStock: rows.showOutOfStock }] : [];
         } }) };
+        if (table._name === "orderItems") {
+          return { innerJoin: () => ({ where: (condition: Condition) => ({ groupBy: async () => {
+            expect(condition.args).toEqual(expect.arrayContaining([
+              expect.objectContaining({ column: "tenantId", value: 1 }),
+              expect.objectContaining({ column: "paymentStatus", value: "paid" }),
+            ]));
+            return rows.sales;
+          } }) }) };
+        }
         if (table._name === "balances") {
           return { innerJoin: () => ({ where: () => ({ groupBy: async () => [] }) }) };
         }
@@ -99,7 +110,7 @@ vi.mock("@workspace/db", () => {
     })),
     update: vi.fn(), insert: vi.fn(), delete: vi.fn(), transaction: vi.fn(),
   };
-  return { db, adminSettingsTable, catalogItemsTable, inventoryTemplatesTable, inventoryBalancesTable, inventoryLocationsTable, orderItemsTable };
+  return { db, adminSettingsTable, catalogItemsTable, inventoryTemplatesTable, inventoryBalancesTable, inventoryLocationsTable, orderItemsTable, ordersTable };
 });
 
 const catalogRouter = (await import("../catalog")).default;
@@ -126,6 +137,7 @@ beforeEach(() => {
   rows.settingsPresent = true;
   rows.settingsError = null;
   rows.catalog = [];
+  rows.sales = [];
   rows.products = [];
   rows.options = [];
   rows.sellableSchema = "available";
@@ -134,6 +146,25 @@ beforeEach(() => {
 });
 
 describe("customer catalogue visibility", () => {
+  it.each([
+    ["name-asc", [2, 3, 1]], ["name-desc", [1, 3, 2]],
+    ["date-asc", [1, 2, 3]], ["date-desc", [3, 2, 1]],
+    ["popular-asc", [3, 1, 2]], ["popular-desc", [2, 1, 3]],
+  ])("sorts the full catalog with %s before pagination", async (sort, expected) => {
+    rows.catalog = [
+      catalogRow(1, { alavontName: "Zebra", isFeatured: true }),
+      catalogRow(2, { alavontName: "apple", createdAt: new Date("2026-09-16") }),
+      catalogRow(3, { alavontName: "banana", createdAt: new Date("2026-09-17") }),
+    ];
+    rows.sales = [{ id: 1, units: "3" }, { id: 2, units: "20" }];
+    for (const [index, id] of expected.entries()) {
+      const response = await supertest(app).get(`/api/catalog?sort=${sort}&limit=1&page=${index + 1}`);
+      expect(response.status, response.text).toBe(200);
+      expect(response.body.items.map((item: { id: number }) => item.id)).toEqual([id]);
+      expect(response.body.items[0]).not.toHaveProperty("units");
+    }
+  });
+
   it("returns checkout editing fields only in the authorized admin catalog view", async () => {
     const checkoutFields = {
       merchantImage: "https://checkout.example.test/image.png",

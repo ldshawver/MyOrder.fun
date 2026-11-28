@@ -937,6 +937,7 @@ export default function Catalog() {
   const { getToken, userId, orgId } = useAuth();
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState("all");
+  const [sort, setSort] = useState("");
   const [bannerImages, setBannerImages] = useState(DEFAULT_CATALOG_BANNERS);
   const { brand, branding } = useBrand();
   const { itemCount, coupon, setCoupon } = useCart();
@@ -993,12 +994,13 @@ export default function Catalog() {
     },
   });
   const catalogQuery = useInfiniteQuery({
-    queryKey: ["listCatalogItems", search, category, menuMode, isCustomerPreview],
+    queryKey: ["listCatalogItems", search, category, menuMode, isCustomerPreview, sort],
     initialPageParam: 1,
     queryFn: async ({ pageParam }): Promise<CatalogPage> => {
       const query = new URLSearchParams({ limit: "200", page: String(pageParam), excludeArchived: "true", mode: menuMode === "lucifer" ? "lucifer" : "alavont" });
       if (isCustomerPreview) query.set("customerPreview", "true");
       if (search) query.set("search", search);
+      if (sort) query.set("sort", sort);
       if (category !== "all") query.set("category", category);
       const token = await getToken();
       const res = await fetch(`/api/catalog?${query.toString()}`, token ? { headers: { Authorization: `Bearer ${token}` } } : undefined);
@@ -1142,6 +1144,19 @@ export default function Catalog() {
             Search
           </Button>
         </form>
+        <label className="flex items-center gap-2 text-sm">
+          Sort by
+          <select value={sort} onChange={event => setSort(event.target.value)}
+            className="h-9 rounded-xl border border-border bg-background px-3 text-foreground">
+            <option value="">Featured</option>
+            <option value="popular-desc">Most popular</option>
+            <option value="popular-asc">Least popular</option>
+            <option value="name-asc">Name A–Z</option>
+            <option value="name-desc">Name Z–A</option>
+            <option value="date-desc">Newest first</option>
+            <option value="date-asc">Oldest first</option>
+          </select>
+        </label>
         <div className="flex gap-1.5 flex-wrap">
           {categories.map(cat => (
             <button
