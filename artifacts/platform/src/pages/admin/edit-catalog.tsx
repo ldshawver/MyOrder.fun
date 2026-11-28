@@ -452,7 +452,8 @@ export default function AdminEditCatalog() {
 
   const filtered = items.filter(item => {
     if (!showWoo && item.isWooManaged) return false;
-    if (!item.isWooManaged && lifecycleFilter !== "all" && item.lifecycleStatus !== lifecycleFilter) return false;
+    if (lifecycleFilter === "all" && item.lifecycleStatus === "archived") return false;
+    if (lifecycleFilter !== "all" && item.lifecycleStatus !== lifecycleFilter) return false;
     if (!search) return true;
     const s = search.toLowerCase();
     return (
@@ -557,7 +558,7 @@ export default function AdminEditCatalog() {
           Show WooCommerce products
         </label>
         <select aria-label="Catalogue lifecycle filter" value={lifecycleFilter} onChange={event => setLifecycleFilter(event.target.value as "all" | CatalogLifecycleStatus)} className="h-9 rounded-md border bg-background px-2 text-sm">
-          <option value="all">All</option>
+          <option value="all">All except archived</option>
           <option value="customer_visible">Customer Visible</option>
           <option value="compliance_hold">Held</option>
           <option value="archived">Archived</option>

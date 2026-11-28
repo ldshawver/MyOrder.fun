@@ -55,7 +55,9 @@ it.each(["SHARED", "SEPARATE_VARIANTS"] as const)("edits product details and %s 
       writes.push(JSON.parse(String(init.body)));
       return Response.json(item);
     }
-    if (path.startsWith("/api/catalog?")) return Response.json({ items: [item] });
+    if (path.startsWith("/api/catalog?")) return Response.json({ items: [
+      item, { ...item, id: 19, name: "Archived product", alavontName: "Archived product", lifecycleStatus: "archived" },
+    ] });
     if (path === "/api/admin/catalogue/products") return Response.json({ products: [{
       id: 4, name: "Vendor product", inventoryModel, locationEvaluation: "COMBINED_LOCATIONS",
       options: [17, 18].map((catalogItemId, index) => ({
@@ -81,6 +83,7 @@ it.each(["SHARED", "SEPARATE_VARIANTS"] as const)("edits product details and %s 
     await act(async () => section.querySelector("summary")!.click());
     expect(section.open).toBe(true);
     expect(section.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(section.textContent).not.toContain("Archived product");
     await act(async () => host.querySelector<HTMLButtonElement>('button[title="Edit"]')!.click());
     const rowLabel = shared ? "Shared inventory pool #34" : "Variant 2";
     const storefrontLabel = shared ? "Storefront on hand" : `${rowLabel} at Storefront`;
