@@ -35,7 +35,7 @@ export function planCheckoutFulfillmentGroups(
   for (const [lineIndex, line] of lines.entries()) {
     const provider: CheckoutFulfillmentProvider = line.source_type === "woo"
       ? "cj"
-      : line.merchant_brand === "alavont" ? "alavont" : "lucifer_direct";
+      : line.is_local_alavont !== false ? "alavont" : "lucifer_direct";
     const method: CheckoutFulfillmentMethod = provider === "cj"
       ? "standard_shipping"
       : provider === "lucifer_direct" ? luciferDirectMethod : selectedLocalMethod;
