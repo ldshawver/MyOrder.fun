@@ -304,19 +304,19 @@ jobs:
              api_config=\"\$(docker manifest inspect '${REPLACEMENT_API_REFERENCE}' | node -p 'JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).config.digest')\"; \
              printf 'Pulled API manifest identity: %s; config identity: %s\\n' \"\$api_id\" \"\$api_config\"; \
              test \"\$api_id\" = 'sha256:de58a6016e172d75006cdc75a7771ab830d4367f7bd9aaedafa270ebb854be43'; \
-             test \"\$api_config\" = 'sha256:236562eea247a391101f83da2197b7c3331fe04faa45b497f4ecf26b3c2e520e'; \
+             test \"\$api_config\" = 'sha256:7a838f373dd8c4c65b8e986a6ed46a521d221be501ca5629b956955b8977a112'; \
              docker pull '${REPLACEMENT_MIGRATE_REFERENCE}'; \
              migrate_id=\"\$(docker image inspect --format '{{.Id}}' '${REPLACEMENT_MIGRATE_REFERENCE}')\"; \
              migrate_config=\"\$(docker manifest inspect '${REPLACEMENT_MIGRATE_REFERENCE}' | node -p 'JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).config.digest')\"; \
              printf 'Pulled migrator manifest identity: %s; config identity: %s\\n' \"\$migrate_id\" \"\$migrate_config\"; \
              test \"\$migrate_id\" = 'sha256:db719bf3f06827683a7ee57ab6348bea99c770ebfc5b3563734896ed706f8455'; \
-             test \"\$migrate_config\" = 'sha256:ef9c84da891da9ccb3b0c9f5cdae86ecca2a0df54bf3fbbce936a1602116684f'; \
+             test \"\$migrate_config\" = 'sha256:e6997c1217838f162b0e7ad5091e3d553c2d253ac830efc77d35cf4b3a6e93b9'; \
              docker pull '${REPLACEMENT_PLATFORM_REFERENCE}'; \
              platform_id=\"\$(docker image inspect --format '{{.Id}}' '${REPLACEMENT_PLATFORM_REFERENCE}')\"; \
              platform_config=\"\$(docker manifest inspect '${REPLACEMENT_PLATFORM_REFERENCE}' | node -p 'JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).config.digest')\"; \
              printf 'Pulled Platform manifest identity: %s; config identity: %s\\n' \"\$platform_id\" \"\$platform_config\"; \
              test \"\$platform_id\" = 'sha256:72931130727f24160dbd77b087f73ad096bc5c8ce21e02e346b7f1ad525a001d'; \
-             test \"\$platform_config\" = 'sha256:d063dfd52d01e896b27f89648a8cc21134739e079cb6665d785e44696c2e3986'; \
+             test \"\$platform_config\" = 'sha256:52a909069758a5e79c1a7e04f96e40809a705f817da85c30d31d455119f1dbc6'; \
              for ref in '${REPLACEMENT_API_REFERENCE}' '${REPLACEMENT_MIGRATE_REFERENCE}' '${REPLACEMENT_PLATFORM_REFERENCE}'; do \
                test \"\$(docker image inspect --format '{{.Os}}/{{.Architecture}}' \"\$ref\")\" = 'linux/amd64'; \
                docker image inspect --format '{{.Config.Labels}}' \"\$ref\" | grep -Fq 'org.opencontainers.image.revision:e29e9ff0fce7e40b0a036e0c457b596192cf3051'; \
