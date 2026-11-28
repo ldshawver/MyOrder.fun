@@ -200,7 +200,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          grep -Fx "STAGING_DEPLOYED_SHA=${RELEASE_SHA}" remote.log
+          grep -E "^STAGING_DEPLOYED_SHA=${RELEASE_SHA}( |$)" remote.log
           for _ in $(seq 1 20); do
             result="$(curl -sS --max-time 10 --output /dev/null --write-out '%{http_code} %{redirect_url}' https://staging.myorder.fun/api/healthz || true)"
             if [[ "$result" =~ ^302\ https://[a-zA-Z0-9.-]+\.cloudflareaccess\.com/ ]]; then
