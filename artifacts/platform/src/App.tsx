@@ -1,3 +1,4 @@
+import { StaffSessionGuard } from "@/components/staff-session-guard";
 import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 import { BrandProvider, useBrand } from "@/contexts/BrandContext";
 import { CartProvider } from "@/contexts/CartContext";
@@ -681,8 +682,10 @@ function ClerkProviderWithRoutes() {
         <QueryClientProvider client={queryClient}>
           <ClerkAuthTokenSetter />
           <ClerkQueryClientCacheInvalidator />
-          <StorefrontClosureNotice />
-          <HolidayStorefront><Router /></HolidayStorefront>
+          <StaffSessionGuard>
+            <StorefrontClosureNotice />
+            <HolidayStorefront><Router /></HolidayStorefront>
+          </StaffSessionGuard>
         </QueryClientProvider>
       </CartProvider>
     </ClerkProvider>

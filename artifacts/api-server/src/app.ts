@@ -7,6 +7,7 @@ import { clerkMiddleware } from "@clerk/express";
 import { clerkSessionBoundary } from "./middlewares/clerkSessionBoundary";
 import { CLERK_PROXY_PATH, clerkProxyMiddleware } from "./middlewares/clerkProxyMiddleware";
 import router from "./routes";
+import { staffSessionBoundary } from "./lib/staffSession";
 import healthRouter from "./routes/health";
 import twilioVoiceRouter from "./routes/twilio-voice";
 import twilioSmsRouter from "./routes/twilio-sms";
@@ -214,7 +215,7 @@ if (process.env["NODE_ENV"] === "test") {
 }
 
 // ── API routes ───────────────────────────────────────────────────────────────
-app.use("/api", router);
+app.use("/api", staffSessionBoundary, router);
 
 // ── Print worker (background retry loop) ─────────────────────────────────────
 import("./lib/printService").then(({ startPrintWorker }) => startPrintWorker()).catch(() => {});
