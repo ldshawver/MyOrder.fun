@@ -30,7 +30,7 @@ describe("Speed Order staff screen", () => {
     expect(page).toContain("/closeout`");
     expect(page).toContain('paymentMethod: "cash"');
     expect(page).toContain('deliveryMethod: "pickup"');
-    expect(page).not.toContain("guest");
+    expect(page).toContain('"/api/speed-order/guest", { method: "POST" }');
   });
 
   it("is routed and linked only inside the staff surfaces", () => {
