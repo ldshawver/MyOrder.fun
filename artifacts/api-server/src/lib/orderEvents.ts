@@ -92,10 +92,12 @@ export type SseClient = {
   role: string;
 };
 
-export function subscribe(client: SseClient): () => void {
-  const handler = (ev: OrderEvent) => {
+export function subscribe(client: SseClient, canSend?: () => Promise<boolean>): () => void {
+  const handler = async (ev: OrderEvent) => {
     if (!shouldDeliver(client, ev)) return;
     try {
+      if (canSend && !(await canSend())) return;
+      if (client.res.writableEnded) return;
       client.res.write(`event: ${ev.type}\n`);
       client.res.write(`data: ${JSON.stringify(ev)}\n\n`);
     } catch (err) {

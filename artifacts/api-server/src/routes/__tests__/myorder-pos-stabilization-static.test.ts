@@ -509,7 +509,7 @@ describe("admin/POS/security cleanup regressions", () => {
     expect(migration).toContain("default system fallback");
     expect(migration).toContain('CREATE INDEX IF NOT EXISTS "shift_routing_config_tenant_idx"');
     expect(orderRouting).toContain("ensureShiftRoutingConfigSchema");
-    expect(orderRouting).toContain("approved ?? ({ routingStrategy: rule === ");
+    expect(orderRouting).toContain("approved?.routingStrategy ?? rule");
     expect(shifts).toContain('CREATE TABLE IF NOT EXISTS "shift_routing_config"');
     expect(migration.replace(/^--.*$/gm, "")).not.toMatch(/\b(UPDATE|DELETE|TRUNCATE|DROP)\b/i);
   });
@@ -543,7 +543,7 @@ describe("admin/POS/security cleanup regressions", () => {
     expect(staff).toContain('I confirm WiFi is working');
     expect(staff).toContain('I confirm printer is available');
     expect(staff).toContain('I confirm pickup/location is set');
-    expect(staff).toContain('disabled={clocking || !mandatoryChecksComplete || !inventoryAgreed || (deliveryMode !== "personal" && deliveryMode !== "uber")}');
+    expect(staff).toContain('disabled={clocking || !cashStorage || !validCounts || !mandatoryChecksComplete || !inventoryAgreed || (deliveryMode !== "personal" && deliveryMode !== "uber")}');
   });
 
   it("keeps featured AI products admin-only and blocks non-admin callers", () => {

@@ -1,3 +1,4 @@
+import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { Component, type ErrorInfo, type ReactNode, useState, useEffect, useCallback } from "react";
 import { useGetCurrentUser, type Order, type OrderItem } from "@workspace/api-client-react";
 import { CsrAlertBanner } from "@/components/CsrAlertBanner";
@@ -81,6 +82,7 @@ type ShiftSetup = {
   wifiSsid?: string;
   pickupNote?: string;
   inventoryConfirmed?: boolean;
+  cashStorage?: "drawer" | "bag";
 };
 
 type EnrichedItem = {
@@ -285,6 +287,11 @@ function ClockInPanel({ onClockIn, getToken }: {
   const [quantities, setQuantities] = useState<Record<number, string>>({});
   const [inventoryAgreed, setInventoryAgreed] = useState(false);
   const cashBankStart = "100";
+  const [cashStorage, setCashStorage] = useState<"drawer" | "bag" | "">("");
+  const validCounts = template.filter(row => row.rowType === "item" || row.rowType === "cash").every(row => {
+    const count = quantities[row.id];
+    return Boolean(count?.trim()) && Number.isFinite(Number(count)) && Number(count) >= 0 && Number(count) <= 9_999_999.999;
+  });
   const [loadingTemplate, setLoadingTemplate] = useState(true);
   const [clocking, setClocking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -348,6 +355,10 @@ function ClockInPanel({ onClockIn, getToken }: {
       setError("Choose personal delivery or Uber delivery for this shift.");
       return;
     }
+    if (!cashStorage || !validCounts) {
+      setError("Choose a cash drawer or bag and enter a valid opening count for each item.");
+      return;
+    }
     if (!inventoryAgreed) {
       setError("Confirm the box amounts before starting. You are responsible for any discrepancy.");
       return;
@@ -359,7 +370,7 @@ function ClockInPanel({ onClockIn, getToken }: {
         .filter(r => r.rowType === "item" || r.rowType === "cash")
         .map(r => ({
           templateItemId: r.id,
-          quantityStart: parseFloat(quantities[r.id] ?? "0") || 0,
+          quantityStart: Number(quantities[r.id]),
         }));
       await onClockIn(snapshot, parseFloat(cashBankStart) || 0, {
         boxAssignmentId,
@@ -373,6 +384,7 @@ function ClockInPanel({ onClockIn, getToken }: {
         wifiSsid: wifiSsid.trim(),
         pickupNote: pickupNote.trim(),
         inventoryConfirmed: true,
+        cashStorage,
       });
     } catch (err) {
       setError((err as Error).message ?? "Clock-in failed. Please try again.");
@@ -562,13 +574,22 @@ function ClockInPanel({ onClockIn, getToken }: {
             <span className="font-mono font-bold text-emerald-400" data-testid="text-box-opening-bank">100.00</span>
           </div>
         </div>
+        <label className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+          Cash storage
+          <select className="rounded-lg border border-border bg-background px-2 py-1" value={cashStorage}
+            onChange={event => setCashStorage(event.target.value === "drawer" ? "drawer" : event.target.value === "bag" ? "bag" : "")}>
+            <option value="">Choose drawer or bag</option>
+            <option value="drawer">Cash drawer</option>
+            <option value="bag">Cash bag</option>
+          </select>
+        </label>
       </div>
 
       {/* Inventory list */}
       <div className="divide-y divide-border/20">
         <div className="flex items-center justify-between px-6 py-2 text-[10px] font-bold uppercase tracking-widest text-muted-foreground">
           <span>Item</span>
-          <span>On hand</span>
+          <span>Counted opening quantity</span>
         </div>
         {sections.length === 0 && (
           <div className="px-6 py-8 text-center text-sm text-muted-foreground">
@@ -601,9 +622,16 @@ function ClockInPanel({ onClockIn, getToken }: {
                   <div className="text-[10px] text-muted-foreground shrink-0 w-8 text-center">
                     {row.unitType}
                   </div>
-                  <div className="h-8 w-24 rounded-xl border border-border/50 bg-background px-2 text-right text-sm font-mono leading-8 text-foreground" data-testid={`opening-qty-${row.id}`}>
-                    {quantities[row.id] ?? "0"}
-                  </div>
+                  <Input type="number" min="0" max="9999999.999" step="0.001" inputMode="decimal"
+                    aria-label={`Opening count for ${row.itemName}`}
+                    className="h-8 w-24 shrink-0 text-right font-mono"
+                    data-testid={`opening-qty-${row.id}`} value={quantities[row.id] ?? ""}
+                    onChange={event => {
+                      const value = event.target.value;
+                      setQuantities(previous => ({ ...previous, [row.id]: value }));
+                      setInventoryAgreed(false);
+                    }}
+                  />
                 </div>
               ))}
             </div>
@@ -619,7 +647,7 @@ function ClockInPanel({ onClockIn, getToken }: {
         <Button
           className="w-full rounded-xl h-10 font-bold text-sm shadow-lg shadow-primary/20"
           onClick={handleSubmit}
-          disabled={clocking || !mandatoryChecksComplete || !inventoryAgreed || (deliveryMode !== "personal" && deliveryMode !== "uber")}
+          disabled={clocking || !cashStorage || !validCounts || !mandatoryChecksComplete || !inventoryAgreed || (deliveryMode !== "personal" && deliveryMode !== "uber")}
           data-testid="button-clock-in"
         >
           <LogIn size={15} className="mr-2" />
@@ -1218,11 +1246,7 @@ function FulfillmentCard({ order, onRefresh, getToken, isAdmin }: {
             <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${order.paymentStatus === "paid" ? "bg-emerald-500/15 text-emerald-400 border-emerald-500/20" : "bg-yellow-500/15 text-yellow-400 border-yellow-500/20"}`}>
               {order.paymentStatus === "paid" ? "PAID" : order.paymentStatus?.toUpperCase()}
             </span>
-            {order.paymentMethod && (
-              <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${order.paymentMethod.includes("paypal_card") ? "bg-blue-500/15 text-blue-400 border-blue-500/20" : order.paymentMethod.includes("customer_credit") ? "bg-purple-500/15 text-purple-400 border-purple-500/20" : "bg-green-500/15 text-green-400 border-green-500/20"}`}>
-                {order.paymentMethod.toUpperCase()}
-              </span>
-            )}
+            <OrderCardDetails order={order} />
             <span className="text-[10px] font-mono px-2 py-0.5 rounded-full border border-border/50">
               {order.assignedCsrUserId ? `Claimed by agent ${order.assignedCsrUserId}` : "Unassigned"}
             </span>
@@ -1593,6 +1617,7 @@ function CustomerServiceRepQueueContent() {
           pickupNote: setup.pickupNote ?? "",
           inventoryConfirmed: setup.inventoryConfirmed === true,
           startingInventoryConfirmed: setup.inventoryConfirmed === true,
+          cashStorage: setup.cashStorage,
         },
       }),
     });

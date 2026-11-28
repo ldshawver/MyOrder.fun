@@ -106,6 +106,7 @@ import {
   shouldSendNotificationChannel,
 } from "../lib/notificationPrefs";
 import { decideRouting, reassignOrder, listActiveCsrs, isShiftOrderRoutable, inventoryLocationNameForBoxAssignment } from "../lib/orderRouting";
+import { staffSessionDeadline, type StaffSessionIdentity } from "../lib/staffSession";
 import { publishOrderEvent, subscribe, getRecentEventsForClient } from "../lib/orderEvents";
 import {
   createUberDeliveryQuote,
@@ -234,11 +235,23 @@ router.get(
     res.flushHeaders?.();
     res.write(`event: hello\ndata: ${JSON.stringify({ userId: actor.id, role: actor.role })}\n\n`);
 
-    const teardown = subscribe({ res, tenantId: req.authorizedTenantId!, userId: actor.id, role: actor.role });
+    const identity = res.locals.staffSessionIdentity as StaffSessionIdentity | undefined;
+    const verify = identity ? async () => {
+      try {
+        if ((await staffSessionDeadline(identity))?.remainingMs) return true;
+      } catch (err) {
+        logger.warn({ err }, "Could not verify staff stream access");
+      }
+      res.end();
+      return false;
+    } : undefined;
+    const teardown = subscribe({ res, tenantId: req.authorizedTenantId!, userId: actor.id, role: actor.role }, verify);
+    const sessionCheck = verify ? setInterval(() => { void verify(); }, 3000) : undefined;
     const keepalive = setInterval(() => {
       try { res.write(`: keepalive\n\n`); } catch { /* ignore */ }
     }, 25_000);
-    req.on("close", () => {
+    res.on("close", () => {
+      clearInterval(sessionCheck);
       clearInterval(keepalive);
       teardown();
       try { res.end(); } catch { /* ignore */ }
