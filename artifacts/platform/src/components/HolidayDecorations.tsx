@@ -1,4 +1,4 @@
-import { type ReactNode } from "react";
+import { type CSSProperties, type ReactNode } from "react";
 import { useAuth } from "@clerk/react";
 import { useQuery } from "@tanstack/react-query";
 import { useLocation } from "wouter";
@@ -25,14 +25,22 @@ export function HolidayDecorationLayer({ theme, animated, preview = false }: Dis
   if (!theme || !Object.hasOwn(motifs, theme)) return null;
   const [left, right, particle] = motifs[theme];
   const effects = animated && ["christmas", "independence", "newyear"].includes(theme);
-  const particleCount = theme === "christmas" ? 14 : 8;
+  const particleCount = theme === "christmas" ? 28 : 12;
   return (
     <div aria-hidden="true" className="holiday-layer" data-theme={theme} data-preview={preview || undefined}>
       <span className="holiday-corner holiday-corner-left">{left}</span>
       <span className="holiday-corner holiday-corner-right">{right}</span>
-      {effects && Array.from({ length: particleCount }, (_, index) => (
-        <span key={index} className="holiday-particle">{theme === "christmas" ? "❄" : particle}</span>
-      ))}
+      <div className="holiday-garland" />
+      <div className="holiday-side holiday-side-left"><span>{right}</span><span>{particle}</span><span>{left}</span></div>
+      <div className="holiday-side holiday-side-right"><span>{left}</span><span>{particle}</span><span>{right}</span></div>
+      {effects && Array.from({ length: particleCount }, (_, index) => {
+        const style = {
+          "--holiday-x": `${(index * 37 + 3) % 97}%`,
+          "--holiday-delay": `-${(index * 13) % 23}s`,
+          "--holiday-duration": `${17 + (index * 7) % 8}s`,
+        } as CSSProperties;
+        return <span key={index} className="holiday-particle" style={style}>{theme === "christmas" ? "❄" : particle}</span>;
+      })}
     </div>
   );
 }
