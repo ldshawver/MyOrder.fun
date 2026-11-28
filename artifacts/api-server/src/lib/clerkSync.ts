@@ -43,39 +43,23 @@ export async function syncUserToClerk(
  * templates expose the metadata under different keys, so we check both
  * `publicMetadata` and the snake_case `public_metadata` form.
  */
-/**
- * Mirror name + phone fields to the Clerk user record via clerkClient.users.updateUser.
- *
- * Phone is passed through as `phoneNumber` (Clerk's backend accepts an array
- * of E.164 strings on user update for some configurations; if Clerk rejects
- * the request the DB write is still authoritative and we simply log).
- *
- * Failures are logged but do not throw — the DB write is the source of truth.
- */
+/** Mirror names to Clerk. Contact numbers are stored on the MyOrder profile. */
 export async function syncProfileToClerk(
   clerkId: string | null | undefined,
   payload: {
     firstName?: string | null;
     lastName?: string | null;
-    phoneNumber?: string | null;
   },
 ): Promise<void> {
   if (!clerkId) return;
   const params: Record<string, unknown> = {};
   if (payload.firstName !== undefined) params.firstName = payload.firstName ?? "";
   if (payload.lastName !== undefined) params.lastName = payload.lastName ?? "";
-  if (payload.phoneNumber !== undefined) {
-    // Clerk expects an array of phone numbers on bulk update; sending an
-    // empty array clears existing primary numbers. We send what we have.
-    params.phoneNumber = payload.phoneNumber ? [payload.phoneNumber] : [];
-  }
   if (Object.keys(params).length === 0) return;
   try {
-    // Cast required because Clerk's typed UpdateUserParams varies by version
-    // and does not always declare `phoneNumber` directly.
     await clerkClient.users.updateUser(clerkId, params as never);
-  } catch (err) {
-    logger.error({ err, clerkId, payload }, "Failed to sync profile to Clerk");
+  } catch {
+    logger.error({ clerkId }, "Failed to sync profile to Clerk");
   }
 }
 

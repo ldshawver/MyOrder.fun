@@ -286,12 +286,11 @@ router.patch("/admin/users/:id/profile", requireRole("global_admin", "admin", "s
     return saved;
   });
   if (body.data.profileImageUploadId) await finalizeProfileImage(body.data.profileImageUploadId);
-  if (hasRealClerkUserId(updated.clerkId) && ("firstName" in updates || "lastName" in updates || "contactPhone" in updates)) {
+  if (hasRealClerkUserId(updated.clerkId) && ("firstName" in updates || "lastName" in updates)) {
     try {
       await syncProfileToClerk(updated.clerkId, {
         firstName: "firstName" in updates ? updated.firstName : undefined,
         lastName: "lastName" in updates ? updated.lastName : undefined,
-        phoneNumber: "contactPhone" in updates ? updated.contactPhone : undefined,
       });
     } catch { logger.warn("Clerk profile mirror failed after audited member profile update"); }
   }
@@ -363,19 +362,18 @@ router.patch("/users/me", async (req, res): Promise<void> => {
     .where(eq(usersTable.id, user.id))
     .returning();
 
-  // Mirror name + phone to Clerk so the two systems agree (best-effort).
+  // Mirror names to Clerk (best-effort). Contact phone is stored by MyOrder.
   // Skip the call entirely for the `pending_invite:*` sentinel clerkIds —
   // those rows are placeholders for waitlisted users and have no real
   // Clerk account yet.
   const hasRealClerkId = !!updated.clerkId && !updated.clerkId.startsWith("pending_invite:");
   if (
-    ("firstName" in updates || "lastName" in updates || "contactPhone" in updates) &&
+    ("firstName" in updates || "lastName" in updates) &&
     hasRealClerkId
   ) {
     await syncProfileToClerk(updated.clerkId, {
       firstName: "firstName" in updates ? (updates.firstName ?? null) : undefined,
       lastName: "lastName" in updates ? (updates.lastName ?? null) : undefined,
-      phoneNumber: "contactPhone" in updates ? (updates.contactPhone ?? null) : undefined,
     });
   }
 

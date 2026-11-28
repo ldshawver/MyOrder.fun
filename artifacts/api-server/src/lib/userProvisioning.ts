@@ -82,7 +82,7 @@ export async function provisionVerifiedClerkUser(input: { clerkUser: ClerkProvis
   try {
     const [byClerk] = await db.select().from(usersTable).where(eq(usersTable.clerkId, clerkId)).limit(1);
     if (byClerk) {
-      const [updated] = await db.update(usersTable).set({ email, normalizedEmail, firstName: firstName ?? byClerk.firstName, lastName: lastName ?? byClerk.lastName, contactPhone: contactPhone ?? byClerk.contactPhone, tenantId: byClerk.tenantId ?? (normalizeRole(byClerk.role) === "user" ? tenantId : null), role: normalizeRole(byClerk.role), status: byClerk.status, isActive: byClerk.isActive, identityStatus: verified ? "verified" : "verification_pending", provisioningStatus: "active", provisioningError: null, updatedAt: new Date() }).where(eq(usersTable.id, byClerk.id)).returning();
+      const [updated] = await db.update(usersTable).set({ email, normalizedEmail, firstName: firstName ?? byClerk.firstName, lastName: lastName ?? byClerk.lastName, contactPhone: byClerk.contactPhone ?? contactPhone, tenantId: byClerk.tenantId ?? (normalizeRole(byClerk.role) === "user" ? tenantId : null), role: normalizeRole(byClerk.role), status: byClerk.status, isActive: byClerk.isActive, identityStatus: verified ? "verified" : "verification_pending", provisioningStatus: "active", provisioningError: null, updatedAt: new Date() }).where(eq(usersTable.id, byClerk.id)).returning();
       return { user: updated ?? byClerk, status: "updated", correlationId };
     }
     const [byEmail] = await db.select().from(usersTable).where(sql`${usersTable.normalizedEmail} = ${normalizedEmail}`).limit(1);
@@ -93,7 +93,7 @@ export async function provisionVerifiedClerkUser(input: { clerkUser: ClerkProvis
         return { user: byEmail, status: "failed", correlationId, error: "normalized_email_collision" };
       }
       const linkedStatus = preservedMembershipStatus(byEmail);
-      const [linked] = await db.update(usersTable).set({ clerkId, email, normalizedEmail, firstName: firstName ?? byEmail.firstName, lastName: lastName ?? byEmail.lastName, contactPhone: contactPhone ?? byEmail.contactPhone, tenantId: byEmail.tenantId ?? tenantId, role: normalizeRole(byEmail.role), status: linkedStatus, ...(linkedStatus === "approved" ? {} : { approvedByClerkId: null, approvedAt: null }), isActive: byEmail.isActive, identityStatus: "verified", provisioningStatus: "active", provisioningError: null, updatedAt: new Date() }).where(eq(usersTable.id, byEmail.id)).returning();
+      const [linked] = await db.update(usersTable).set({ clerkId, email, normalizedEmail, firstName: firstName ?? byEmail.firstName, lastName: lastName ?? byEmail.lastName, contactPhone: byEmail.contactPhone ?? contactPhone, tenantId: byEmail.tenantId ?? tenantId, role: normalizeRole(byEmail.role), status: linkedStatus, ...(linkedStatus === "approved" ? {} : { approvedByClerkId: null, approvedAt: null }), isActive: byEmail.isActive, identityStatus: "verified", provisioningStatus: "active", provisioningError: null, updatedAt: new Date() }).where(eq(usersTable.id, byEmail.id)).returning();
       await auditProvisioning(linked ?? byEmail, "USER_RECONCILED_LINKED", correlationId, input.source);
       return { user: linked ?? byEmail, status: "linked", correlationId };
     }

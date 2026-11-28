@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { useSignUp } from "@clerk/react/legacy";
-import { useAuth } from "@clerk/react";
+import { useAuth, useClerk } from "@clerk/react";
 import { Link } from "wouter";
 import { useBrand } from "@/contexts/BrandContext";
 import {
@@ -17,6 +17,7 @@ import {
 
 const basePath = import.meta.env.BASE_URL.replace(/\/$/, "");
 const BASE_API = import.meta.env.BASE_URL.replace(/\/$/, "");
+const pendingImageKey = "myorder.pending-access-image";
 const PHONE_REGEX = /^\+?[\d\s-]{7,20}$/;
 
 type WaitlistForm = {
@@ -107,10 +108,18 @@ function readPendingRequest(): WaitlistForm | null {
   } catch { return null; }
 }
 
+function readPendingImage(): { email: string; id: string } | null {
+  try {
+    const image = JSON.parse(sessionStorage.getItem(pendingImageKey) ?? "null");
+    return typeof image?.email === "string" && typeof image?.id === "string" ? image : null;
+  } catch { return null; }
+}
+
 export default function WaitlistPage() {
   const { branding, publicBrandLoading } = useBrand();
   const { isLoaded, signUp, setActive } = useSignUp();
-  const { getToken } = useAuth();
+  const { getToken, isSignedIn } = useAuth();
+  const { signOut } = useClerk();
   const [form, setForm] = useState<WaitlistForm>(() => readPendingRequest() ?? {
     name: "", email: "", phone: "", password: "", confirmPassword: "", message: "",
   });
@@ -120,8 +129,8 @@ export default function WaitlistPage() {
   const [status, setStatus] = useState<"idle" | "loading" | "success" | "error">("idle");
   const [errorMsg, setErrorMsg] = useState("");
   const [profileImageFile, setProfileImageFile] = useState<File | null>(null);
-  const [profileImageUploadId, setProfileImageUploadId] = useState<string | null>(null);
-  const [profileImageEmail, setProfileImageEmail] = useState("");
+  const [profileImageUploadId, setProfileImageUploadId] = useState<string | null>(() => readPendingImage()?.id ?? null);
+  const [profileImageEmail, setProfileImageEmail] = useState(() => readPendingImage()?.email ?? "");
   const [imageStatus, setImageStatus] = useState<"idle" | "uploading" | "ready" | "error">("idle");
   const [emailAlreadyVerified, setEmailAlreadyVerified] = useState(false);
   const [legalAccepted, setLegalAccepted] = useState(false);
@@ -148,6 +157,7 @@ export default function WaitlistPage() {
     setProfileImageUploadId(body.uploadId);
     setProfileImageEmail(email.trim());
     setImageStatus("ready");
+    sessionStorage.setItem(pendingImageKey, JSON.stringify({ email: email.trim(), id: body.uploadId }));
     return body.uploadId;
   }
 
@@ -168,6 +178,12 @@ export default function WaitlistPage() {
     });
     if (!res.ok) {
       const body = await res.json().catch(() => ({}));
+      if (res.status === 400 && body.code === "PROFILE_IMAGE_UPLOAD_INVALID") {
+        sessionStorage.removeItem(pendingImageKey);
+        setProfileImageUploadId(null);
+        setProfileImageEmail("");
+        setImageStatus("error");
+      }
       throw new Error(body.error ?? "Request failed");
     }
   }
@@ -202,6 +218,7 @@ export default function WaitlistPage() {
     }
     await submitAccessRequest(values, imageId);
     sessionStorage.removeItem("myorder.pending-access-request");
+    sessionStorage.removeItem(pendingImageKey);
     setAwaitingVerification(false);
     setStatus("success");
   }
@@ -365,7 +382,6 @@ export default function WaitlistPage() {
         lastName: names!.lastName,
         legalAccepted: true,
         unsafeMetadata: {
-          contactPhone: requestValues.phone.trim() || undefined,
           accessRequest: true,
         },
       });
@@ -530,19 +546,26 @@ export default function WaitlistPage() {
             style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(220,20,60,0.2)" }}
           >
             <div className="text-2xl">✓</div>
-            <p className="text-sm font-mono" style={{ color: "#ffffff" }}>
-              Account created.
+            <h1 className="text-xl font-semibold text-white">Membership request submitted</h1>
+            <p className="text-sm text-white">
+              Your email is verified. An administrator must approve your membership before you can access the store.
             </p>
-            <p className="text-xs font-mono" style={{ color: "#f0f0f0" }}>
-              Your access request is waiting for approval.
+            <p className="text-sm text-white">
+              Once you’re approved, sign in with the email and password you just set up. Your phone number and profile photo are saved.
             </p>
-            <Link
+            <a
               href={`${basePath}/sign-in`}
-              className="text-xs font-mono underline mt-2"
-              style={{ color: "#ff526b" }}
+              onClick={(event) => {
+                if (!isSignedIn) return;
+                event.preventDefault();
+                void signOut({ redirectUrl: `${basePath}/sign-in` }).catch(() => {
+                  window.location.assign(`${basePath}/sign-in`);
+                });
+              }}
+              className="rounded-lg bg-[#8b0000] px-4 py-3 font-semibold text-white hover:bg-[#a00020]"
             >
-              Already approved? Sign in
-            </Link>
+              Sign in after approval
+            </a>
           </div>
         ) : awaitingVerification ? (
           <form
@@ -556,32 +579,38 @@ export default function WaitlistPage() {
             }}
           >
             <p className="text-xs font-mono tracking-widest uppercase mb-1" style={{ color: "#ffffff" }}>
-              Verify Email
+              Check your email
             </p>
 
-            <label className="text-xs font-mono" style={{ color: "#ffffff" }} htmlFor="verify-profile-picture">
-              Profile picture (required)
-            </label>
-            <input id="verify-profile-picture" type="file" accept="image/png,image/jpeg,image/jpg,image/webp,image/heic,image/heif" required={!profileImageUploadId} onChange={(e) => {
-              setProfileImageFile(e.target.files?.[0] ?? null);
-              setProfileImageUploadId(null);
-              setProfileImageEmail("");
-              setImageStatus("idle");
-            }} aria-describedby="verify-profile-picture-help" className="w-full text-xs font-mono text-white file:mr-3 file:rounded file:border-0 file:bg-[#8b0000] file:px-3 file:py-2 file:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#dc143c]" />
-            <p id="verify-profile-picture-help" className="text-[11px] font-mono" style={{ color: imageStatus === "error" ? "#ff8a9a" : "#f0f0f0" }}>
-              {imageStatus === "ready" ? "Image uploaded securely." : imageStatus === "uploading" ? "Validating image…" : "PNG, JPEG, WebP, HEIC, or HEIF, up to 3 MB. Choose again after a page refresh."}
-            </p>
-
-            {signUp?.status !== "complete" && !emailAlreadyVerified && <input
-              required
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              placeholder="Verification code"
-              value={verificationCode}
-              onChange={(e) => setVerificationCode(e.target.value)}
-              className="w-full rounded-lg px-3 py-2 text-sm font-mono placeholder:text-[#444] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#dc143c]"
-              style={memberFieldStyle}
-            />}
+            {!profileImageUploadId && <>
+              <label className="text-xs font-mono" style={{ color: "#ffffff" }} htmlFor="verify-profile-picture">
+                Profile picture (required)
+              </label>
+              <input id="verify-profile-picture" type="file" accept="image/png,image/jpeg,image/jpg,image/webp,image/heic,image/heif" required={!profileImageUploadId} onChange={(e) => {
+                setProfileImageFile(e.target.files?.[0] ?? null);
+                setProfileImageUploadId(null);
+                setProfileImageEmail("");
+                setImageStatus("idle");
+              }} aria-describedby="verify-profile-picture-help" className="w-full text-xs font-mono text-white file:mr-3 file:rounded file:border-0 file:bg-[#8b0000] file:px-3 file:py-2 file:text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#dc143c]" />
+              <p id="verify-profile-picture-help" className="text-[11px] font-mono" style={{ color: imageStatus === "error" ? "#ff8a9a" : "#f0f0f0" }}>
+                {imageStatus === "ready" ? "Image uploaded securely." : imageStatus === "uploading" ? "Validating image…" : "PNG, JPEG, WebP, HEIC, or HEIF, up to 3 MB. Choose a photo if your upload is missing."}
+              </p>
+            </>}
+            {signUp?.status !== "complete" && !emailAlreadyVerified && <>
+              <label htmlFor="email-verification-code" className="text-sm text-white">
+                Enter the verification code we emailed to <strong>{submittedForm?.email ?? form.email}</strong>. Check your spam folder if it hasn’t arrived.
+              </label>
+              <input id="email-verification-code"
+                required
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                placeholder="Code from your email"
+                value={verificationCode}
+                onChange={(e) => setVerificationCode(e.target.value)}
+                className="w-full rounded-lg px-3 py-2 text-sm font-mono placeholder:text-[#444] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#dc143c]"
+                style={memberFieldStyle}
+              />
+            </>}
 
             {signUp?.status !== "complete" && <>
               <input
@@ -618,7 +647,7 @@ export default function WaitlistPage() {
                 {errorMsg}
               </p>
             )}
-            {status === "error" && signUp?.status !== "complete" && !emailAlreadyVerified && (
+            {status !== "loading" && signUp?.status !== "complete" && !emailAlreadyVerified && (
               <button type="button" onClick={() => void resendVerificationCode()} className="self-start text-xs font-mono underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#dc143c]" style={{ color: "#ff526b" }}>
                 Send a new verification code
               </button>

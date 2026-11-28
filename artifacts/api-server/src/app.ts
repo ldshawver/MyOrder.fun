@@ -11,7 +11,6 @@ import healthRouter from "./routes/health";
 import twilioVoiceRouter from "./routes/twilio-voice";
 import twilioSmsRouter from "./routes/twilio-sms";
 import { logger } from "./lib/logger";
-import { submitOnboardingRequestHandler } from "./routes/onboarding";
 import { loadPaymentConfig } from "./payments/config";
 
 // Validate once at startup. Invalid/contradictory payment configuration must
@@ -168,10 +167,6 @@ app.get(["/app", "/app/", "/app/inbox"], (req, res) => {
     if (!res.headersSent) sendLuxitFallbackShell(res);
   }
 });
-
-// Public access-request form. Mount this before Clerk so brand-new visitors
-// can request access even when they have no session or a stale Clerk cookie.
-app.post("/api/onboarding/request", submitOnboardingRequestHandler);
 
 // ── Clerk auth middleware ────────────────────────────────────────────────────
 // Key priority: docker-compose passes CLERK_PUBLISHABLE_KEY to the API container.

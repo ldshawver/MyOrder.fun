@@ -1,5 +1,5 @@
 import { Router, type IRouter, type Request, type Response } from "express";
-import { eq, desc, sql } from "drizzle-orm";
+import { and, eq, desc, sql } from "drizzle-orm";
 import { db, onboardingRequestsTable, tenantsTable, usersTable, auditLogsTable } from "@workspace/db";
 import {
   SubmitOnboardingRequestBody,
@@ -115,16 +115,17 @@ export async function submitOnboardingRequestHandler(req: Request, res: Response
   // The request is accepted only for the authenticated, Clerk-verified
   // identity resolved by loadDbUser. This avoids provisioning arbitrary email
   // addresses through the unauthenticated endpoint.
-  const currentEmail = req.dbUser?.email?.trim().toLowerCase();
-  if (!currentEmail || currentEmail !== body.data.contactEmail.trim().toLowerCase()) {
+  const actor = req.dbUser;
+  const currentEmail = actor?.email?.trim().toLowerCase();
+  if (!actor || !currentEmail || currentEmail !== body.data.contactEmail.trim().toLowerCase()) {
     res.status(403).json({ error: "Sign in with the verified email address to finish registration." });
     return;
   }
   const imagePath = `/api/profile-images/${profileImageUploadId}`;
-  const previouslyLinked = req.dbUser?.avatarUrl === imagePath;
+  const previouslyLinked = actor.avatarUrl === imagePath;
   if (!previouslyLinked) {
     try { await assertTemporaryProfileImage(profileImageUploadId, currentEmail); }
-    catch (err) { res.status(400).json({ error: err instanceof Error ? err.message : "Please upload your profile image again." }); return; }
+    catch (err) { res.status(400).json({ code: "PROFILE_IMAGE_UPLOAD_INVALID", error: err instanceof Error ? err.message : "Please upload your profile image again." }); return; }
   }
   await ensureAccessRequestUserSchema();
   const email = body.data.contactEmail.trim().toLowerCase();
@@ -145,25 +146,20 @@ export async function submitOnboardingRequestHandler(req: Request, res: Response
       : await tx.insert(onboardingRequestsTable).values({ ...requestData, status: "submitted" }).returning();
 
     const [existingUser] = await tx.select({ id: usersTable.id, status: usersTable.status, avatarUrl: usersTable.avatarUrl })
-      .from(usersTable).where(sql`lower(${usersTable.email}) = lower(${email})`).limit(1);
-    if (!existingUser) {
-      await tx.insert(usersTable).values({
-        clerkId: `pending_request:${email.toLowerCase()}`, email,
-        firstName: name.firstName, lastName: name.lastName,
-        contactPhone: requestData.contactPhone ?? null,
-        avatarUrl: imagePath, role: "user", status: "pending", isActive: true,
-      });
-      finalizeImage = true;
-    } else if (existingUser.status === "pending") {
+      .from(usersTable).where(eq(usersTable.id, actor.id)).limit(1);
+    if (!existingUser) throw new Error("The signed-in profile is unavailable. Sign in again.");
+    if (existingUser.status === "pending") {
       // Do not downgrade, reactivate, or otherwise alter an approved/rejected
       // identity during retries. Provisioning only fills the pending profile.
-      await tx.update(usersTable).set({
+      const attachPhoto = !existingRequest || !existingUser.avatarUrl;
+      const [updated] = await tx.update(usersTable).set({
         firstName: name.firstName,
         lastName: name.lastName,
-        contactPhone: requestData.contactPhone ?? null,
-        ...(existingUser.avatarUrl ? {} : { avatarUrl: imagePath }),
-      }).where(eq(usersTable.id, existingUser.id));
-      finalizeImage = !existingUser.avatarUrl;
+        ...(requestData.contactPhone ? { contactPhone: requestData.contactPhone } : {}),
+        ...(attachPhoto ? { avatarUrl: imagePath } : {}),
+      }).where(and(eq(usersTable.id, existingUser.id), eq(usersTable.status, "pending"))).returning({ id: usersTable.id });
+      if (!updated) throw new Error("The membership status changed. Sign in again to continue.");
+      finalizeImage = attachPhoto;
     } else if (existingUser.status === "approved") {
       // Existing approved members retain their profile image and access state.
     } else {
