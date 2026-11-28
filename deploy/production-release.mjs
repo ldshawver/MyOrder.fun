@@ -428,6 +428,23 @@ export function assertReleaseArchiveEntries(entries) {
 }
 
 export function assertKnownNonWriterService(service, properties) {
+  if (service === "myorder-ssh-guard.service") {
+    const expected = {
+      Id: service, ActiveState: "active", SubState: "exited", Type: "oneshot",
+      FragmentPath: "/etc/systemd/system/myorder-ssh-guard.service",
+    };
+    for (const [key, value] of Object.entries(expected)) {
+      if (properties?.[key] !== value) throw new Error(`SSH guard identity mismatch: ${key}`);
+    }
+    for (const key of ["DropInPaths", "User", "Group", "EnvironmentFiles", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost"]) {
+      if (properties?.[key]) throw new Error(`Unexpected SSH guard property: ${key}`);
+    }
+    if (!/^\{ path=\/usr\/sbin\/nft ; argv\[\]=\/usr\/sbin\/nft -f \/etc\/myorder-ssh-guard\.nft ;/.test(properties?.ExecStart ?? "") ||
+        properties?.rulesSha256 !== "5b111498d9d31d53313e04c825fb786a3e062e40364726a87a230ad994cb5a5b") {
+      throw new Error("SSH guard command or rules do not match the reviewed firewall");
+    }
+    return true;
+  }
   if (service !== "myorder-preview.service")
     throw new Error("Service is not an approved non-writer");
   const expected = {
@@ -1159,15 +1176,15 @@ function verifyWriterSet(compose) {
     .trim()
     .split("\n")
     .filter(Boolean);
-  const previewUnit = "myorder-preview.service";
-  const previewIndex = externalWriterCandidates.indexOf(previewUnit);
-  if (previewIndex !== -1) {
+  for (const unit of ["myorder-preview.service", "myorder-ssh-guard.service"]) {
+    const index = externalWriterCandidates.indexOf(unit);
+    if (index === -1) continue;
     const properties = Object.fromEntries(
       run("systemctl", [
         "show",
-        previewUnit,
+        unit,
         "--no-pager",
-        "--property=Id,ActiveState,SubState,User,Group,ExecStart,WorkingDirectory,FragmentPath,EnvironmentFiles",
+        "--property=Id,ActiveState,SubState,User,Group,ExecStart,WorkingDirectory,FragmentPath,EnvironmentFiles,Type,DropInPaths,ExecStartPre,ExecStartPost,ExecStop,ExecStopPost",
       ])
         .trim()
         .split("\n")
@@ -1177,8 +1194,11 @@ function verifyWriterSet(compose) {
           return [line.slice(0, separator), line.slice(separator + 1)];
         }),
     );
-    assertKnownNonWriterService(previewUnit, properties);
-    externalWriterCandidates.splice(previewIndex, 1);
+    if (unit === "myorder-ssh-guard.service") {
+      properties.rulesSha256 = run("sha256sum", ["/etc/myorder-ssh-guard.nft"]).trim().split(/\s+/)[0];
+    }
+    assertKnownNonWriterService(unit, properties);
+    externalWriterCandidates.splice(index, 1);
   }
   if (externalWriterCandidates.length)
     throw new Error(

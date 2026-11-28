@@ -1734,3 +1734,16 @@ test("post-migration resume accepts only exact approved runtime identities", () 
   );
   assert.match(controller, /exact 65-row migration lineage is applied/);
 });
+
+
+test("the pinned SSH firewall is a non-writer only with the reviewed command and rules", () => {
+  const properties = {
+    Id: "myorder-ssh-guard.service", ActiveState: "active", SubState: "exited", Type: "oneshot",
+    FragmentPath: "/etc/systemd/system/myorder-ssh-guard.service",
+    ExecStart: "{ path=/usr/sbin/nft ; argv[]=/usr/sbin/nft -f /etc/myorder-ssh-guard.nft ; }",
+    rulesSha256: "5b111498d9d31d53313e04c825fb786a3e062e40364726a87a230ad994cb5a5b",
+  };
+  assert.equal(assertKnownNonWriterService(properties.Id, properties), true);
+  assert.throws(() => assertKnownNonWriterService(properties.Id, { ...properties, ExecStartPost: "/bin/sh" }), /Unexpected/);
+  assert.throws(() => assertKnownNonWriterService(properties.Id, { ...properties, rulesSha256: "wrong" }), /reviewed firewall/);
+});
