@@ -1336,8 +1336,23 @@ router.post(
         inventoryConfirmed?: boolean;
         startingInventoryConfirmed?: boolean;
         parLevelsConfirmed?: boolean;
+        cashStorage?: unknown;
       };
     };
+
+    const cashStorage = setup?.cashStorage;
+    if (cashStorage !== undefined && cashStorage !== "drawer" && cashStorage !== "bag") {
+      res.status(422).json({ error: "Cash storage must be drawer or bag" });
+      return;
+    }
+    const openingCount = z.number().finite().nonnegative().max(9_999_999.999);
+    if ((inventorySnapshot !== undefined && !z.array(z.object({
+      templateItemId: z.number().int().positive(), quantityStart: openingCount,
+    })).safeParse(inventorySnapshot).success) || !Array.isArray(legacyInventory) ||
+      legacyInventory.some(item => !openingCount.safeParse(item?.quantityStart).success)) {
+      res.status(422).json({ error: "Opening inventory counts must be valid nonnegative numbers" });
+      return;
+    }
 
     const requestedBox = typeof boxAssignmentId === "string" ? boxAssignmentId.trim() : "";
     const [selectedBoxRow] = await db.select().from(csrBoxesTable).where(and(
@@ -1411,6 +1426,7 @@ router.post(
           pickupNote: (setup?.pickupNote ?? "").trim() || null,
           csrDeliveryOptIn,
           ...(deliveryMode ? { deliveryMode } : {}),
+          ...(cashStorage ? { cashStorage } : {}),
         },
       }).returning();
       return { created } as const;
@@ -1426,7 +1442,7 @@ router.post(
 
       // Resolve the inventory_location for the chosen CSR box so we can
       // (a) tag each shift_inventory_items row with the box it belongs to, and
-      // (b) seed quantityStart from the live inventory_balances if they exist.
+      // (b) use live inventory as a fallback for rows without a counted quantity.
       const csrBoxRows = await db
         .select()
         .from(csrBoxesTable)
