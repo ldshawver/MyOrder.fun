@@ -813,12 +813,16 @@ export async function enqueueOrderPrintJobs(order: {
   const receiptPolicy = automaticOrderReceiptPolicy(order);
   if (receiptPolicy.printReceipt && (order.selectedPaymentMethod ?? order.paymentMethod) === "cash") {
     let box = order.cashRegister?.box;
-    if (!box && closingShiftId) {
-      const [shift] = await db.select({ box: labTechShiftsTable.boxAssignmentId }).from(labTechShiftsTable)
+    let shiftCashStorage: unknown;
+    if (closingShiftId) {
+      const [shift] = await db.select({ box: labTechShiftsTable.boxAssignmentId, setup: labTechShiftsTable.setupJson }).from(labTechShiftsTable)
         .where(and(eq(labTechShiftsTable.tenantId, tenantId), eq(labTechShiftsTable.id, closingShiftId))).limit(1);
-      box = shift?.box ?? undefined;
+      box ??= shift?.box ?? undefined;
+      if (shift?.box === box) shiftCashStorage = (shift?.setup as { cashStorage?: unknown } | null)?.cashStorage;
     }
-    if (box) {
+    if (shiftCashStorage === "bag" || shiftCashStorage === "drawer") {
+      receiptPolicy.openCashDrawer = shiftCashStorage === "drawer";
+    } else if (box) {
       const [settings] = await db.select({ locations: adminSettingsTable.shiftLocationOptions }).from(adminSettingsTable)
         .where(eq(adminSettingsTable.tenantId, tenantId)).limit(1);
       receiptPolicy.openCashDrawer = cashRegisterUsesDrawer(settings?.locations, box);
