@@ -15,6 +15,7 @@ export default function PendingPage({ status = "pending", userEmail, onCheckStat
   const { getToken } = useAuth();
   const { branding } = useBrand();
   const isRejected = status === "rejected";
+  const signInUrl = `${import.meta.env.BASE_URL}sign-in`;
   const [isChecking, setIsChecking] = useState(false);
   const [checkResult, setCheckResult] = useState<"still_pending" | "error" | null>(null);
   const [recoveryRequest, setRecoveryRequest] = useState(() => {
@@ -40,6 +41,13 @@ export default function PendingPage({ status = "pending", userEmail, onCheckStat
         const user = await me.json() as { avatarUrl?: string };
         imageId = user.avatarUrl?.match(/^\/api\/profile-images\/([0-9a-f-]{36})$/i)?.[1] ?? null;
       }
+      if (!imageId && !recoveryFile) {
+        try {
+          const image = JSON.parse(sessionStorage.getItem("myorder.pending-access-image") ?? "null");
+          if (image?.email?.trim().toLowerCase() === recoveryRequest.email?.trim().toLowerCase() &&
+            typeof image?.id === "string") imageId = image.id;
+        } catch { /* A new upload is required if the saved upload cannot be read. */ }
+      }
       if (!imageId) {
         if (!recoveryFile) throw new Error("Choose your profile picture again to finish registration.");
         const form = new FormData();
@@ -60,8 +68,14 @@ export default function PendingPage({ status = "pending", userEmail, onCheckStat
         }),
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error ?? "Registration setup could not be completed.");
+      if (!response.ok) {
+        if (response.status === 400 && result.code === "PROFILE_IMAGE_UPLOAD_INVALID") {
+          sessionStorage.removeItem("myorder.pending-access-image");
+        }
+        throw new Error(result.error ?? "Registration setup could not be completed.");
+      }
       sessionStorage.removeItem("myorder.pending-access-request");
+      sessionStorage.removeItem("myorder.pending-access-image");
       setRecoveryRequest(null);
       setRecoveryMessage("Registration setup is complete. Your account remains pending approval.");
     } catch (err) {
@@ -173,7 +187,7 @@ export default function PendingPage({ status = "pending", userEmail, onCheckStat
             >
               {isRejected
                 ? "Your account application was not approved. If you believe this is an error, please contact us for assistance."
-                : "You are already signed in. Once an administrator approves your account, continue below to refresh your access—there is no need to sign out or register again."}
+                : "An administrator must approve your membership before you can access the store. Once you’re approved, sign in with the email and password you used to register."}
             </p>
           </div>
 
@@ -215,7 +229,7 @@ export default function PendingPage({ status = "pending", userEmail, onCheckStat
                 onClick={handleCheckStatus}
                 disabled={isChecking}
               >
-                {isChecking ? "Checking..." : "Continue after approval"}
+                {isChecking ? "Checking…" : "Check approval status"}
               </Button>
               {checkResult === "still_pending" && (
                 <p
@@ -245,6 +259,13 @@ export default function PendingPage({ status = "pending", userEmail, onCheckStat
             </div>
           )}
         </div>
+
+        {!isRejected && <Button
+          className="w-full max-w-xs bg-[#8b0000] text-white hover:bg-[#a00020]"
+          onClick={() => void signOut({ redirectUrl: signInUrl }).catch(() => window.location.assign(signInUrl))}
+        >
+          Sign in after approval
+        </Button>}
 
         <Button
           variant="ghost"

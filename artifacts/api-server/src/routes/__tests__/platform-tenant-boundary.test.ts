@@ -18,7 +18,7 @@ const fixture = vi.hoisted(() => ({
   insertCalls: [] as Array<{ table: string; row: Record<string, any> }>,
   updateCalls: [] as Array<{ table: string; row: Record<string, any> }>,
   selectCalls: [] as string[],
-  failUserInsert: false,
+  failUserUpdate: false,
 }));
 
 vi.mock("../../lib/profileImageStore", () => ({
@@ -91,12 +91,13 @@ vi.mock("@workspace/db", () => {
       if (table === tenantsTable) { const tenant = { id: 30 + fixture.tenants.length, createdAt: new Date(), ...row }; fixture.tenants.push(tenant); inserted = [tenant]; }
       else if (table === auditLogsTable) { fixture.audits.push({ id: fixture.audits.length + 1, createdAt: new Date(), ...row }); inserted = [fixture.audits.at(-1)!]; }
       else if (table === onboardingRequestsTable) { const request = { id: 400 + fixture.onboarding.length, createdAt: new Date(), updatedAt: new Date(), ...row }; fixture.onboarding.push(request); inserted = [request]; }
-      else if (table === usersTable) { if (fixture.failUserInsert) throw new Error("fixture provisioning failure"); const user = { id: 100 + fixture.users.length, ...row }; fixture.users.push(user); inserted = [user]; }
+      else if (table === usersTable) { const user = { id: 100 + fixture.users.length, ...row }; fixture.users.push(user); inserted = [user]; }
       else inserted = [row];
       return { returning: async () => inserted, then: (resolve: (rows: any[]) => unknown, reject: (error: unknown) => unknown) => Promise.resolve(inserted).then(resolve, reject) };
     } }),
     update: (table: any) => ({ set: (row: Record<string, any>) => ({ where: (condition: any) => ({ returning: async () => {
       const name = nameFor(table); fixture.updateCalls.push({ table: name, row });
+      if (table === usersTable && fixture.failUserUpdate) throw new Error("fixture profile update failure");
       const target = dataFor(table).find((item: Record<string, any>) => match(item, condition));
       if (!target) return [];
       Object.assign(target, row);
@@ -181,7 +182,7 @@ beforeEach(() => {
   fixture.onboarding = [{ id: 202, companyName: "Tenant B Confidential LLC", contactName: "B Contact", contactEmail: "contact-b@private.invalid", businessType: "retail", status: "submitted", tenantId: null, createdAt: new Date(), updatedAt: new Date() }];
   fixture.audits = [{ id: 1, createdAt: new Date(), tenantId: 2, actorId: 2, actorEmail: "b-person@private.invalid", actorRole: "admin", action: "tenant-b-private-action", resourceType: "order", resourceId: "201", metadata: { privateMarker: "TENANT_B_SECRET" }, ipAddress: "203.0.113.20" }];
   fixture.insertCalls = []; fixture.updateCalls = []; fixture.selectCalls = [];
-  fixture.failUserInsert = false;
+  fixture.failUserUpdate = false;
 });
 
 describe("platform-only authorization boundary", () => {
@@ -287,21 +288,21 @@ describe("verified member registration provisioning", () => {
   const email = "new-member@test.invalid";
   const body = {
     companyName: "Individual", contactName: "New Member", contactEmail: email,
-    businessType: "customer", profileImageUploadId: "f2862f21-4f21-48f2-8cad-79bde3f2c2c3",
+    businessType: "customer", contactPhone: "530-555-0100", profileImageUploadId: "f2862f21-4f21-48f2-8cad-79bde3f2c2c3",
   };
 
   beforeEach(() => {
     fixture.actor = { id: 50, clerkId: "clerk-new-member", email, role: "user", tenantId: null, status: "pending" };
-    fixture.users = [];
+    fixture.users = [{ ...fixture.actor }];
     fixture.onboarding = [];
   });
 
-  it("creates the pending user and access request on first verified submission", async () => {
+  it("saves the phone and photo on the signed-in pending profile", async () => {
     const response = await supertest(app(onboardingRouter)).post("/api/onboarding/request").send(body);
     expect(response.status).toBe(200);
     expect(fixture.onboarding).toHaveLength(1);
     expect(fixture.users).toHaveLength(1);
-    expect(fixture.users[0]).toMatchObject({ email, role: "user", status: "pending", avatarUrl: `/api/profile-images/${body.profileImageUploadId}` });
+    expect(fixture.users[0]).toMatchObject({ id: 50, email, role: "user", status: "pending", contactPhone: body.contactPhone, avatarUrl: `/api/profile-images/${body.profileImageUploadId}` });
   });
 
   it("treats repeated submissions as idempotent and creates no duplicate account", async () => {
@@ -316,12 +317,12 @@ describe("verified member registration provisioning", () => {
   });
 
   it("rolls back interrupted provisioning and recovers on retry", async () => {
-    fixture.failUserInsert = true;
+    fixture.failUserUpdate = true;
     const server = app(onboardingRouter);
     expect((await supertest(server).post("/api/onboarding/request").send(body)).status).toBe(500);
     expect(fixture.onboarding).toHaveLength(0);
-    expect(fixture.users).toHaveLength(0);
-    fixture.failUserInsert = false;
+    expect(fixture.users[0]?.contactPhone).toBeUndefined();
+    fixture.failUserUpdate = false;
     expect((await supertest(server).post("/api/onboarding/request").send(body)).status).toBe(200);
     expect(fixture.onboarding).toHaveLength(1);
     expect(fixture.users).toHaveLength(1);
@@ -333,6 +334,7 @@ describe("verified member registration provisioning", () => {
     fixture.authenticated = false;
     expect((await supertest(app(onboardingRouter)).post("/api/onboarding/request").send(body)).status).toBe(401);
     expect(fixture.onboarding).toHaveLength(0);
-    expect(fixture.users).toHaveLength(0);
+    expect(fixture.users).toHaveLength(1);
+    expect(fixture.users[0]?.contactPhone).toBeUndefined();
   });
 });
