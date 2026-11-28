@@ -460,9 +460,20 @@ export default function AdminEditCatalog() {
       (item.alavontName ?? "").toLowerCase().includes(s) ||
       (item.customerSafeName ?? "").toLowerCase().includes(s) ||
       (item.luciferCruzName ?? "").toLowerCase().includes(s) ||
-      (item.category ?? "").toLowerCase().includes(s)
+      (item.alavontCategory ?? item.category ?? "").toLowerCase().includes(s) ||
+      (item.luciferCruzCategory ?? "").toLowerCase().includes(s)
     );
   });
+
+  const productsByCategory = new Map<string, CatalogProduct[]>();
+  for (const item of filtered) {
+    const category = (item.isWooManaged ? item.luciferCruzCategory : item.alavontCategory)?.trim()
+      || item.category?.trim() || "Uncategorized";
+    const group = productsByCategory.get(category) ?? [];
+    group.push(item);
+    productsByCategory.set(category, group);
+  }
+  const categorySections = [...productsByCategory].sort(([a], [b]) => a.localeCompare(b));
 
   const alavontCount = items.filter(i => !i.isWooManaged).length;
   const wooCount = items.filter(i => i.isWooManaged).length;
@@ -585,99 +596,106 @@ export default function AdminEditCatalog() {
             <p className="text-sm">{search ? "No products match your search" : "No products in catalog"}</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-border/30">
-                  <th className="text-left p-3 text-xs text-muted-foreground font-semibold">Vendor Name</th>
-                  <th className="text-left p-3 text-xs text-muted-foreground font-semibold">Safe Name</th>
-                  <th className="text-left p-3 text-xs text-muted-foreground font-semibold">Category</th>
-                  <th className="text-right p-3 text-xs text-muted-foreground font-semibold">Price</th>
-                  <th className="text-center p-3 text-xs text-muted-foreground font-semibold">Status</th>
-                  <th className="text-center p-3 text-xs text-muted-foreground font-semibold">Source</th>
-                  <th className="p-3"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map(item => (
-                  <tr key={item.id} className="border-b border-border/10 hover:bg-white/[0.02] transition-colors">
-                    <td className="p-3">
-                      <div className="flex items-center gap-2">
-                        {item.alavontImageUrl || item.imageUrl ? (
-                          <img src={(item.alavontImageUrl || item.imageUrl)!} alt="" className="w-8 h-8 rounded-lg object-cover" onError={e => { (e.target as HTMLImageElement).style.display = "none"; }} />
-                        ) : (
-                          <div className="w-8 h-8 rounded-lg bg-white/5 flex items-center justify-center">
-                            <Image size={12} className="text-muted-foreground" />
+          categorySections.map(([category, products]) => (
+            <details key={category} className="border-b border-border/30 last:border-b-0" open={Boolean(search.trim()) || undefined}>
+              <summary className="cursor-pointer px-4 py-3 font-semibold">
+                {category} <span className="ml-1 text-sm font-normal text-muted-foreground">({products.length})</span>
+              </summary>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-border/30">
+                      <th className="text-left p-3 text-xs text-muted-foreground font-semibold">Vendor Name</th>
+                      <th className="text-left p-3 text-xs text-muted-foreground font-semibold">Safe Name</th>
+                      <th className="text-left p-3 text-xs text-muted-foreground font-semibold">Category</th>
+                      <th className="text-right p-3 text-xs text-muted-foreground font-semibold">Price</th>
+                      <th className="text-center p-3 text-xs text-muted-foreground font-semibold">Status</th>
+                      <th className="text-center p-3 text-xs text-muted-foreground font-semibold">Source</th>
+                      <th className="p-3"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {products.map(item => (
+                      <tr key={item.id} className="border-b border-border/10 hover:bg-white/[0.02] transition-colors">
+                        <td className="p-3">
+                          <div className="flex items-center gap-2">
+                            {item.alavontImageUrl || item.imageUrl ? (
+                              <img src={(item.alavontImageUrl || item.imageUrl)!} alt="" className="w-8 h-8 rounded-lg object-cover" onError={e => { (e.target as HTMLImageElement).style.display = "none"; }} />
+                            ) : (
+                              <div className="w-8 h-8 rounded-lg bg-white/5 flex items-center justify-center">
+                                <Image size={12} className="text-muted-foreground" />
+                              </div>
+                            )}
+                            <div>
+                              <div className="font-medium text-sm leading-tight">{item.alavontName || item.name}</div>
+
+                            </div>
                           </div>
-                        )}
-                        <div>
-                          <div className="font-medium text-sm leading-tight">{item.alavontName || item.name}</div>
+                        </td>
+                        <td className="p-3 text-muted-foreground text-sm">
+                          {item.customerSafeName ?? item.luciferCruzName ?? <span className="text-muted-foreground/40 italic text-xs">—</span>}
+                        </td>
+                        <td className="p-3">
+                          <div className="flex items-center gap-1">
+                            <Tag size={10} className="text-muted-foreground" />
+                            <span className="text-sm text-muted-foreground">{item.alavontCategory ?? item.category}</span>
+                          </div>
+                        </td>
+                        <td className="p-3 text-right font-mono text-sm">
+                          ${item.price.toFixed(2)}
+                          {item.regularPrice && item.regularPrice > item.price && (
+                            <div className="text-[10px] text-muted-foreground line-through">${item.regularPrice.toFixed(2)}</div>
+                          )}
+                        </td>
+                        <td className="p-3 text-center">
+                          {(() => {
+                            const lifecycle = item.lifecycleStatus ?? "unavailable_hidden";
+                            const style = lifecycle === "customer_visible" ? "text-green-400 bg-green-400/10" : lifecycle === "archived" ? "text-red-400 bg-red-400/10" : lifecycle === "compliance_hold" ? "text-orange-400 bg-orange-400/10" : "text-amber-400 bg-amber-400/10";
+                            return <span className={`text-[10px] font-semibold ${style} px-2 py-0.5 rounded-full`}>{CATALOG_LIFECYCLE_LABEL[lifecycle]}</span>;
+                          })()}
+                        </td>
+                        <td className="p-3 text-center">
+                          {item.isWooManaged
+                            ? <span className="text-[10px] font-semibold text-orange-400 bg-orange-400/10 px-2 py-0.5 rounded-full flex items-center gap-1 justify-center"><Link2 size={8} />WooCommerce</span>
+                            : <span className="text-[10px] font-semibold text-blue-400 bg-blue-400/10 px-2 py-0.5 rounded-full flex items-center gap-1 justify-center"><FlaskConical size={8} />Local</span>
+                          }
+                        </td>
+                        <td className="p-3">
+                          <div className="flex items-center gap-1 justify-end">
 
-                        </div>
-                      </div>
-                    </td>
-                    <td className="p-3 text-muted-foreground text-sm">
-                      {item.customerSafeName ?? item.luciferCruzName ?? <span className="text-muted-foreground/40 italic text-xs">—</span>}
-                    </td>
-                    <td className="p-3">
-                      <div className="flex items-center gap-1">
-                        <Tag size={10} className="text-muted-foreground" />
-                        <span className="text-sm text-muted-foreground">{item.alavontCategory ?? item.category}</span>
-                      </div>
-                    </td>
-                    <td className="p-3 text-right font-mono text-sm">
-                      ${item.price.toFixed(2)}
-                      {item.regularPrice && item.regularPrice > item.price && (
-                        <div className="text-[10px] text-muted-foreground line-through">${item.regularPrice.toFixed(2)}</div>
-                      )}
-                    </td>
-                    <td className="p-3 text-center">
-                      {(() => {
-                        const lifecycle = item.lifecycleStatus ?? "unavailable_hidden";
-                        const style = lifecycle === "customer_visible" ? "text-green-400 bg-green-400/10" : lifecycle === "archived" ? "text-red-400 bg-red-400/10" : lifecycle === "compliance_hold" ? "text-orange-400 bg-orange-400/10" : "text-amber-400 bg-amber-400/10";
-                        return <span className={`text-[10px] font-semibold ${style} px-2 py-0.5 rounded-full`}>{CATALOG_LIFECYCLE_LABEL[lifecycle]}</span>;
-                      })()}
-                    </td>
-                    <td className="p-3 text-center">
-                      {item.isWooManaged
-                        ? <span className="text-[10px] font-semibold text-orange-400 bg-orange-400/10 px-2 py-0.5 rounded-full flex items-center gap-1 justify-center"><Link2 size={8} />WooCommerce</span>
-                        : <span className="text-[10px] font-semibold text-blue-400 bg-blue-400/10 px-2 py-0.5 rounded-full flex items-center gap-1 justify-center"><FlaskConical size={8} />Local</span>
-                      }
-                    </td>
-                    <td className="p-3">
-                      <div className="flex items-center gap-1 justify-end">
-
-                        <button
-                          onClick={() => setEditItem(item)}
-                          className="p-1.5 rounded-lg hover:bg-white/5 text-muted-foreground hover:text-foreground transition-colors"
-                          title="Edit"
-                        >
-                          <Edit2 size={13} />
-                        </button>
-                        {isGlobalAdmin && !item.isWooManaged && item.lifecycleStatus === "archived" && (
-                          <button type="button" title="Unarchive" aria-label={`Unarchive ${item.name}`}
-                            className="rounded-lg p-1.5 text-primary hover:bg-primary/10"
-                            onClick={() => { restoreMutation.reset(); setRestoreReason(""); setRestoreItem(item); }}>
-                            <ArchiveRestore size={13} />
-                          </button>
-                        )}
-                        {isGlobalAdmin && <button onClick={() => { setComplianceItem(item); setComplianceReason(""); setComplianceError(null); }} className="p-1.5 rounded-lg hover:bg-orange-500/10 text-orange-300" title={item.lifecycleStatus === "compliance_hold" ? "Review compliance hold" : "Place compliance hold"} aria-label={`${item.lifecycleStatus === "compliance_hold" ? "Review" : "Place"} compliance hold for ${item.name}`}><XCircle size={13} /></button>}
-                        {!item.isWooManaged && (
-                          <button
-                            onClick={() => setDeleteId(item.id)}
-                            className="p-1.5 rounded-lg hover:bg-red-500/10 text-muted-foreground hover:text-red-400 transition-colors"
-                            title="Delete"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                            <button
+                              onClick={() => setEditItem(item)}
+                              className="p-1.5 rounded-lg hover:bg-white/5 text-muted-foreground hover:text-foreground transition-colors"
+                              title="Edit"
+                            >
+                              <Edit2 size={13} />
+                            </button>
+                            {isGlobalAdmin && !item.isWooManaged && item.lifecycleStatus === "archived" && (
+                              <button type="button" title="Unarchive" aria-label={`Unarchive ${item.name}`}
+                                className="rounded-lg p-1.5 text-primary hover:bg-primary/10"
+                                onClick={() => { restoreMutation.reset(); setRestoreReason(""); setRestoreItem(item); }}>
+                                <ArchiveRestore size={13} />
+                              </button>
+                            )}
+                            {isGlobalAdmin && <button onClick={() => { setComplianceItem(item); setComplianceReason(""); setComplianceError(null); }} className="p-1.5 rounded-lg hover:bg-orange-500/10 text-orange-300" title={item.lifecycleStatus === "compliance_hold" ? "Review compliance hold" : "Place compliance hold"} aria-label={`${item.lifecycleStatus === "compliance_hold" ? "Review" : "Place"} compliance hold for ${item.name}`}><XCircle size={13} /></button>}
+                            {!item.isWooManaged && (
+                              <button
+                                onClick={() => setDeleteId(item.id)}
+                                className="p-1.5 rounded-lg hover:bg-red-500/10 text-muted-foreground hover:text-red-400 transition-colors"
+                                title="Delete"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          ))
         )}
       </div>
 

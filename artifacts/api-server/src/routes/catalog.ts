@@ -1,7 +1,7 @@
 import { Router, type IRouter } from "express";
-import { and, eq, asc, isNull, sql } from "drizzle-orm";
+import { and, eq, asc, isNull, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db, adminSettingsTable, auditLogsTable, catalogItemsTable, inventoryTemplatesTable, inventoryBalancesTable, inventoryLocationsTable, orderItemsTable } from "@workspace/db";
+import { db, adminSettingsTable, auditLogsTable, catalogItemsTable, inventoryTemplatesTable, inventoryBalancesTable, inventoryLocationsTable, orderItemsTable, ordersTable } from "@workspace/db";
 import {
   ListCatalogItemsQueryParams,
   ListCatalogItemsResponse,
@@ -30,6 +30,7 @@ const router: IRouter = Router();
 router.use(requireAuth, loadDbUser, requireDbUser, requireCatalogReadAccess, requireTenantContext);
 
 const listCatalogItemsRequest = ListCatalogItemsQueryParams.extend({
+  sort: z.enum(["popular-desc", "popular-asc", "name-asc", "name-desc", "date-desc", "date-asc"]).optional(),
   excludeArchived: z.enum(["true", "false"]).optional().transform(value => value === "true"),
   customerPreview: z.enum(["true", "false"]).optional().transform(value => value === "true"),
 });
@@ -437,6 +438,7 @@ router.get("/catalog", async (req, res): Promise<void> => {
   // Eligibility is enforced in SQL before search, counts, and pagination.
   // Admin inventory/history retains restricted records and lifecycleStatus.
   const totalBeforeFilters = rows.length;
+  const catalogRows = rows;
 
   if (query.data.category) {
     const cat = query.data.category;
@@ -488,15 +490,6 @@ router.get("/catalog", async (req, res): Promise<void> => {
     }
   }
 
-  rows = rows.sort((a, b) => {
-    // Featured is merchandising priority. Sale is a marker and price state,
-    // never an implicit sorting rule.
-    const aRank = a.isFeatured ? 0 : 1;
-    const bRank = b.isFeatured ? 0 : 1;
-    if (aRank !== bRank) return aRank - bRank;
-    return a.name.localeCompare(b.name);
-  });
-
   const employeeView = isCustomerView && actor.isCurrentEmployee === true;
   const sellableSchemaPresent = await hasSellableProductSchema();
   const stockByCatalogId = sellableSchemaPresent
@@ -512,6 +505,61 @@ router.get("/catalog", async (req, res): Promise<void> => {
       }
     }
   }
+  const sort = query.data.sort;
+  if (!sort) {
+    // Featured remains the default merchandising order.
+    rows.sort((a, b) => Number(Boolean(b.isFeatured)) - Number(Boolean(a.isFeatured))
+      || a.name.localeCompare(b.name) || a.id - b.id);
+  } else {
+    const catalogDates = new Map(catalogRows.map(row => [row.id, new Date(row.createdAt ?? 0).getTime()]));
+    const soldById = new Map<number, number>();
+    if ((sort === "popular-desc" || sort === "popular-asc") && rows.length) {
+      const countedIds = new Set(rows.map(row => row.id));
+      for (const row of rows) {
+        for (const option of sellableByCatalogId.get(row.id)?.options ?? []) {
+          if (catalogDates.has(option.catalogItemId)) countedIds.add(option.catalogItemId);
+        }
+      }
+      const sales = await db.select({
+        id: orderItemsTable.catalogItemId,
+        units: sql<string>`sum(${orderItemsTable.quantity})`,
+      }).from(orderItemsTable)
+        .innerJoin(ordersTable, eq(ordersTable.id, orderItemsTable.orderId))
+        .where(and(
+          eq(ordersTable.tenantId, tenantId),
+          eq(ordersTable.paymentStatus, "paid"),
+          sql`${ordersTable.status} NOT IN ('cancelled', 'refunded', 'voided')`,
+          inArray(orderItemsTable.catalogItemId, [...countedIds]),
+        ))
+        .groupBy(orderItemsTable.catalogItemId);
+      for (const sale of sales) soldById.set(sale.id, Number(sale.units));
+    }
+    const keys = rows.map(row => {
+      const product = sellableByCatalogId.get(row.id);
+      const optionIds = product
+        ? [...new Set(product.options.map(option => option.catalogItemId))].filter(id => catalogDates.has(id))
+        : [row.id];
+      return {
+        row,
+        name: product?.name ?? ((isLuciferMode ? row.luciferCruzName : row.alavontName) || row.name),
+        units: optionIds.reduce((total, id) => total + (soldById.get(id) ?? 0), 0),
+        created: optionIds.reduce((date, id) => Math.min(date, catalogDates.get(id) ?? date), Infinity),
+      };
+    });
+    rows = keys.sort((a, b) => {
+      const byName = a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
+      const tie = byName || a.row.id - b.row.id;
+      switch (sort) {
+        case "popular-desc": return b.units - a.units || tie;
+        case "popular-asc": return a.units - b.units || tie;
+        case "name-asc": return tie;
+        case "name-desc": return -byName || a.row.id - b.row.id;
+        case "date-desc": return b.created - a.created || tie;
+        case "date-asc": return a.created - b.created || tie;
+      }
+    }).map(({ row }) => row);
+  }
+
   const total = rows.length;
   const paged = rows.slice((page - 1) * limit, page * limit);
 

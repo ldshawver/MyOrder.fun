@@ -75,7 +75,12 @@ it.each(["SHARED", "SEPARATE_VARIANTS"] as const)("edits product details and %s 
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     await act(async () => root.render(createElement(QueryClientProvider, { client, children: createElement(AdminEditCatalog) })));
-    await vi.waitFor(() => expect(host.querySelector('button[title="Edit"]')).not.toBeNull());
+    await vi.waitFor(() => expect(host.querySelector("details > summary")?.textContent).toContain("Test category"));
+    const section = host.querySelector<HTMLDetailsElement>("details")!;
+    expect(section.open).toBe(false);
+    await act(async () => section.querySelector("summary")!.click());
+    expect(section.open).toBe(true);
+    expect(section.querySelectorAll("tbody tr")).toHaveLength(1);
     await act(async () => host.querySelector<HTMLButtonElement>('button[title="Edit"]')!.click());
     const rowLabel = shared ? "Shared inventory pool #34" : "Variant 2";
     const storefrontLabel = shared ? "Storefront on hand" : `${rowLabel} at Storefront`;
