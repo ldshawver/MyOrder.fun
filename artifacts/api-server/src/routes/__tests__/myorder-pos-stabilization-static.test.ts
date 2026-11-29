@@ -543,7 +543,7 @@ describe("admin/POS/security cleanup regressions", () => {
     expect(staff).toContain('I confirm WiFi is working');
     expect(staff).toContain('I confirm printer is available');
     expect(staff).toContain('I confirm pickup/location is set');
-    expect(staff).toContain('disabled={clocking || !mandatoryChecksComplete || !inventoryAgreed || (deliveryMode !== "personal" && deliveryMode !== "uber")}');
+    expect(staff).toContain('disabled={clocking || !cashStorage || !validCounts || !mandatoryChecksComplete || !inventoryAgreed || (deliveryMode !== "personal" && deliveryMode !== "uber")}');
   });
 
   it("keeps featured AI products admin-only and blocks non-admin callers", () => {

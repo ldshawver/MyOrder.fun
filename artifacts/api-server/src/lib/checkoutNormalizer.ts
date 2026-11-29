@@ -26,6 +26,7 @@ export interface NormalizedCartLine {
   original_catalog_item_id: number;
   catalog_item_id: number;
   source_type: "local_mapped" | "woo";
+  is_local_alavont?: boolean;
   // Discriminator from `catalog_items.merchant_brand`. Alavont lines are
   // re-written to a Lucifer Cruz merchant line by this function before they
   // ever reach the payment processor.
@@ -341,6 +342,7 @@ export async function normalizeCheckoutCart(
       original_catalog_item_id: ci.id,
       catalog_item_id: ci.id,
       source_type,
+      is_local_alavont: !isWooManaged && ci.isLocalAlavont !== false,
       merchant_brand: merchantBrand,
       catalog_display_name,
       merchant_name,

@@ -30,6 +30,15 @@ describe("Speed Order member checkout boundary", () => {
     expect(orders).toContain("lower(${usersTable.role}) IN ('user', 'customer')");
   });
 
+  it("allows the Guest account only through same-tenant staff cash pickup", () => {
+    expect(speedOrder).toContain('router.post("/speed-order/guest", requirePermission("speed_order.use")');
+    expect(speedOrder).toContain("onConflictDoNothing({ target: usersTable.clerkId })");
+    expect(orders).toContain("evaluateAccountApproval(req, staff).allowed");
+    expect(orders).toContain("Guest supports cash pickup only");
+    expect(orders).toContain('req.get("x-speed-order-guest-terms-version") !== String(terms.version ?? 1)');
+    expect(orders).toContain('const orderType = isSpeedOrderGuest ? "WALK_IN"');
+  });
+
   it("retains the authenticated staff actor for an explicit order audit", () => {
     expect(orders).toContain("speedOrderStaffActors.set(req, staff)");
     expect(orders).toContain('action: "SPEED_ORDER_CREATED"');

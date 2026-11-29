@@ -171,6 +171,19 @@ describe("Shifts: CSR / sales_rep / lab_tech can operate", () => {
     expect(res.body.shift).toBeDefined();
   });
 
+  it.each([
+    { setup: { cashStorage: "safe" } },
+    { inventorySnapshot: [{ templateItemId: 1, quantityStart: -1 }] },
+  ])("rejects invalid cash storage or opening counts before creating the shift", async (input) => {
+    configureDb({ user: makeUser("customer_service_rep", "approved"), emptyThirdSelect: true });
+    const res = await supertest(buildApp()).post("/api/shifts/clock-in").send({
+      boxAssignmentId: "sales-box-1",
+      setup: { wifiReady: true, printerReady: true, locationReady: true },
+      ...input,
+    });
+    expect(res.status).toBe(422);
+  });
+
   it("requires reconciliation of open General Queue cash before clock-in", async () => {
     configureDb({ user: makeUser("customer_service_rep", "approved"), emptyThirdSelect: true, openGeneralSession: true });
     const res = await supertest(buildApp()).post("/api/shifts/clock-in").send({
