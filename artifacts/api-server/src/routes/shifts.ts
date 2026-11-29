@@ -963,15 +963,21 @@ async function loadShiftInventoryAccountability(
       sii.quantity_start::text AS "openingQuantity",coalesce(sii.quantity_sold,0)::text AS "recordedSalesQuantity",
       sii.quantity_end_actual::text AS "countedQuantity",ci.price::text AS "retailPrice",
       coalesce(sum(im.quantity_delta) FILTER (WHERE im.movement_type <> 'sale'),0)::text AS "nonSaleMovementDelta",
-      coalesce(bool_or(im.source_type = 'catalogue_inventory_reconciliation' AND im.reason_code = 'variant_inventory_reconciliation'), false) AS "hasVariantReconciliation"
+      coalesce(bool_or(im.source_type = 'catalogue_inventory_reconciliation' AND im.reason_code = 'variant_inventory_reconciliation'), false) AS "hasVariantReconciliation",
+      sii.quantity_start + coalesce(sum(im.quantity_delta) FILTER (WHERE im.movement_type <> 'sale'),0)
+        - coalesce(sii.quantity_sold,0) - sii.quantity_end_actual >
+        least(coalesce(b.quantity_on_hand,0), CASE WHEN v.cost_status = 'known' THEN v.known_quantity END)
+        AS "shortageExceedsLedgerBalance"
     FROM shift_inventory_items sii
     LEFT JOIN catalog_items ci ON ci.tenant_id=${tenantId} AND ci.id=sii.catalog_item_id
     LEFT JOIN inventory_movements im ON im.tenant_id=${tenantId} AND im.catalog_item_id=sii.catalog_item_id
       AND im.location_id=sii.location_id AND im.created_at >= ${clockedInAt} AND im.created_at <= ${clockedOutAt}
       AND im.source_type <> 'shift_inventory_shortage'
       AND NOT (im.source_type = 'shift_opening_count' AND im.source_id IS NOT DISTINCT FROM sii.shift_id::text)
+    LEFT JOIN inventory_balances b ON b.tenant_id=${tenantId} AND b.product_id=sii.catalog_item_id AND b.location_id=sii.location_id
+    LEFT JOIN inventory_valuation_states v ON v.tenant_id=${tenantId} AND v.catalog_item_id=sii.catalog_item_id
     WHERE sii.shift_id=${shiftId} AND sii.row_output='item'
-    GROUP BY sii.id,ci.id
+    GROUP BY sii.id,ci.id,b.quantity_on_hand,v.cost_status,v.known_quantity
     ORDER BY sii.display_order,sii.id
   `);
   const records = Array.isArray(result)
@@ -984,7 +990,7 @@ async function loadShiftInventoryAccountability(
     itemName: String(row.itemName), unitOfMeasure: String(row.unitOfMeasure ?? "each"),
     openingQuantity: row.openingQuantity, recordedSalesQuantity: row.recordedSalesQuantity,
     nonSaleMovementDelta: row.nonSaleMovementDelta, hasVariantReconciliation: row.hasVariantReconciliation === true, countedQuantity: row.countedQuantity,
-    retailPrice: row.retailPrice,
+    retailPrice: row.retailPrice, shortageExceedsLedgerBalance: row.shortageExceedsLedgerBalance === true,
   } satisfies ShiftInventoryAccountabilityInput)));
 }
 

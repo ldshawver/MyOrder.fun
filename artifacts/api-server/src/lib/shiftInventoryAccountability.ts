@@ -17,6 +17,7 @@ export type ShiftInventoryAccountabilityInput = {
   recordedSalesQuantity: unknown;
   nonSaleMovementDelta: unknown;
   hasVariantReconciliation?: boolean;
+  shortageExceedsLedgerBalance?: boolean;
   countedQuantity: unknown;
   retailPrice: unknown;
 };
@@ -60,6 +61,7 @@ export function isDeferrableInventoryBlocker(
   legacyIds: ReadonlySet<number>,
 ): boolean {
   return blocker.code === "NEGATIVE_EXPECTED_INVENTORY" || blocker.code === "VARIANT_RECONCILIATION_REVIEW_REQUIRED" ||
+    blocker.code === "SHORTAGE_LEDGER_REVIEW_REQUIRED" ||
     (blocker.code === "INVALID_QUANTITY" && blocker.message.startsWith("countedQuantity ")) ||
     isUnavailableCountBlocker(blocker, legacyIds);
 }
@@ -139,6 +141,10 @@ export function calculateShiftInventoryAccountability(inputs: ShiftInventoryAcco
     if (expected < 0n) { block("NEGATIVE_EXPECTED_INVENTORY", "Recorded inventory activity produces a negative expected quantity; reconcile the ledger first."); continue; }
     const missing = expected > counted ? expected - counted : 0n;
     if (missing === 0n) continue;
+    if (input.shortageExceedsLedgerBalance) {
+      block("SHORTAGE_LEDGER_REVIEW_REQUIRED", "The inventory ledger cannot post this shortage at its current stock or valuation balance. Flag the row for reconciliation.");
+      continue;
+    }
 
     let retailCents: bigint;
     try {

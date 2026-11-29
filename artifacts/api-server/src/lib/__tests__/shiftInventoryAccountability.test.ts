@@ -66,6 +66,18 @@ describe("shift inventory accountability", () => {
     expect(result.lines).toEqual([]);
   });
 
+  it("defers only the unpostable shortage and retains a separate verified charge", () => {
+    const result = calculateShiftInventoryAccountability([
+      row(),
+      row({ shiftInventoryItemId: 8, shortageExceedsLedgerBalance: true }),
+    ]);
+    expect(result.blockers).toMatchObject([{ shiftInventoryItemId: 8, code: "SHORTAGE_LEDGER_REVIEW_REQUIRED" }]);
+    expect(inventoryExceptionMatches(result.blockers, new Set([8]), new Set())).toBe(true);
+    expect(inventoryExceptionMatches(result.blockers, new Set([7]), new Set())).toBe(false);
+    expect(result.lines.map(line => line.shiftInventoryItemId)).toEqual([7]);
+    expect(result.total).toBe("30.00");
+  });
+
   it("accepts exact signed movement quantities at the PostgreSQL ledger scale", () => {
     const result = calculateShiftInventoryAccountability([
       row({ nonSaleMovementDelta: "1.000000000000" }),
