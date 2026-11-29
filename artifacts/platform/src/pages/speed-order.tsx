@@ -13,7 +13,7 @@ type PickupLocation = { locationId: number; locationName: string; configured: bo
 type CheckoutQuote = { merchandiseSubtotal: number; customerTax: number; deliveryFee: number; tipAmount: number; finalAmountDue: number; tenderDue: number; checkoutTaxQuoteToken: string; pickup?: { locationId: number; pickupAt: string } | null };
 type Conversion = { conversionToken: string; checkoutConversionToken?: string; confirmation: { acceptedAllSalesFinal: true; confirmedAt: string; legalDisclaimerText: string }; converted: { items: Array<{ catalogItemId: number; displayName: string; quantity: number; unitPrice: number; lineSubtotal: number }> } };
 
-const FINAL_SALE_TEXT = "All sales are final. I confirm the customer reviewed the item list, quantities, server pricing, and pickup instructions before cash payment.";
+const FINAL_SALE_TEXT = "All sales are final. I confirm the customer reviewed the item list, quantities, server pricing, and pickup instructions before payment.";
 
 function errorMessage(value: unknown, fallback: string) {
   if (value && typeof value === "object") {
@@ -43,6 +43,9 @@ export default function SpeedOrder() {
   const [quote, setQuote] = useState<CheckoutQuote | null>(null);
   const [conversion, setConversion] = useState<Conversion | null>(null);
   const [amountTendered, setAmountTendered] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState<"cash" | "paypal">("cash");
+  const [digitalOrder, setDigitalOrder] = useState<{ id: number; url: string } | null>(null);
+  const [paymentQr, setPaymentQr] = useState<string | null>(null);
   const [busy, setBusy] = useState<"guest" | "review" | "order" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [success, setSuccess] = useState<{ orderId: number; total: number; change: number } | null>(null);
@@ -58,6 +61,21 @@ export default function SpeedOrder() {
     if (!response.ok) throw new Error(errorMessage(data, `Request failed (${response.status})`));
     return data as T;
   }, [authHeaders]);
+
+  const digitalPayment = useQuery({
+    queryKey: ["speed-order", sessionId, "payment", digitalOrder?.id],
+    enabled: digitalOrder !== null && !!sessionId,
+    queryFn: ({ signal }) => request<{ paymentStatus: string; status: string }>(`/api/orders/${digitalOrder!.id}`, { signal, cache: "no-store" }),
+    refetchInterval: query => ["paid", "refunded", "failed"].includes(query.state.data?.paymentStatus ?? "")
+      || ["cancelled", "voided", "archived"].includes(query.state.data?.status ?? "") ? false : 4_000,
+  });
+  useEffect(() => {
+    if (!digitalOrder) return;
+    let current = true;
+    void import("qrcode").then(qrcode => qrcode.toDataURL(digitalOrder.url, { width: 240, margin: 3 }))
+      .then(url => { if (current) setPaymentQr(url); }).catch(() => {});
+    return () => { current = false; };
+  }, [digitalOrder]);
 
   const categories = useQuery({
     queryKey: ["speed-order", sessionId, "categories"],
@@ -109,6 +127,7 @@ export default function SpeedOrder() {
     try {
       const guest = await request<Member>("/api/speed-order/guest", { method: "POST" });
       setAccepted(false);
+      setPaymentMethod("cash");
       invalidateReview();
       setSelectedMember(guest);
       setMemberQuery("");
@@ -155,34 +174,62 @@ export default function SpeedOrder() {
       const converted = await request<Conversion>("/api/cart/convert", { method: "POST", body: JSON.stringify({ items: lines, confirmation }) }, selectedMember.id);
       const selection = pickupAt === "immediate" ? undefined : pickupAt;
       const priced = await request<CheckoutQuote>("/api/checkout/quote", {
-        method: "POST", body: JSON.stringify({ items: lines, paymentMethod: "cash", deliveryMethod: "pickup",
+        method: "POST", body: JSON.stringify({ items: lines, paymentMethod, deliveryMethod: "pickup",
           pickupLocationId: selectedPickup.locationId, ...(selection ? { pickupAt: selection } : {}) }),
       }, selectedMember.id);
-      setConversion(converted); setQuote(priced); setAmountTendered(priced.tenderDue.toFixed(2));
+      setConversion(converted); setQuote(priced); setAmountTendered(paymentMethod === "cash" ? priced.tenderDue.toFixed(2) : "");
     } catch (error) { setActionError(error instanceof Error ? error.message : "Could not prepare this order."); }
     finally { setBusy(null); }
   }
 
   async function placeOrder() {
-    if (activeClosure || !selectedMember || !conversion || !quote || !pickupLocationId) return;
+    if (activeClosure || !selectedMember || !conversion || !quote || !pickupLocationId || digitalOrder) return;
     const tendered = Number(amountTendered);
-    if (!Number.isFinite(tendered) || tendered < quote.tenderDue) { setActionError("Cash tendered must cover the server total."); return; }
+    if (paymentMethod === "cash" && (!Number.isFinite(tendered) || tendered < quote.tenderDue)) { setActionError("Cash tendered must cover the server total."); return; }
     setBusy("order"); setActionError(null);
     try {
       const pickup = pickupAt && pickupAt !== "immediate" ? pickupAt : undefined;
       const order = await request<{ id: number }>("/api/orders", { method: "POST",
         headers: selectedMember.terms ? { "X-Speed-Order-Guest-Terms-Version": String(selectedMember.terms.version) } : undefined,
         body: JSON.stringify({
-        items: lines, selectedPaymentMethod: "cash", paymentMethod: "cash", pickupLocationId, ...(pickup ? { pickupAt: pickup } : {}),
+        items: lines, selectedPaymentMethod: paymentMethod, paymentMethod, pickupLocationId, ...(pickup ? { pickupAt: pickup } : {}),
         checkoutConversionToken: conversion.checkoutConversionToken ?? conversion.conversionToken,
         checkoutConversionSnapshot: Object.fromEntries(Object.entries(conversion).filter(([key]) => !["conversionToken", "checkoutConversionToken"].includes(key))),
-        checkoutConfirmation: { ...conversion.confirmation, paymentMethod: "cash", checkoutTaxQuoteToken: quote.checkoutTaxQuoteToken, customerCreditAmount: 0, tipAmount: 0 },
+        checkoutConfirmation: { ...conversion.confirmation, paymentMethod, checkoutTaxQuoteToken: quote.checkoutTaxQuoteToken, customerCreditAmount: 0, tipAmount: 0 },
       }) }, selectedMember.id);
+      if (paymentMethod === "paypal") {
+        const url = new URL(`${import.meta.env.BASE_URL}pay/${order.id}`, window.location.origin).href;
+        setPaymentQr(null);
+        setDigitalOrder({ id: order.id, url });
+        setQuantities({});
+        setAccepted(false);
+        invalidateReview();
+        return;
+      }
       const closed = await request<{ cash?: { changeGiven?: string | number } }>(`/api/orders/${order.id}/closeout`, { method: "POST", body: JSON.stringify({ paymentMethod: "cash", amountTendered: tendered.toFixed(2), idempotencyKey: `speed-order-${order.id}-${crypto.randomUUID()}`, supervisorOverride: false }) });
       setSuccess({ orderId: order.id, total: quote.tenderDue, change: Number(closed.cash?.changeGiven ?? tendered - quote.tenderDue) });
       setQuantities({}); setConversion(null); setQuote(null); setAccepted(false); setAmountTendered("");
     } catch (error) { setActionError(error instanceof Error ? error.message : "Order could not be completed."); }
     finally { setBusy(null); }
+  }
+
+  if (digitalOrder) {
+    const paid = digitalPayment.data?.paymentStatus === "paid";
+    const closed = ["cancelled", "voided", "archived"].includes(digitalPayment.data?.status ?? "")
+      || digitalPayment.data?.paymentStatus === "refunded";
+    return <section className="mx-auto max-w-xl space-y-4 rounded-xl border bg-card p-6" aria-label="Customer payment">
+      <h1 className="text-xl font-semibold">Order #{digitalOrder.id}</h1>
+      <p role="status">{paid ? "Payment confirmed" : closed ? "Order closed" : "Awaiting customer payment"}</p>
+      {!paid && !closed && <>
+        <p>Ask the customer to scan the code and sign in to the account selected for this order. Their checkout shows the payment methods available on their device.</p>
+        {paymentQr && <img src={paymentQr} alt={`Scan to pay for order ${digitalOrder.id}`} width={240} height={240} />}
+        <a className="text-primary underline" href={digitalOrder.url} target="_blank" rel="noreferrer">Open customer payment link</a>
+        {digitalPayment.isError && <p role="alert">Could not verify payment here. Check the order before handing it over.</p>}
+      </>}
+      <Button type="button" variant="outline" onClick={() => { setDigitalOrder(null); setPaymentQr(null); }}>
+        Start another order
+      </Button>
+    </section>;
   }
 
   const categoryProducts = categoryItems.data?.pages.flatMap(page => page.items) ?? [];
@@ -290,6 +337,18 @@ export default function SpeedOrder() {
         </label>
       </fieldset>
     )}
-    <div className="sticky bottom-20 z-20 rounded-xl border bg-card p-4 shadow-xl md:bottom-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2"><ShoppingBasket className="h-5 w-5" /><span className="font-semibold">{itemCount} item{itemCount === 1 ? "" : "s"}</span></div>{quote && <span className="text-xl font-bold">${quote.tenderDue.toFixed(2)}</span>}</div>{quote && <div className="mt-3 space-y-1 rounded-lg bg-muted p-3 text-sm"><div className="flex justify-between"><span>Merchandise</span><span>${quote.merchandiseSubtotal.toFixed(2)}</span></div><div className="flex justify-between"><span>Tax</span><span>${quote.customerTax.toFixed(2)}</span></div><div className="flex justify-between font-bold"><span>Server total</span><span>${quote.finalAmountDue.toFixed(2)}</span></div><label className="mt-3 block font-medium" htmlFor="cash-tendered">Cash tendered</label><Input id="cash-tendered" inputMode="decimal" value={amountTendered} onChange={event => setAmountTendered(event.target.value)} /></div>}<label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" className="mt-1 h-4 w-4" checked={accepted} onChange={event => { setAccepted(event.target.checked); invalidateReview(); }} /><span>{selectedMember?.terms && <span className="mb-2 block whitespace-pre-wrap">{selectedMember.terms.text}</span>}{FINAL_SALE_TEXT}{selectedMember?.terms && " I confirm the guest accepted the customer terms."}</span></label>{actionError && <div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{actionError}</div>}{quote && pickupLocations.length > 0 && <div className="mt-3 text-xs text-muted-foreground">Pickup: {pickupLocations.find(location => location.locationId === pickupLocationId)?.locationName} · {pickupAt === "immediate" ? "as soon as available" : pickupLocations.flatMap(location => location.slots).find(slot => slot.at === pickupAt)?.label}</div>}<Button className="mt-3 min-h-12 w-full text-base" disabled={!selectedMember || !lines.length || !accepted || !pickupSelected || busy !== null} onClick={() => void (quote ? placeOrder() : reviewOrder())}>{busy ? "Working…" : quote ? "Accept cash & place order" : "Review server total"}</Button></div>
+    <label className="block rounded-xl border bg-card p-4 text-sm font-semibold">
+      Payment method
+      <select className="mt-2 block w-full rounded-md border bg-background p-2" value={paymentMethod}
+        disabled={busy !== null} onChange={event => {
+          setPaymentMethod(event.target.value === "paypal" ? "paypal" : "cash");
+          invalidateReview();
+        }}>
+        <option value="cash">Cash</option>
+        <option value="paypal" disabled={!selectedMember || !!selectedMember.terms}>Card, Venmo, Apple Pay, Google Pay or PayPal</option>
+      </select>
+      {selectedMember?.terms && <span className="mt-2 block font-normal text-muted-foreground">Guest orders accept cash. Select a member for digital payment.</span>}
+    </label>
+    <div className="sticky bottom-20 z-20 rounded-xl border bg-card p-4 shadow-xl md:bottom-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2"><ShoppingBasket className="h-5 w-5" /><span className="font-semibold">{itemCount} item{itemCount === 1 ? "" : "s"}</span></div>{quote && <span className="text-xl font-bold">${quote.tenderDue.toFixed(2)}</span>}</div>{quote && <div className="mt-3 space-y-1 rounded-lg bg-muted p-3 text-sm"><div className="flex justify-between"><span>Merchandise</span><span>${quote.merchandiseSubtotal.toFixed(2)}</span></div><div className="flex justify-between"><span>Tax</span><span>${quote.customerTax.toFixed(2)}</span></div><div className="flex justify-between font-bold"><span>Server total</span><span>${quote.finalAmountDue.toFixed(2)}</span></div>{paymentMethod === "cash" && <><label className="mt-3 block font-medium" htmlFor="cash-tendered">Cash tendered</label><Input id="cash-tendered" inputMode="decimal" value={amountTendered} onChange={event => setAmountTendered(event.target.value)} /></>}</div>}<label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" className="mt-1 h-4 w-4" checked={accepted} onChange={event => { setAccepted(event.target.checked); invalidateReview(); }} /><span>{selectedMember?.terms && <span className="mb-2 block whitespace-pre-wrap">{selectedMember.terms.text}</span>}{FINAL_SALE_TEXT}{selectedMember?.terms && " I confirm the guest accepted the customer terms."}</span></label>{actionError && <div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{actionError}</div>}{quote && pickupLocations.length > 0 && <div className="mt-3 text-xs text-muted-foreground">Pickup: {pickupLocations.find(location => location.locationId === pickupLocationId)?.locationName} · {pickupAt === "immediate" ? "as soon as available" : pickupLocations.flatMap(location => location.slots).find(slot => slot.at === pickupAt)?.label}</div>}<Button className="mt-3 min-h-12 w-full text-base" disabled={!selectedMember || !lines.length || !accepted || !pickupSelected || busy !== null} onClick={() => void (quote ? placeOrder() : reviewOrder())}>{busy ? "Working…" : quote ? (paymentMethod === "cash" ? "Accept cash & place order" : "Create order & show payment QR") : "Review server total"}</Button></div>
   </section>;
 }
