@@ -6,8 +6,9 @@ const detail = readFileSync(new URL("../order-detail.tsx", import.meta.url), "ut
 const cart = readFileSync(new URL("../new-order.tsx", import.meta.url), "utf8");
 
 describe("verified payment confirmation", () => {
-  it("implements the v6 guest-card completion callback without treating it as capture authority", () => {
-    expect(checkout).toContain("onComplete: () => setMessage");
+  it("requires a successful hosted-card result bound to the expected order before capture", () => {
+    expect(checkout).toContain('result.state !== "succeeded" || result.data?.orderId !== providerOrder.providerOrderId');
+    expect(checkout).toContain("await capture(providerOrder.providerOrderId)");
     expect(checkout).toContain("onApprove: (data: { orderId: string }) => capture(data.orderId)");
   });
 
@@ -22,4 +23,13 @@ describe("verified payment confirmation", () => {
     expect(cart).toContain("setLocation(`/orders/${orderId}`)");
     expect(cart).toContain("clearCart();");
   });
+});
+
+it("refreshes expired checkout state without resubmitting an order or clearing the cart", () => {
+  const createCheckout = cart.slice(cart.indexOf("const restartConversion"), cart.indexOf("const finishCheckout"));
+  expect(createCheckout).toContain("Date.parse(conversionPreview.conversionExpiresAt) <= Date.now()");
+  expect(createCheckout).toContain('reason === "CHECKOUT_QUOTE_STALE"');
+  expect(createCheckout).toContain("setQuoteRevision(revision => revision + 1)");
+  expect(createCheckout).not.toContain("clearCart()");
+  expect(createCheckout.match(/createOrderMutation.mutateAsync/g)).toHaveLength(1);
 });
