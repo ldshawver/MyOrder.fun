@@ -956,6 +956,7 @@ async function loadShiftInventoryAccountability(
   clockedInAt: Date,
   clockedOutAt: Date,
 ): Promise<ReturnType<typeof calculateShiftInventoryAccountability>> {
+  // The shift snapshot already includes its own opening reconciliation.
   const result = await executor.execute(sql`
     SELECT sii.id AS "shiftInventoryItemId",sii.catalog_item_id AS "catalogItemId",sii.location_id AS "locationId",
       sii.item_name AS "itemName",coalesce(ci.stock_unit,ci.unit_measurement,sii.unit_output,'each') AS "unitOfMeasure",
@@ -967,6 +968,7 @@ async function loadShiftInventoryAccountability(
     LEFT JOIN inventory_movements im ON im.tenant_id=${tenantId} AND im.catalog_item_id=sii.catalog_item_id
       AND im.location_id=sii.location_id AND im.created_at >= ${clockedInAt} AND im.created_at <= ${clockedOutAt}
       AND im.source_type <> 'shift_inventory_shortage'
+      AND NOT (im.source_type = 'shift_opening_count' AND im.source_id IS NOT DISTINCT FROM sii.shift_id::text)
     WHERE sii.shift_id=${shiftId} AND sii.row_output='item'
     GROUP BY sii.id,ci.id
     ORDER BY sii.display_order,sii.id
