@@ -1250,18 +1250,18 @@ test("production rollback baseline matches the verified current production image
   assert.equal(PRESERVED_SNAPSHOT.rehearsalWorkflowRun, "39771000177");
   assert.deepEqual(Object.keys(APPROVED_RELEASE.manifests).sort(), ["api", "migrate", "platform"]);
   assert.deepEqual(Object.keys(APPROVED_RELEASE.configs).sort(), ["api", "migrate", "platform"]);
-  assert.equal(APPROVED_RELEASE.manifests.api, "sha256:de58a6016e172d75006cdc75a7771ab830d4367f7bd9aaedafa270ebb854be43");
-  assert.equal(APPROVED_RELEASE.manifests.migrate, "sha256:db719bf3f06827683a7ee57ab6348bea99c770ebfc5b3563734896ed706f8455");
-  assert.equal(APPROVED_RELEASE.manifests.platform, "sha256:72931130727f24160dbd77b087f73ad096bc5c8ce21e02e346b7f1ad525a001d");
-  assert.equal(APPROVED_RELEASE.configs.api, "sha256:7a838f373dd8c4c65b8e986a6ed46a521d221be501ca5629b956955b8977a112");
-  assert.equal(APPROVED_RELEASE.configs.migrate, "sha256:e6997c1217838f162b0e7ad5091e3d553c2d253ac830efc77d35cf4b3a6e93b9");
-  assert.equal(APPROVED_RELEASE.configs.platform, "sha256:52a909069758a5e79c1a7e04f96e40809a705f817da85c30d31d455119f1dbc6");
+  assert.equal(APPROVED_RELEASE.manifests.api, "sha256:12784431ecda2d6d06f75d1173e9915d16d4ccdb63913f30e6ae53e249782960");
+  assert.equal(APPROVED_RELEASE.manifests.migrate, "sha256:a7d0ff93da8f159ae63a6c36719664c5556928cf4477a9fdaabe2196c9121f30");
+  assert.equal(APPROVED_RELEASE.manifests.platform, "sha256:e8d567d5df6ea8a43a33306618d14136123bf3fec441b15e0fad71b483393b01");
+  assert.equal(APPROVED_RELEASE.configs.api, "sha256:d7b96122c3ccb603a2bd41846da2e5c001bf123e38e8532a28ed90670cee48ac");
+  assert.equal(APPROVED_RELEASE.configs.migrate, "sha256:90a2a98d89bc9ccca38e2a9e66f2be3907ad05a7b90b38e1d0a8a835b5c09950");
+  assert.equal(APPROVED_RELEASE.configs.platform, "sha256:e6b4ce2b46e0e596028e2bf9733c9d4948c48b19333924ea31c5f6c2f96e9de4");
   assert.equal(APPROVED_RELEASE.revisions.api, APPROVED_RELEASE.sha);
   assert.equal(APPROVED_RELEASE.revisions.platform, APPROVED_RELEASE.sha);
   assert.equal(APPROVED_RELEASE.revisions.migrate, APPROVED_RELEASE.sha);
-  assert.equal(APPROVED_RELEASE.references.api, "ghcr.io/ldshawver/myorder-api@sha256:de58a6016e172d75006cdc75a7771ab830d4367f7bd9aaedafa270ebb854be43");
-  assert.equal(APPROVED_RELEASE.references.migrate, "ghcr.io/ldshawver/myorder-migrate@sha256:db719bf3f06827683a7ee57ab6348bea99c770ebfc5b3563734896ed706f8455");
-  assert.equal(APPROVED_RELEASE.references.platform, "ghcr.io/ldshawver/myorder-platform@sha256:72931130727f24160dbd77b087f73ad096bc5c8ce21e02e346b7f1ad525a001d");
+  assert.equal(APPROVED_RELEASE.references.api, "ghcr.io/ldshawver/myorder-api@sha256:12784431ecda2d6d06f75d1173e9915d16d4ccdb63913f30e6ae53e249782960");
+  assert.equal(APPROVED_RELEASE.references.migrate, "ghcr.io/ldshawver/myorder-migrate@sha256:a7d0ff93da8f159ae63a6c36719664c5556928cf4477a9fdaabe2196c9121f30");
+  assert.equal(APPROVED_RELEASE.references.platform, "ghcr.io/ldshawver/myorder-platform@sha256:e8d567d5df6ea8a43a33306618d14136123bf3fec441b15e0fad71b483393b01");
   assert.deepEqual(EXPECTED_PRODUCTION_MIGRATIONS, [
     "0084_durable_checkout_quotes",
     "0085_order_fulfillment_groups",
@@ -1567,8 +1567,8 @@ test("production SSH uses an ephemeral Tailscale route and pinned SSH host ident
   );
   assert.match(workflow, /RELEASE_TREE: \$\{\{ inputs\.release_tree \}\}/);
   const globalEnv = workflow.match(/^env:\n((?:[ \t]+.*\n|\n)*)/m)?.[1] ?? "";
-  assert.equal(APPROVED_RELEASE.sha, "e29e9ff0fce7e40b0a036e0c457b596192cf3051");
-  assert.equal(APPROVED_RELEASE.tree, "113d86fb6d2b4109d193b8d55451280f57cf31dd");
+  assert.equal(APPROVED_RELEASE.sha, "104dcc38e658897d4671215240a8de93bf1c9902");
+  assert.equal(APPROVED_RELEASE.tree, "7dd27966dae99e72a6eaad62651c1315d6c7daa0");
   for (const [key, value] of [["SHA", APPROVED_RELEASE.sha], ["TREE", APPROVED_RELEASE.tree]]) {
     const pin = `PINNED_RELEASE_${key}`;
     assert.deepEqual(globalEnv.match(new RegExp(`^  ${pin}: ([a-f0-9]{40})$`, "gm")), [`  ${pin}: ${value}`]);
