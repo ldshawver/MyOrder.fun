@@ -99,6 +99,7 @@ type CheckoutQuote = {
   finalAmountDue: number;
   tenderDue: number;
   checkoutTaxQuoteToken?: string;
+  expiresAt?: string;
   pickup?: { locationId: number; pickupAt: string; mode: "immediate" | "scheduled"; timeZone: string } | null;
   fulfillmentGroups: Array<{ key: string; provider: "alavont" | "lucifer_direct" | "cj"; method: "pickup" | "uber_direct" | "csr_delivery" | "standard_shipping"; destination: { type: string; locationId?: number; pickupAt?: string; address?: string } }>;
 };
@@ -156,6 +157,7 @@ export default function NewOrder() {
   const [useCustomerCredit, setUseCustomerCredit] = useState(false);
   const [customerCreditAmount, setCustomerCreditAmount] = useState("");
   const [checkoutQuote, setCheckoutQuote] = useState<CheckoutQuote | null>(null);
+  const [quoteRevision, setQuoteRevision] = useState(0);
   const [checkoutQuoteError, setCheckoutQuoteError] = useState<string | null>(null);
   const [isQuotingCheckout, setIsQuotingCheckout] = useState(false);
   const [promotedItems, setPromotedItems] = useState<PromotedItem[]>([]);
@@ -413,8 +415,25 @@ export default function NewOrder() {
     }
   };
 
+  const restartConversion = useCallback(() => {
+    setConversionPreview(null);
+    setCheckoutQuote(null);
+    setDeliveryQuote(null);
+    setConversionError("Checkout expired. Review your cart and continue to payment again.");
+  }, []);
+
   const createCheckoutOrder = useCallback(async (paymentMethodOverride = selectedPaymentMethod): Promise<number> => {
     if (cart.length === 0 || !conversionPreview || !checkoutQuote) throw new Error("Checkout quote is not ready.");
+    if (conversionPreview.conversionExpiresAt && Date.parse(conversionPreview.conversionExpiresAt) <= Date.now()) {
+      restartConversion();
+      throw new Error("Checkout expired. Review your cart and continue to payment again.");
+    }
+    if (checkoutQuote.expiresAt && Date.parse(checkoutQuote.expiresAt) <= Date.now()) {
+      setCheckoutQuote(null);
+      setQuoteRevision(revision => revision + 1);
+      setOrderSubmitError("The price quote expired. Review the refreshed total before placing your order.");
+      throw new Error("The price quote expired.");
+    }
     if ((deliveryMethod === "pickup" || deliveryMethod === "uber_direct") && selectedPickupLocation?.configured && !selectedPickupLocation.immediateAvailable && (!pickupChoice || pickupChoice === "immediate" || !selectedPickupLocation.slots.some(slot => slot.at === pickupChoice))) {
       throw new Error("Choose a pickup time to place this order.");
     }
@@ -460,6 +479,18 @@ export default function NewOrder() {
       });
       return order.id;
     } catch (error) {
+      const data = (error as { data?: { error?: string; code?: string } } | null)?.data;
+      const reason = data?.code ?? data?.error;
+      if (reason === "CHECKOUT_QUOTE_STALE") {
+        setCheckoutQuote(null);
+        setQuoteRevision(revision => revision + 1);
+        setOrderSubmitError("The price quote changed or expired. Review the refreshed total before placing your order.");
+        throw error;
+      }
+      if (reason && /^(Checkout needs to be prepared before payment|Your checkout session (?:is missing or expired|expired)|Your cart changed)/i.test(reason)) {
+        restartConversion();
+        throw error;
+      }
       const checkoutConversionToken = conversionPreview?.conversionToken;
       const checkoutConversionSnapshot = conversionPreview ? checkoutSnapshotFromConversion(conversionPreview) : undefined;
       const checkoutConfirmation = conversionPreview?.confirmation;
@@ -471,7 +502,7 @@ export default function NewOrder() {
       toast({ title: "Order failed", description: message, variant: "destructive" });
       throw error;
     }
-  }, [cart, checkoutQuote, conversionPreview, createOrderMutation, deliveryBlocked, deliveryMethod, deliveryQuote, notes, pickupChoice, pickupLocationId, selectedPaymentMethod, selectedPickupLocation, shippingAddress, tipAmount, tipMode]);
+  }, [cart, checkoutQuote, conversionPreview, createOrderMutation, deliveryBlocked, deliveryMethod, deliveryQuote, notes, pickupChoice, pickupLocationId, selectedPaymentMethod, selectedPickupLocation, shippingAddress, tipAmount, tipMode, restartConversion]);
 
   const finishCheckout = useCallback(async (orderId: number) => {
     notifyOrderPlaced(orderId, user?.firstName || undefined);
@@ -552,7 +583,7 @@ export default function NewOrder() {
       }).finally(() => { if (!cancelled) setIsQuotingCheckout(false); });
     }, 250);
     return () => { cancelled = true; window.clearTimeout(timeout); };
-  }, [conversionPreview, cart, selectedPaymentMethod, coupon, useCustomerCredit, customerCreditAmount, tipAmount, deliveryBlocked, deliveryMethod, deliveryQuote, shippingAddress, pickupChoice, pickupLocationId, getToken, pickupWaitingForBusinessHours, scheduledPickupSelected, activeClosure]);
+  }, [quoteRevision, conversionPreview, cart, selectedPaymentMethod, coupon, useCustomerCredit, customerCreditAmount, tipAmount, deliveryBlocked, deliveryMethod, deliveryQuote, shippingAddress, pickupChoice, pickupLocationId, getToken, pickupWaitingForBusinessHours, scheduledPickupSelected, activeClosure]);
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto min-h-[calc(100vh-8rem)] flex flex-col">
