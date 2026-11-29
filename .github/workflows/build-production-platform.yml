@@ -17,17 +17,17 @@ jobs:
     timeout-minutes: 60
     environment: production
     env:
-      SOURCE_SHA: 104dcc38e658897d4671215240a8de93bf1c9902
-      SOURCE_TREE: 7dd27966dae99e72a6eaad62651c1315d6c7daa0
+      SOURCE_SHA: a2f8a85d83a9ed9ad40a50c08725185e720da0a7
+      SOURCE_TREE: 267ea522376a7980e5655c5b20e99f4120a3576b
       CLERK_PROXY_URL: https://myorder.fun/api/__clerk
-      API_IMAGE_TAG: ghcr.io/ldshawver/myorder-api:production-104dcc38e658897d4671215240a8de93bf1c9902-${{ github.run_id }}-${{ github.run_attempt }}
-      MIGRATE_IMAGE_TAG: ghcr.io/ldshawver/myorder-migrate:production-104dcc38e658897d4671215240a8de93bf1c9902-${{ github.run_id }}-${{ github.run_attempt }}
-      PLATFORM_IMAGE_TAG: ghcr.io/ldshawver/myorder-platform:production-104dcc38e658897d4671215240a8de93bf1c9902-${{ github.run_id }}-${{ github.run_attempt }}
+      API_IMAGE_TAG: ghcr.io/ldshawver/myorder-api:production-a2f8a85d83a9ed9ad40a50c08725185e720da0a7-${{ github.run_id }}-${{ github.run_attempt }}
+      MIGRATE_IMAGE_TAG: ghcr.io/ldshawver/myorder-migrate:production-a2f8a85d83a9ed9ad40a50c08725185e720da0a7-${{ github.run_id }}-${{ github.run_attempt }}
+      PLATFORM_IMAGE_TAG: ghcr.io/ldshawver/myorder-platform:production-a2f8a85d83a9ed9ad40a50c08725185e720da0a7-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout frozen candidate source
         uses: actions/checkout@v4
         with:
-          ref: 104dcc38e658897d4671215240a8de93bf1c9902
+          ref: a2f8a85d83a9ed9ad40a50c08725185e720da0a7
           fetch-depth: 1
 
       - name: Verify frozen source identity and production key
