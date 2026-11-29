@@ -130,7 +130,7 @@ const FORWARD_MIGRATIONS = Object.freeze([
   { tag: "0087_cj_fulfillment_events", sha256: "0c619f151b0bb2ee407c27396d6a22f91b3c83ae3773fa240c58ff23a46bb281" },
 ]);
 const STOREFRONT_CLOSURE_MIGRATION = Object.freeze({ tag: "0088_storefront_closures", sha256: "9fb0386f3bef0aed5abba2d80a2efcb8b99e6b70f866dfb60f2d3e22f03f0c87" });
-const HOLIDAY_DECORATIONS_MIGRATION = Object.freeze({ tag: "0089_holiday_decorations", sha256: "d5feb28cabdddd06d950cfdea037794ad872ab14bc4cc070ab6cfb3bd534b0c1f52e8414efb6cb603d9b" });
+const HOLIDAY_DECORATIONS_MIGRATION = Object.freeze({ tag: "0089_holiday_decorations", sha256: "d5feb28cabdddd06d950cf88927183a65b3bd534b0c1f52e8414efb6cb603d9b" });
 const STAFF_SESSIONS_MIGRATION = Object.freeze({ tag: "0090_staff_active_sessions", sha256: "58ff460e07cc966ef213de89fa2d8e935500f9d9fdcb33fb3da801716c759c7d" });
 const staffSessionSchemaSql = `
   (SELECT count(*) FROM information_schema.columns
@@ -1997,6 +1997,23 @@ function restoreSnapshotInIsolation(snapshot) {
   }
 }
 
+function verifyMigrationSourceChecksums(releaseRoot) {
+  for (const [migration, filename] of [
+    [MIGRATION_0080, "0080_csr_delivery_closeout_accounting.sql"],
+    [MIGRATION_0081, "0081_csr_inventory_accountability.sql"],
+    [MIGRATION_0082, "0082_location_pickup_scheduling.sql"],
+    [MIGRATION_0083, "0083_uber_quote_authoritative_settings.sql"],
+    ...FORWARD_MIGRATIONS.map(migration => [migration, `${migration.tag}.sql`]),
+    [STOREFRONT_CLOSURE_MIGRATION, `${STOREFRONT_CLOSURE_MIGRATION.tag}.sql`],
+    [HOLIDAY_DECORATIONS_MIGRATION, `${HOLIDAY_DECORATIONS_MIGRATION.tag}.sql`],
+    [STAFF_SESSIONS_MIGRATION, `${STAFF_SESSIONS_MIGRATION.tag}.sql`],
+  ]) {
+    const migrationPath = path.join(releaseRoot, "lib/db/drizzle", filename);
+    if (createHash("sha256").update(readFileSync(migrationPath)).digest("hex") !== migration.sha256)
+      throw new Error(`Migration ${migration.tag.slice(0, 4)} source checksum differs from the reviewed candidate`);
+  }
+}
+
 function verifyMigration(compose) {
   const expected = EXPECTED_PRODUCTION_MIGRATIONS;
   const actual = query(
@@ -2017,20 +2034,7 @@ function verifyMigration(compose) {
     expected.some((tag) => !journal.entries.some((entry) => entry.tag === tag))
   )
     throw new Error("Approved migrations 0084–0090 are missing from the candidate journal");
-  for (const [migration, filename] of [
-    [MIGRATION_0080, "0080_csr_delivery_closeout_accounting.sql"],
-    [MIGRATION_0081, "0081_csr_inventory_accountability.sql"],
-    [MIGRATION_0082, "0082_location_pickup_scheduling.sql"],
-    [MIGRATION_0083, "0083_uber_quote_authoritative_settings.sql"],
-    ...FORWARD_MIGRATIONS.map(migration => [migration, `${migration.tag}.sql`]),
-    [STOREFRONT_CLOSURE_MIGRATION, `${STOREFRONT_CLOSURE_MIGRATION.tag}.sql`],
-    [HOLIDAY_DECORATIONS_MIGRATION, `${HOLIDAY_DECORATIONS_MIGRATION.tag}.sql`],
-    [STAFF_SESSIONS_MIGRATION, `${STAFF_SESSIONS_MIGRATION.tag}.sql`],
-  ]) {
-    const migrationPath = path.join(compose.releaseRoot, "lib/db/drizzle", filename);
-    if (createHash("sha256").update(readFileSync(migrationPath)).digest("hex") !== migration.sha256)
-      throw new Error(`Migration ${migration.tag.slice(0, 4)} source checksum differs from the reviewed candidate`);
-  }
+  verifyMigrationSourceChecksums(compose.releaseRoot);
   const validator = run(
     "docker",
     [
@@ -2468,6 +2472,7 @@ async function main() {
       containerBaseline = verifyWriterSet(compose);
     },
     "validate-lineage": async () => {
+      verifyMigrationSourceChecksums(compose.releaseRoot);
       migrationState = validatePendingLineage(compose);
       const runtimeAlreadyAdvanced = ["api", "platform"].some((service) => {
         const current = containerBaseline.get(service);
