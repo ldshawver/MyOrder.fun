@@ -16,6 +16,7 @@ export type ShiftInventoryAccountabilityInput = {
   openingQuantity: unknown;
   recordedSalesQuantity: unknown;
   nonSaleMovementDelta: unknown;
+  hasVariantReconciliation?: boolean;
   countedQuantity: unknown;
   retailPrice: unknown;
 };
@@ -58,7 +59,7 @@ export function isDeferrableInventoryBlocker(
   blocker: ShiftInventoryAccountability["blockers"][number],
   legacyIds: ReadonlySet<number>,
 ): boolean {
-  return blocker.code === "NEGATIVE_EXPECTED_INVENTORY" ||
+  return blocker.code === "NEGATIVE_EXPECTED_INVENTORY" || blocker.code === "VARIANT_RECONCILIATION_REVIEW_REQUIRED" ||
     (blocker.code === "INVALID_QUANTITY" && blocker.message.startsWith("countedQuantity ")) ||
     isUnavailableCountBlocker(blocker, legacyIds);
 }
@@ -131,6 +132,10 @@ export function calculateShiftInventoryAccountability(inputs: ShiftInventoryAcco
       continue;
     }
     const expected = opening + movementDelta - sales;
+    if (input.hasVariantReconciliation && (expected < 0n || expected > counted)) {
+      block("VARIANT_RECONCILIATION_REVIEW_REQUIRED", "A catalog variant stock reconciliation affects this variance. Review it before charging a shortage.");
+      continue;
+    }
     if (expected < 0n) { block("NEGATIVE_EXPECTED_INVENTORY", "Recorded inventory activity produces a negative expected quantity; reconcile the ledger first."); continue; }
     const missing = expected > counted ? expected - counted : 0n;
     if (missing === 0n) continue;

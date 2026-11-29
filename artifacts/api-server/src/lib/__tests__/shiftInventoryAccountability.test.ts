@@ -59,6 +59,13 @@ describe("shift inventory accountability", () => {
     expect(result.total).toBe("0.00");
   });
 
+  it("defers an apparent shortage affected by variant reconciliation without charging it", () => {
+    const result = calculateShiftInventoryAccountability([row({ hasVariantReconciliation: true })]);
+    expect(result.blockers).toMatchObject([{ code: "VARIANT_RECONCILIATION_REVIEW_REQUIRED" }]);
+    expect(inventoryExceptionMatches(result.blockers, new Set([7]), new Set())).toBe(true);
+    expect(result.lines).toEqual([]);
+  });
+
   it("accepts exact signed movement quantities at the PostgreSQL ledger scale", () => {
     const result = calculateShiftInventoryAccountability([
       row({ nonSaleMovementDelta: "1.000000000000" }),

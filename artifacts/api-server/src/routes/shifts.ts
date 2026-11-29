@@ -962,7 +962,8 @@ async function loadShiftInventoryAccountability(
       sii.item_name AS "itemName",coalesce(ci.stock_unit,ci.unit_measurement,sii.unit_output,'each') AS "unitOfMeasure",
       sii.quantity_start::text AS "openingQuantity",coalesce(sii.quantity_sold,0)::text AS "recordedSalesQuantity",
       sii.quantity_end_actual::text AS "countedQuantity",ci.price::text AS "retailPrice",
-      coalesce(sum(im.quantity_delta) FILTER (WHERE im.movement_type <> 'sale'),0)::text AS "nonSaleMovementDelta"
+      coalesce(sum(im.quantity_delta) FILTER (WHERE im.movement_type <> 'sale'),0)::text AS "nonSaleMovementDelta",
+      coalesce(bool_or(im.source_type = 'catalogue_inventory_reconciliation' AND im.reason_code = 'variant_inventory_reconciliation'), false) AS "hasVariantReconciliation"
     FROM shift_inventory_items sii
     LEFT JOIN catalog_items ci ON ci.tenant_id=${tenantId} AND ci.id=sii.catalog_item_id
     LEFT JOIN inventory_movements im ON im.tenant_id=${tenantId} AND im.catalog_item_id=sii.catalog_item_id
@@ -982,7 +983,7 @@ async function loadShiftInventoryAccountability(
     locationId: row.locationId == null ? null : Number(row.locationId),
     itemName: String(row.itemName), unitOfMeasure: String(row.unitOfMeasure ?? "each"),
     openingQuantity: row.openingQuantity, recordedSalesQuantity: row.recordedSalesQuantity,
-    nonSaleMovementDelta: row.nonSaleMovementDelta, countedQuantity: row.countedQuantity,
+    nonSaleMovementDelta: row.nonSaleMovementDelta, hasVariantReconciliation: row.hasVariantReconciliation === true, countedQuantity: row.countedQuantity,
     retailPrice: row.retailPrice,
   } satisfies ShiftInventoryAccountabilityInput)));
 }
