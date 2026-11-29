@@ -58,7 +58,9 @@ export function isDeferrableInventoryBlocker(
   blocker: ShiftInventoryAccountability["blockers"][number],
   legacyIds: ReadonlySet<number>,
 ): boolean {
-  return blocker.code === "NEGATIVE_EXPECTED_INVENTORY" || isUnavailableCountBlocker(blocker, legacyIds);
+  return blocker.code === "NEGATIVE_EXPECTED_INVENTORY" ||
+    (blocker.code === "INVALID_QUANTITY" && blocker.message.startsWith("countedQuantity ")) ||
+    isUnavailableCountBlocker(blocker, legacyIds);
 }
 
 export function inventoryExceptionMatches(

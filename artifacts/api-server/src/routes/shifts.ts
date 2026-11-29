@@ -2493,7 +2493,7 @@ router.post(
       const inventory = enrichInventoryWithSales(snapshotItems, stats.byItem).map(item =>
         unavailableIds.has(item.id) ? {
           ...item,
-          quantityEndActual: legacyIds.has(item.id) ? null : item.quantityEndActual,
+          quantityEndActual: item.quantityEndActual != null && item.quantityEndActual >= 0 ? item.quantityEndActual : null,
           discrepancy: null,
           isFlagged: true,
         } : item,

@@ -29,7 +29,7 @@ describe("shift inventory accountability", () => {
     ]);
   });
 
-  it("defers only the selected missing and recognized legacy counts while retaining verified shortages", () => {
+  it("defers only the selected missing and invalid counts while retaining verified shortages", () => {
     const result = calculateShiftInventoryAccountability([
       row(),
       row({ shiftInventoryItemId: 8, countedQuantity: null }),
@@ -38,7 +38,7 @@ describe("shift inventory accountability", () => {
     expect(inventoryExceptionMatches(result.blockers, new Set([8, 9]), new Set([9]))).toBe(true);
     expect(inventoryExceptionMatches(result.blockers, new Set([8]), new Set([9]))).toBe(false);
     expect(inventoryExceptionMatches(result.blockers, new Set([7, 9]), new Set([9]))).toBe(false);
-    expect(inventoryExceptionMatches(result.blockers, new Set([8, 9]), new Set())).toBe(false);
+    expect(inventoryExceptionMatches(result.blockers, new Set([8, 9]), new Set())).toBe(true);
     expect(result.lines.map(line => line.shiftInventoryItemId)).toEqual([7]);
     expect(result.total).toBe("30.00");
   });
