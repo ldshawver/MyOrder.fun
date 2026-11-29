@@ -39,7 +39,7 @@ import { ensureInventoryBalanceClassificationSchema, sellableBalanceWhere } from
 import { quantityUnits } from "../lib/exactQuantity";
 import { formatMoneyCents, moneyNumber, requiredMoneyCents, requiredNonNegativeMoneyCents, ShiftCloseoutConflictError, ShiftCloseoutSerializationError, withSerializableRetry } from "../lib/shiftCloseoutFinancials";
 import { calculateShiftEarnings, shiftSaleGrossAmount, type ShiftEarningOrder } from "../lib/shiftEarnings";
-import { applyAccountabilityOffsets, calculateShiftInventoryAccountability, inventoryExceptionMatches, isUnavailableCountBlocker, CONTRACTOR_SHORTAGE_REMAINDER_POLICY, type ShiftInventoryAccountabilityInput } from "../lib/shiftInventoryAccountability";
+import { applyAccountabilityOffsets, calculateShiftInventoryAccountability, inventoryExceptionMatches, isDeferrableInventoryBlocker, isUnavailableCountBlocker, CONTRACTOR_SHORTAGE_REMAINDER_POLICY, type ShiftInventoryAccountabilityInput } from "../lib/shiftInventoryAccountability";
 import { postInventoryMovement } from "../lib/inventoryMovementLedger";
 import { locallyManagedSellableCatalogWhere } from "../lib/localInventoryEligibility";
 import { shiftDeliveryMode, type ShiftDeliveryMode } from "../lib/shiftDeliveryMode";
@@ -2491,7 +2491,12 @@ router.post(
         ? { status: "pending", reason: unavailableInventory.reason, items: blockers }
         : null;
       const inventory = enrichInventoryWithSales(snapshotItems, stats.byItem).map(item =>
-        unavailableIds.has(item.id) ? { ...item, quantityEndActual: null, discrepancy: null, isFlagged: true } : item,
+        unavailableIds.has(item.id) ? {
+          ...item,
+          quantityEndActual: legacyIds.has(item.id) ? null : item.quantityEndActual,
+          discrepancy: null,
+          isFlagged: true,
+        } : item,
       );
       if (inventoryAccountability.lines.length && (
         !confirmInventoryAccountability || !supervisorReason || supervisorReason.trim().length < 10 || remainderPolicy !== CONTRACTOR_SHORTAGE_REMAINDER_POLICY
@@ -2906,6 +2911,9 @@ router.get(
           totalRevenue: stats.totalRevenue,
           commissionBasis,
           inventoryAccountability,
+          deferrableInventoryItemIds: inventoryAccountability.blockers.filter(blocker =>
+            isDeferrableInventoryBlocker(blocker, legacyIds),
+          ).map(blocker => blocker.shiftInventoryItemId),
           inventoryCorrections: inventoryAccountability.blockers.filter(blocker =>
             isUnavailableCountBlocker(blocker, legacyIds),
           ).map(blocker => ({ itemId: blocker.shiftInventoryItemId, itemName: blocker.itemName,
