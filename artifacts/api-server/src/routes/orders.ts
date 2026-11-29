@@ -910,6 +910,7 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
     if (tender === "customer_credit" && dueCents !== 0) { res.status(422).json({ error: "CUSTOMER_CREDIT_INCOMPLETE" }); return; }
     const amount = (cents: number) => Number(centsToDollars(cents));
     const checkoutTaxQuoteToken = `cq_${randomUUID()}`;
+    const expiresAt = new Date(Date.now() + CHECKOUT_TAX_QUOTE_TTL_MS);
     await db.insert(checkoutQuotesTable).values({
       id: checkoutTaxQuoteToken,
       tenantId,
@@ -930,9 +931,9 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
         pickupAt: pickup?.pickupAt ?? null,
         fulfillmentGroups,
       },
-      expiresAt: new Date(Date.now() + CHECKOUT_TAX_QUOTE_TTL_MS),
+      expiresAt,
     });
-    res.json({ merchandiseSubtotal: amount(merchandiseCents), availableCustomerCredit: amount(available.available), appliedCustomerCredit: amount(creditCents), remainingMerchandiseAmount: amount(Math.max(0, merchandiseCents - creditCents)), taxableDigitalBase: financial.taxSnapshot.customerTaxableTenderBase, effectiveTaxRate: taxSettings.taxRate, customerTax: amount(taxCents), deliveryFee: amount(deliveryFeeCents), deliveryEta, pickup, fulfillmentGroups, tipAmount: amount(tipCents), finalAmountDue: amount(totalCents), tenderDue: amount(dueCents), tenderAllocation: { customerCredit: amount(creditCents), externalTender: amount(dueCents), selectedTender: tender }, checkoutTaxQuoteToken, ...(coupon ? { coupon: { code: coupon.code, discount: amount(coupon.amountCents) } } : parsed.data.applyCouponIfEligible && parsed.data.couponCode ? { couponPending: true } : {}) });
+    res.json({ merchandiseSubtotal: amount(merchandiseCents), availableCustomerCredit: amount(available.available), appliedCustomerCredit: amount(creditCents), remainingMerchandiseAmount: amount(Math.max(0, merchandiseCents - creditCents)), taxableDigitalBase: financial.taxSnapshot.customerTaxableTenderBase, effectiveTaxRate: taxSettings.taxRate, customerTax: amount(taxCents), deliveryFee: amount(deliveryFeeCents), deliveryEta, pickup, fulfillmentGroups, tipAmount: amount(tipCents), finalAmountDue: amount(totalCents), tenderDue: amount(dueCents), tenderAllocation: { customerCredit: amount(creditCents), externalTender: amount(dueCents), selectedTender: tender }, checkoutTaxQuoteToken, expiresAt: expiresAt.toISOString(), ...(coupon ? { coupon: { code: coupon.code, discount: amount(coupon.amountCents) } } : parsed.data.applyCouponIfEligible && parsed.data.couponCode ? { couponPending: true } : {}) });
   } catch (error) {
     if (error instanceof CheckoutCouponError) { res.status(422).json({ error: error.message }); return; }
     const pickupCode = error instanceof Error && error.message.startsWith("PICKUP_") ? error.message : null;
@@ -1243,11 +1244,8 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
   }
   const closure = activeStorefrontClosure((await loadStorefrontClosures(houseTenantId)).windows);
   if (closure) { res.status(409).json({ code: "STOREFRONT_CLOSED", error: closure.message }); return; }
-  const conversionCheck = verifyConversionSnapshot((body.data as { checkoutConversionToken?: unknown }).checkoutConversionToken, houseTenantId, actor.id, strictItems.data);
-  if (!conversionCheck.ok) {
-    res.status(422).json({ error: conversionCheck.error });
-    return;
-  }
+  // The signed conversion below verifies the tenant, customer, cart, snapshot,
+  // and expiry. Order placement must also work after a worker restart.
 
   const conversionSnapshot = (req.body as { checkoutConversionSnapshot?: unknown }).checkoutConversionSnapshot;
   const conversionToken = (req.body as { checkoutConversionToken?: unknown }).checkoutConversionToken;

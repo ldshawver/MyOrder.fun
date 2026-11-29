@@ -20,6 +20,10 @@ describe("supervisor commission closeout contract", () => {
     expect(section).toContain('action: "SHIFT_CLOSEOUT_PACKAGE_FINALIZED"');
   });
 
+  it("excludes the current shift's opening reconciliation from subsequent movements", () => {
+    expect(source).toContain("AND NOT (im.source_type = 'shift_opening_count' AND im.source_id IS NOT DISTINCT FROM sii.shift_id::text)");
+  });
+
   it("uses the immutable closeout snapshot for the final deposit print", () => {
     expect(source).toContain('kind: "supervisor_checkout"');
     expect(source).toContain("eligibleSales: checkout.commissionBasis");

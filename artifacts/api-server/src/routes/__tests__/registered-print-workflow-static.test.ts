@@ -167,3 +167,12 @@ describe("registered printer UI workflow", () => {
     expect(shifts).not.toMatch(/child_process|escposPrinter|printReceiptEscPos/);
   });
 });
+
+it("queues shift slips and restock without printing opening or ending inventory reports", () => {
+  const documents = readFileSync(resolve(root, "artifacts/api-server/src/lib/print/shiftDocuments.ts"), "utf8");
+  expect(documents).toContain('jobType: "shift_clock_in"');
+  expect(documents).toContain('jobType: "shift_clock_out"');
+  expect(documents).toContain('jobType: "shift_restock"');
+  expect(documents).not.toContain('jobType: "shift_beginning_inventory"');
+  expect(documents).not.toContain('jobType: "shift_ending_inventory"');
+});

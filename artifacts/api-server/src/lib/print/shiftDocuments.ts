@@ -185,16 +185,13 @@ async function printForShift(
   return results;
 }
 
-/** Clock-in: CLOCK_IN slip and the beginning inventory list. */
+/** Clock-in prints the clock-in slip. */
 export async function printClockInDocuments(ctx: ShiftDocumentContext, legacyFallback?: () => Promise<PrintPrinter | null>) {
-  const rows = await loadShiftInventoryRows(ctx.shiftId);
-  const report = shiftReportContext(ctx, ctx.clockedInAt);
   return printForShift(ctx, [
     {
       documentType: "CLOCK_IN", jobType: "shift_clock_in",
       render: { kind: "thermal", lines: () => buildClockSlip({ event: "in", businessName: ctx.businessName, locationName: ctx.locationName, employeeName: ctx.employeeName, at: ctx.clockedInAt, timezone: ctx.timezone, shiftRef: String(ctx.shiftId) }) },
     },
-    { documentType: "INVENTORY_STOCK_LIST", jobType: "shift_beginning_inventory", render: { kind: "report", report: () => buildShiftInventoryReport(report, "beginning", rows) } },
   ], { suffix: "", legacyFallback });
 }
 
@@ -238,7 +235,7 @@ export async function printFinalizedDepositSlip(ctx: ShiftDocumentContext, figur
   }], { suffix: ":final", legacyFallback });
 }
 
-/** Clock-out: CLOCK_OUT slip, deposit, sales report, ending inventory and restock list. */
+/** Clock-out prints the clock-out slip, sales report, and restock list. */
 export async function printClockOutDocuments(ctx: ShiftDocumentContext, figures: ClockOutFigures, legacyFallback?: () => Promise<PrintPrinter | null>) {
   const rows = await loadShiftInventoryRows(ctx.shiftId);
   const clockedOutAt = ctx.clockedOutAt ?? new Date().toISOString();
@@ -250,7 +247,6 @@ export async function printClockOutDocuments(ctx: ShiftDocumentContext, figures:
       render: { kind: "thermal", lines: () => buildClockSlip({ event: "out", businessName: ctx.businessName, locationName: ctx.locationName, employeeName: ctx.employeeName, at: clockedOutAt, timezone: ctx.timezone, shiftRef: String(ctx.shiftId) }) },
     },
     { documentType: "REPORT", jobType: "shift_sales", render: { kind: "report", report: () => buildShiftSalesReport(report, sales) } },
-    { documentType: "INVENTORY_STOCK_LIST", jobType: "shift_ending_inventory", render: { kind: "report", report: () => buildShiftInventoryReport(report, "ending", rows) } },
     { documentType: "INVENTORY_STOCK_LIST", jobType: "shift_restock", render: { kind: "report", report: () => buildShiftInventoryReport(report, "restock", rows) } },
   ], { suffix: "", legacyFallback });
 }
