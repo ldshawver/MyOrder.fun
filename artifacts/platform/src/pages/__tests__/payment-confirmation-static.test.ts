@@ -6,7 +6,8 @@ const detail = readFileSync(new URL("../order-detail.tsx", import.meta.url), "ut
 const cart = readFileSync(new URL("../new-order.tsx", import.meta.url), "utf8");
 
 describe("verified payment confirmation", () => {
-  it("requires a successful hosted-card result bound to the expected order before capture", () => {
+  it("requires successful hosted card approval and a matching provider order before capture", () => {
+    expect(checkout).toContain("await session.submit(providerOrder.providerOrderId)");
     expect(checkout).toContain('result.state !== "succeeded" || result.data?.orderId !== providerOrder.providerOrderId');
     expect(checkout).toContain("await capture(providerOrder.providerOrderId)");
     expect(checkout).toContain("onApprove: (data: { orderId: string }) => capture(data.orderId)");
