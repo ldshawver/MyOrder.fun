@@ -72,9 +72,12 @@ test("host script only drives the staging guard and refuses production paths", (
   assert.match(remote, /unset [^\n]*PRODUCTION_DEPLOY_CONFIRMATION/);
 });
 
-test("health and release identity are verified on the host and publicly", () => {
+test("staging origin verifies health and release identity while the public URL requires Access", () => {
   assert.match(remote, /j\.status==="ok"&&j\.sha===process\.argv\[1\]/);
-  assert.match(workflow, /\[ "\$sha" = "ok:\$\{RELEASE_SHA\}" \]/);
+  assert.ok(workflow.includes('grep -E "^STAGING_DEPLOYED_SHA=${RELEASE_SHA}( |$)" remote.log'));
+  assert.match(workflow, /curl [^\n]*https:\/\/staging\.myorder\.fun\/api\/healthz/);
+  assert.ok(workflow.includes(String.raw`if [[ "$result" =~ ^302\ https://[a-zA-Z0-9.-]+\.cloudflareaccess\.com/ ]]; then`));
+  assert.match(workflow, /Public staging did not return the expected Cloudflare Access challenge"\n\s*exit 1/);
 });
 
 test("host script resolves Node.js before any guard call in a non-interactive SSH session", () => {
