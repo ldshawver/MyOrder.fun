@@ -3,6 +3,8 @@ services:
     image: ${MYORDER_API_IMAGE:?approved API image is required}
     pull_policy: never
     environment:
+      # Production currently has working IPv4 egress for Clerk session verification.
+      NODE_OPTIONS: "--dns-result-order=ipv4first --no-network-family-autoselection"
       WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED: "false"
       RECEIPT_PRINT_ENABLED: "false"
       LABEL_PRINT_ENABLED: "false"
