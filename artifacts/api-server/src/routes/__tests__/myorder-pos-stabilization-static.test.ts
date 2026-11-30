@@ -543,7 +543,10 @@ describe("admin/POS/security cleanup regressions", () => {
     expect(staff).toContain('I confirm WiFi is working');
     expect(staff).toContain('I confirm printer is available');
     expect(staff).toContain('I confirm pickup/location is set');
-    expect(staff).toContain('disabled={clocking || !cashStorage || !validCounts || !mandatoryChecksComplete || !inventoryAgreed || (deliveryMode !== "personal" && deliveryMode !== "uber")}');
+    const clockIn = staff.slice(staff.indexOf("function ClockInPanel"), staff.indexOf('data-testid="button-clock-in"'));
+    expect(clockIn).toMatch(/disabled=\{clocking[^\n]*!validCashBank[^\n]*!mandatoryChecksComplete[^\n]*!inventoryAgreed/);
+    expect(clockIn).toContain("On hand:");
+    expect(clockIn).not.toMatch(/row\.(menuPrice|payoutPrice)/);
   });
 
   it("keeps featured AI products admin-only and blocks non-admin callers", () => {

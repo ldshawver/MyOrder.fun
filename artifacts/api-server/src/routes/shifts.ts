@@ -12,6 +12,7 @@ import {
   csrBoxesTable,
   inventoryLocationsTable,
   inventoryBalancesTable,
+  inventoryReservationsTable,
   ordersTable,
   orderItemsTable,
   usersTable,
@@ -35,12 +36,12 @@ import {
 import { getAuth } from "@clerk/express";
 import { requireAuth, loadDbUser, requireDbUser, requireRole, evaluateAccountApproval, writeAuditLog, normalizeRole } from "../lib/auth";
 import { requirePermission } from "../lib/roles";
-import { ensureInventoryBalanceClassificationSchema, sellableBalanceWhere } from "../lib/inventoryHealth";
-import { quantityUnits } from "../lib/exactQuantity";
+import { ensureInventoryBalanceClassificationSchema, INVENTORY_KIND_SELLABLE, sellableBalanceWhere } from "../lib/inventoryHealth";
+import { quantityText, quantityUnits } from "../lib/exactQuantity";
 import { formatMoneyCents, moneyNumber, requiredMoneyCents, requiredNonNegativeMoneyCents, ShiftCloseoutConflictError, ShiftCloseoutSerializationError, withSerializableRetry } from "../lib/shiftCloseoutFinancials";
 import { calculateShiftEarnings, shiftSaleGrossAmount, type ShiftEarningOrder } from "../lib/shiftEarnings";
 import { applyAccountabilityOffsets, calculateShiftInventoryAccountability, inventoryExceptionMatches, isDeferrableInventoryBlocker, isUnavailableCountBlocker, CONTRACTOR_SHORTAGE_REMAINDER_POLICY, type ShiftInventoryAccountabilityInput } from "../lib/shiftInventoryAccountability";
-import { postInventoryMovement } from "../lib/inventoryMovementLedger";
+import { InventoryMovementError, postInventoryMovement, transferInventory } from "../lib/inventoryMovementLedger";
 import { locallyManagedSellableCatalogWhere } from "../lib/localInventoryEligibility";
 import { shiftDeliveryMode, type ShiftDeliveryMode } from "../lib/shiftDeliveryMode";
 import { shiftOpeningQuantity } from "../lib/shiftOpeningQuantity";
@@ -1095,7 +1096,7 @@ router.get(
 
     await ensureInventoryLocations(tenantId);
     const boxLocations = await db
-      .select({ id: inventoryLocationsTable.id, csrBoxId: inventoryLocationsTable.csrBoxId })
+      .select({ id: inventoryLocationsTable.id, csrBoxId: inventoryLocationsTable.csrBoxId, name: inventoryLocationsTable.name, type: inventoryLocationsTable.type })
       .from(inventoryLocationsTable)
       .where(and(eq(inventoryLocationsTable.tenantId, tenantId), eq(inventoryLocationsTable.isActive, true)));
     const locationByBoxId = new Map(boxLocations.filter(row => row.csrBoxId != null).map(row => [row.csrBoxId as number, row.id]));
@@ -1140,11 +1141,13 @@ router.get(
 
     res.json({
       boxes,
+      reconciliationLocations: boxLocations.filter(location => location.type === "backstock" || location.type === "storefront")
+        .map(({ id, name }) => ({ id, name })),
       ...csrSettings,
       template: rows.map(r => {
         const balanceQty = r.catalogItemId != null ? balanceMap.get(r.catalogItemId) : undefined;
         const startingQty = shiftOpeningQuantity({
-          liveOnHand: balanceQty,
+          liveOnHand: r.catalogItemId != null && locationId ? (balanceQty ?? 0) : balanceQty,
           templateDefault: parseFloat(String(r.startingQuantityDefault ?? 0)),
         });
         return {
@@ -1328,10 +1331,12 @@ router.post(
       }
     }
 
-    const { inventorySnapshot, inventory: legacyInventory = [], boxAssignmentId, setup } = req.body as {
+    const { inventorySnapshot, inventory: legacyInventory = [], boxAssignmentId, setup, cashBankStart, reconciliationLocationId } = req.body as {
       inventorySnapshot?: { templateItemId: number; quantityStart: number }[];
       inventory?: { catalogItemId?: number; itemName: string; unitPrice?: number; quantityStart: number }[];
       boxAssignmentId?: string;
+      cashBankStart?: unknown;
+      reconciliationLocationId?: unknown;
       setup?: {
         wifiReady?: boolean;
         printerReady?: boolean;
@@ -1354,7 +1359,22 @@ router.post(
       res.status(422).json({ error: "Cash storage must be drawer or bag" });
       return;
     }
-    const openingCount = z.number().finite().nonnegative().max(9_999_999.999);
+    let openingBank: string;
+    try {
+      const cents = requiredNonNegativeMoneyCents(cashBankStart === undefined ? "100" : cashBankStart, "Opening cash bank");
+      if (cents > 9_999_999_999n) throw new Error("Opening bank exceeds the allowed amount");
+      openingBank = formatMoneyCents(cents);
+    } catch {
+      res.status(422).json({ error: "Enter a valid opening cash bank with up to two decimal places" });
+      return;
+    }
+    const reconciliation = z.number().int().positive().max(2147483647).optional().safeParse(reconciliationLocationId);
+    if (!reconciliation.success) {
+      res.status(422).json({ error: "Choose a valid backstock or storefront location" });
+      return;
+    }
+    const openingCount = z.number().finite().nonnegative().max(9_999_999.999)
+      .refine(value => /^\d+(?:\.\d{1,3})?$/.test(String(value)));
     if ((inventorySnapshot !== undefined && !z.array(z.object({
       templateItemId: z.number().int().positive(), quantityStart: openingCount,
     })).safeParse(inventorySnapshot).success) || !Array.isArray(legacyInventory) ||
@@ -1394,8 +1414,32 @@ router.post(
     const hasConfirmedParLevels = setup?.parLevelsConfirmed === true || hasConfirmedInventory;
     const hasAssignedPrinter = setup?.printerReady === true;
 
-    const shiftResult = await db.transaction(async tx => {
+    if (inventorySnapshot?.length && setup?.inventoryConfirmed !== true && setup?.startingInventoryConfirmed !== true) {
+      res.status(422).json({ error: "Confirm the opening cash and inventory counts before starting the shift" });
+      return;
+    }
+    const templateRows = inventorySnapshot?.length ? await ensureClockInInventoryTemplate(tenantId) : [];
+    const countedRows = templateRows.filter(row => row.rowType === "item" || row.rowType === "cash");
+    const counts = new Map(inventorySnapshot?.map(row => [row.templateItemId, row.quantityStart]));
+    if (inventorySnapshot?.length && (counts.size !== inventorySnapshot.length || counts.size !== countedRows.length ||
+        countedRows.some(row => !counts.has(row.id)))) {
+      res.status(422).json({ error: "The opening inventory list changed. Reload it and confirm every count." });
+      return;
+    }
+    const catalogRows = countedRows.filter(row => row.rowType === "item" && row.catalogItemId != null);
+    const catalogIds = catalogRows.map(row => row.catalogItemId!);
+    if (new Set(catalogIds).size !== catalogIds.length) {
+      res.status(409).json({ error: "The opening inventory contains duplicate products. Ask a supervisor to review the inventory template." });
+      return;
+    }
+
+    const startShift = () => db.transaction(async tx => {
       await lockQueueOperatingMode(tx, tenantId);
+      const [alreadyActive] = await tx.select().from(labTechShiftsTable).where(and(
+        eq(labTechShiftsTable.tenantId, tenantId), eq(labTechShiftsTable.techId, tech.id),
+        eq(labTechShiftsTable.status, "active"),
+      )).limit(1);
+      if (alreadyActive) return { alreadyActive } as const;
       const [openSession] = await tx.select({ id: generalQueueCashSessionsTable.id })
         .from(generalQueueCashSessionsTable).where(and(
           eq(generalQueueCashSessionsTable.tenantId, tenantId),
@@ -1415,7 +1459,7 @@ router.post(
         techId: tech.id,
         status: "active",
         ipAddress: ip,
-        cashBankStart: "100.00",
+        cashBankStart: openingBank,
         boxAssignmentId: selectedBox,
         csrDeliveryOptIn,
         csrDeliveryEarnings: "0",
@@ -1436,100 +1480,110 @@ router.post(
           csrDeliveryOptIn,
           ...(deliveryMode ? { deliveryMode } : {}),
           ...(cashStorage ? { cashStorage } : {}),
+          ...(reconciliation.data ? { reconciliationLocationId: reconciliation.data } : {}),
         },
       }).returning();
-      return { created } as const;
-    });
-    if ("openSession" in shiftResult) { res.status(409).json({ error: "Reconcile and close the General Queue cash session before starting a CSR shift" }); return; }
-    if ("occupied" in shiftResult) { res.status(409).json({ error: "This CSR box is already checked out" }); return; }
-    const shift = shiftResult.created;
+      let inventoryItemsInserted = 0;
+      if (templateRows.length) {
+        const locations = await tx.select({ id: inventoryLocationsTable.id, type: inventoryLocationsTable.type, csrBoxId: inventoryLocationsTable.csrBoxId })
+          .from(inventoryLocationsTable).where(and(eq(inventoryLocationsTable.tenantId, tenantId), eq(inventoryLocationsTable.isActive, true)));
+        const box = locations.find(location => location.type === "csr_box" && location.csrBoxId === selectedBoxRow.id);
+        if (!box) throw new InventoryMovementError(409, "The selected CSR box has no active inventory location");
+        const counterpart = locations.find(location => location.id === reconciliation.data &&
+          (location.type === "backstock" || location.type === "storefront"));
+        if (reconciliation.data !== undefined && !counterpart) {
+          throw new InventoryMovementError(422, "Choose backstock or storefront from this tenant");
+        }
 
-    let inventoryItemsInserted = 0;
-
-    if (inventorySnapshot && inventorySnapshot.length > 0) {
-      const templateRows = await ensureClockInInventoryTemplate(tenantId);
-
-      // Resolve the inventory_location for the chosen CSR box so we can
-      // (a) tag each shift_inventory_items row with the box it belongs to, and
-      // (b) use live inventory as a fallback for rows without a counted quantity.
-      const csrBoxRows = await db
-        .select()
-        .from(csrBoxesTable)
-        .where(eq(csrBoxesTable.tenantId, tenantId));
-      const chosenCsrBox = csrBoxRows.find(b => b.slug === selectedBox);
-      let shiftBoxLocationId: number | null = null;
-      const balanceByProductId = new Map<number, number>();
-      if (chosenCsrBox) {
-        const [boxLoc] = await db
-          .select({ id: inventoryLocationsTable.id })
-          .from(inventoryLocationsTable)
-          .where(
-            and(
-              eq(inventoryLocationsTable.tenantId, tenantId),
-              eq(inventoryLocationsTable.csrBoxId, chosenCsrBox.id),
-            )
-          )
-          .limit(1);
-        shiftBoxLocationId = boxLoc?.id ?? null;
-        if (shiftBoxLocationId) {
-          const balances = await db
-            .select()
-            .from(inventoryBalancesTable)
-            .where(
-              and(
-                eq(inventoryBalancesTable.tenantId, tenantId),
-                eq(inventoryBalancesTable.locationId, shiftBoxLocationId),
-              )
-            );
-          for (const b of balances) {
-            balanceByProductId.set(b.productId, parseFloat(String(b.quantityOnHand)));
+        if (catalogIds.length) {
+          const locationIds = counterpart ? [box.id, counterpart.id] : [box.id];
+          // Lock the same physical rows used by inventory reservations before calculating the difference.
+          const balances = await tx.select().from(inventoryBalancesTable).where(and(
+            eq(inventoryBalancesTable.tenantId, tenantId), inArray(inventoryBalancesTable.locationId, locationIds),
+            inArray(inventoryBalancesTable.productId, catalogIds),
+          )).orderBy(asc(inventoryBalancesTable.locationId), asc(inventoryBalancesTable.productId)).for("update");
+          const reserved = await tx.select({
+            itemId: inventoryReservationsTable.catalogItemId, locationId: inventoryReservationsTable.locationId,
+            quantity: sql<string>`sum(${inventoryReservationsTable.quantity})::text`,
+          }).from(inventoryReservationsTable).where(and(
+            inArray(inventoryReservationsTable.locationId, locationIds), inArray(inventoryReservationsTable.catalogItemId, catalogIds),
+            eq(inventoryReservationsTable.status, "reserved"),
+          )).groupBy(inventoryReservationsTable.locationId, inventoryReservationsTable.catalogItemId);
+          const balanceByKey = new Map(balances.map(balance => [`${balance.locationId}:${balance.productId}`, balance]));
+          const reservedByKey = new Map(reserved.map(row => [`${row.locationId}:${row.itemId}`, quantityUnits(row.quantity)]));
+          for (const row of catalogRows) {
+            const itemId = row.catalogItemId!;
+            const boxBalance = balanceByKey.get(`${box.id}:${itemId}`);
+            const counterpartBalance = counterpart && balanceByKey.get(`${counterpart.id}:${itemId}`);
+            if ([boxBalance, counterpartBalance].some(balance => balance &&
+                (!balance.isSellable || balance.inventoryKind !== INVENTORY_KIND_SELLABLE || balance.quarantinedAt))) {
+              throw new InventoryMovementError(409, `Inventory for ${row.itemName} needs supervisor review before this shift can start`);
+            }
+            const recorded = quantityUnits(boxBalance?.quantityOnHand ?? "0");
+            const agreed = quantityUnits(counts.get(row.id)!);
+            if (agreed === recorded) continue;
+            if (!counterpart) throw new InventoryMovementError(422, "Choose backstock or storefront to reconcile the opening count differences");
+            const fillsBox = agreed > recorded;
+            const source = fillsBox ? counterpart.id : box.id;
+            const destination = fillsBox ? box.id : counterpart.id;
+            const amount = fillsBox ? agreed - recorded : recorded - agreed;
+            const available = quantityUnits(balanceByKey.get(`${source}:${itemId}`)?.quantityOnHand ?? "0")
+              - (reservedByKey.get(`${source}:${itemId}`) ?? 0n);
+            if (amount > available) throw new InventoryMovementError(409, `Not enough unreserved stock to reconcile ${row.itemName}`);
+            const transfer = await transferInventory(tx, {
+              tenantId, actor: { id: tech.id, email: tech.email, role: tech.role, ipAddress: req.ip },
+              entityType: "catalog", itemId, sourceLocationId: source, destinationLocationId: destination,
+              quantity: quantityText(amount), sourceType: "shift_opening_count", sourceId: String(created.id),
+              idempotencyKey: `shift-opening:${created.id}:${itemId}`,
+              reasonCode: "confirmed_csr_opening_count",
+            });
+            if (quantityUnits((fillsBox ? transfer.in : transfer.out).postQuantity) !== agreed) {
+              throw new InventoryMovementError(409, `Inventory changed for ${row.itemName}. Reload and confirm the opening counts again.`);
+            }
           }
         }
+        const inserts = templateRows.map(row => ({
+          shiftId: created.id,
+          templateItemId: row.id,
+          sectionName: row.sectionName ?? null,
+          rowType: row.rowType,
+          unitType: row.unitType ?? "#",
+          displayOrder: row.displayOrder,
+          catalogItemId: row.catalogItemId ?? null,
+          itemName: row.itemName ?? row.sectionName ?? "",
+          unitPrice: "0",
+          locationId: box.id,
+          quantityStart: String(counts.get(row.id) ?? 0),
+          quantitySold: "0",
+        }));
+        await tx.insert(shiftInventoryItemsTable).values(inserts);
+        inventoryItemsInserted = inserts.length;
+      } else if (legacyInventory.length) {
+        const inserts = legacyInventory.map(item => ({
+          shiftId: created.id, catalogItemId: item.catalogItemId ?? null, itemName: item.itemName,
+          unitPrice: String(item.unitPrice ?? 0), quantityStart: String(item.quantityStart),
+          rowType: "item", unitType: "#", displayOrder: 0,
+        }));
+        await tx.insert(shiftInventoryItemsTable).values(inserts);
+        inventoryItemsInserted = inserts.length;
       }
-
-      const qtyByTemplateId = new Map<number, number>(
-        inventorySnapshot.map(s => [s.templateItemId, s.quantityStart])
-      );
-
-      const inserts = templateRows.map(row => ({
-        shiftId: shift.id,
-        templateItemId: row.id,
-        sectionName: row.sectionName ?? null,
-        rowType: row.rowType,
-        unitType: row.unitType ?? "#",
-        displayOrder: row.displayOrder,
-        catalogItemId: row.catalogItemId ?? null,
-        itemName: row.itemName ?? row.sectionName ?? "",
-        unitPrice: "0",
-        locationId: shiftBoxLocationId,
-        quantityStart: String(shiftOpeningQuantity({
-          liveOnHand: row.catalogItemId != null && balanceByProductId.has(row.catalogItemId)
-            ? balanceByProductId.get(row.catalogItemId)!
-            : null,
-          confirmedCount: qtyByTemplateId.has(row.id) ? qtyByTemplateId.get(row.id)! : null,
-          templateDefault: parseFloat(String(row.startingQuantityDefault ?? 0)),
-        })),
-        quantitySold: "0",
-      }));
-
-      if (inserts.length > 0) {
-        await db.insert(shiftInventoryItemsTable).values(inserts);
-      }
-      inventoryItemsInserted = inserts.length;
-    } else if (legacyInventory.length > 0) {
-      const legacyInserts = legacyInventory.map(item => ({
-        shiftId: shift.id,
-        catalogItemId: item.catalogItemId ?? null,
-        itemName: item.itemName,
-        unitPrice: String(item.unitPrice ?? 0),
-        quantityStart: String(item.quantityStart),
-        rowType: "item",
-        unitType: "#",
-        displayOrder: 0,
-      }));
-      await db.insert(shiftInventoryItemsTable).values(legacyInserts);
-      inventoryItemsInserted = legacyInserts.length;
+      return { created, inventoryItemsInserted } as const;
+    });
+    let shiftResult: Awaited<ReturnType<typeof startShift>>;
+    try {
+      shiftResult = await startShift();
+    } catch (error) {
+      if (!(error instanceof InventoryMovementError)) throw error;
+      res.status(error.status).json({ error: error.message });
+      return;
     }
+    if (shiftResult.alreadyActive) {
+      res.json({ shift: await buildActiveShiftPayload(shiftResult.alreadyActive, req), alreadyClockedIn: true });
+      return;
+    }
+    if ("openSession" in shiftResult) { res.status(409).json({ error: "Reconcile and close the General Queue cash session before starting a CSR shift" }); return; }
+    if ("occupied" in shiftResult) { res.status(409).json({ error: "This CSR box is already checked out" }); return; }
+    const { created: shift, inventoryItemsInserted } = shiftResult;
 
     await printShiftDocuments({ tenantId, shiftId: shift.id, operatorUserId: tech.id }, { kind: "clock_in" });
 
