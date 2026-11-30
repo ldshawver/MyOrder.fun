@@ -2,9 +2,6 @@ import { Router, type IRouter } from "express";
 import { eq, and, asc, desc, gte, lte, sql } from "drizzle-orm";
 import {
   db,
-  csrBoxesTable,
-  labTechShiftsTable,
-  usersTable,
   catalogItemsTable,
   adminSettingsTable,
   inventoryLocationsTable,
@@ -516,26 +513,19 @@ router.get("/admin/inventory/location-report", requirePermission("inventory.view
 
   const tenantId = resolveInventoryTenantId(req);
   const { locationId } = query.data;
-  const [snapshot, supplies, balances, lastShifts] = await Promise.all([
+  const [snapshot, supplies, balances] = await Promise.all([
     getCatalogInventorySnapshot(tenantId, { provisionLocations: false }),
     db.select({ id: nonCatalogInventoryItemsTable.id, name: nonCatalogInventoryItemsTable.name, par: nonCatalogInventoryItemsTable.parLevel })
       .from(nonCatalogInventoryItemsTable).where(and(eq(nonCatalogInventoryItemsTable.tenantId, tenantId), eq(nonCatalogInventoryItemsTable.isActive, true))),
     db.select({ itemId: nonCatalogInventoryBalancesTable.itemId, locationId: nonCatalogInventoryBalancesTable.locationId, quantity: nonCatalogInventoryBalancesTable.quantityOnHand })
       .from(nonCatalogInventoryBalancesTable).where(and(eq(nonCatalogInventoryBalancesTable.tenantId, tenantId),
         locationId === undefined ? undefined : eq(nonCatalogInventoryBalancesTable.locationId, locationId))),
-    db.selectDistinctOn([csrBoxesTable.id], { boxId: csrBoxesTable.id, firstName: usersTable.firstName, lastName: usersTable.lastName })
-      .from(csrBoxesTable)
-      .innerJoin(labTechShiftsTable, and(eq(labTechShiftsTable.tenantId, csrBoxesTable.tenantId), eq(labTechShiftsTable.boxAssignmentId, csrBoxesTable.slug)))
-      .innerJoin(usersTable, and(eq(usersTable.id, labTechShiftsTable.techId), eq(usersTable.tenantId, csrBoxesTable.tenantId)))
-      .where(and(eq(csrBoxesTable.tenantId, tenantId), eq(usersTable.role, "csr")))
-      .orderBy(csrBoxesTable.id, desc(labTechShiftsTable.clockedInAt), desc(labTechShiftsTable.id)),
   ]);
   const selected = snapshot.locations.filter(location => locationId === undefined || location.id === locationId);
   if (locationId !== undefined && selected.length === 0) {
     res.status(404).json({ error: "Inventory location not found" });
     return;
   }
-  const names = new Map(lastShifts.map(shift => [shift.boxId, [shift.firstName, shift.lastName].filter(Boolean).join(" ") || null]));
   const suppliesById = new Map(supplies.map(item => [item.id, item]));
   const locations = selected.map(location => {
     const inventory = snapshot.items.map(item => {
@@ -547,8 +537,8 @@ router.get("/admin/inventory/location-report", requirePermission("inventory.view
       return item ? [{ number: item.id, name: item.name, quantity: balance.quantity, par: item.par }] : [];
     });
     return {
+      id: location.id,
       name: location.name,
-      lastCsr: location.csrBoxId === null ? null : names.get(location.csrBoxId) ?? null,
       inventory,
       operational,
     };

@@ -203,15 +203,14 @@ describe("GET /api/admin/inventory/location-report", () => {
       [{ id: 7, name: "Tape", par: "4" }],
       [{ itemId: 7, locationId: 2, quantity: "0" }],
     ]);
-    vi.mocked(db.selectDistinctOn).mockImplementation(() => makeChain([{ boxId: 8, firstName: "Jamie", lastName: "Lee" }]) as never);
   });
 
-  it("selects one location with its on-hand, PAR, supplies, and latest CSR projection", async () => {
+  it("selects one location with its on-hand, PAR, and supplies", async () => {
     const response = await supertest(buildApp(inventoryRouter)).get(`${url}?locationId=2`).expect(200);
     expect(response.headers["cache-control"]).toBe("no-store");
     expect(response.body.locations).toEqual([{
       name: "Storefront",
-      lastCsr: "Jamie Lee",
+      id: 2,
       inventory: [{ number: 1, name: "Item A", quantity: 3, par: 1 }],
       operational: [{ number: 7, name: "Tape", quantity: "0", par: "4" }],
     }]);
@@ -221,7 +220,7 @@ describe("GET /api/admin/inventory/location-report", () => {
   it("returns all scoped locations when no location is selected", async () => {
     const response = await supertest(buildApp(inventoryRouter)).get(url).expect(200);
     expect(response.body.locations.map((location: { name: string }) => location.name)).toEqual(["Backstock", "Storefront"]);
-    expect(response.body.locations[0].lastCsr).toBeNull();
+    expect(response.body.locations[0]).not.toHaveProperty("lastCsr");
   });
 
   it("rejects an unknown location", async () => {
