@@ -61,8 +61,6 @@ type TemplateRow = {
   startingQuantityDefault: number;
   catalogItemId: number | null;
   displayOrder: number;
-  menuPrice: number | null;
-  payoutPrice: number | null;
 };
 
 type InventorySnapshot = { templateItemId: number; quantityStart: number };
@@ -83,6 +81,7 @@ type ShiftSetup = {
   pickupNote?: string;
   inventoryConfirmed?: boolean;
   cashStorage?: "drawer" | "bag";
+  reconciliationLocationId?: number;
 };
 
 type EnrichedItem = {
@@ -286,11 +285,16 @@ function ClockInPanel({ onClockIn, getToken }: {
   const [deliveryMode, setDeliveryMode] = useState<"personal" | "uber" | "">("");
   const [quantities, setQuantities] = useState<Record<number, string>>({});
   const [inventoryAgreed, setInventoryAgreed] = useState(false);
-  const cashBankStart = "100";
+  const [cashBankStart, setCashBankStart] = useState("100.00");
+  const [reconciliationLocations, setReconciliationLocations] = useState<{ id: number; name: string }[]>([]);
+  const [reconciliationLocationId, setReconciliationLocationId] = useState("");
+  const validCashBank = /^\d{1,8}(?:\.\d{1,2})?$/.test(cashBankStart);
+  const needsTransfer = template.some(row => row.rowType === "item" && row.catalogItemId != null &&
+    Number(quantities[row.id]) !== (row.startingQuantityDefault ?? 0));
   const [cashStorage, setCashStorage] = useState<"drawer" | "bag" | "">("");
   const validCounts = template.filter(row => row.rowType === "item" || row.rowType === "cash").every(row => {
     const count = quantities[row.id];
-    return Boolean(count?.trim()) && Number.isFinite(Number(count)) && Number(count) >= 0 && Number(count) <= 9_999_999.999;
+    return Boolean(count && /^\d{1,7}(?:\.\d{1,3})?$/.test(count));
   });
   const [loadingTemplate, setLoadingTemplate] = useState(true);
   const [clocking, setClocking] = useState(false);
@@ -300,6 +304,8 @@ function ClockInPanel({ onClockIn, getToken }: {
     let cancelled = false;
     async function load() {
       setLoadingTemplate(true);
+      setTemplate([]);
+      setError(null);
       setInventoryAgreed(false);
       try {
         const token = await getToken();
@@ -309,10 +315,12 @@ function ClockInPanel({ onClockIn, getToken }: {
         if (cancelled) return;
         if (res.ok) {
           const data = await res.json();
+          if (cancelled) return;
           const rows = safeArray<TemplateRow>(data.template);
           const safeBoxes = safeArray<CsrBoxOption>(data.boxes);
           const boxOptions: CsrBoxOption[] = safeBoxes.length > 0 ? safeBoxes : CLOCK_IN_DEFAULT_BOXES;
           setTemplate(rows);
+          setReconciliationLocations(safeArray<{ id: number; name: string }>(data.reconciliationLocations));
           setBoxes(boxOptions);
           const nextShiftLocations = safeArray<ShiftLocationOption>(data.shiftLocationOptions);
           const nextDeliveryOptions = safeArray<DeliveryOption>(data.deliveryOptions);
@@ -335,7 +343,7 @@ function ClockInPanel({ onClockIn, getToken }: {
           setError(`Failed to load inventory template (${res.status}). Please refresh or contact support.`);
         }
       } catch {
-        setError("Could not reach the server. Check your connection and try again.");
+        if (!cancelled) setError("Could not reach the server. Check your connection and try again.");
       }
       if (!cancelled) setLoadingTemplate(false);
     }
@@ -355,8 +363,12 @@ function ClockInPanel({ onClockIn, getToken }: {
       setError("Choose personal delivery or Uber delivery for this shift.");
       return;
     }
-    if (!cashStorage || !validCounts) {
-      setError("Choose a cash drawer or bag and enter a valid opening count for each item.");
+    if (!cashStorage || !validCounts || !validCashBank) {
+      setError("Enter the counted cash bank, select its storage, and confirm a valid count for every item.");
+      return;
+    }
+    if (needsTransfer && !reconciliationLocationId) {
+      setError("Choose where the inventory difference came from or was returned.");
       return;
     }
     if (!inventoryAgreed) {
@@ -372,7 +384,7 @@ function ClockInPanel({ onClockIn, getToken }: {
           templateItemId: r.id,
           quantityStart: Number(quantities[r.id]),
         }));
-      await onClockIn(snapshot, parseFloat(cashBankStart) || 0, {
+      await onClockIn(snapshot, Number(cashBankStart), {
         boxAssignmentId,
         shiftLocationId,
         deliveryOptionId,
@@ -385,6 +397,7 @@ function ClockInPanel({ onClockIn, getToken }: {
         pickupNote: pickupNote.trim(),
         inventoryConfirmed: true,
         cashStorage,
+        reconciliationLocationId: reconciliationLocationId ? Number(reconciliationLocationId) : undefined,
       });
     } catch (err) {
       setError((err as Error).message ?? "Clock-in failed. Please try again.");
@@ -402,7 +415,7 @@ function ClockInPanel({ onClockIn, getToken }: {
     );
   }
 
-  if (error) {
+  if (error && !template.length) {
     return (
       <div className="glass-card rounded-2xl p-6 border border-red-500/20 text-center text-sm text-red-400">
         {error}
@@ -565,15 +578,15 @@ function ClockInPanel({ onClockIn, getToken }: {
           <Banknote size={11} />
           Starting Cash Bank
         </div>
-        <div className="flex items-center gap-3">
-          <div className="flex-1">
-            <div className="text-xs text-muted-foreground mb-1">Checking out this box accepts responsibility for its fixed $100 opening bank.</div>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-bold text-emerald-400">$</span>
-            <span className="font-mono font-bold text-emerald-400" data-testid="text-box-opening-bank">100.00</span>
-          </div>
-        </div>
+        <label className="flex flex-wrap items-center gap-2 text-sm">
+          Counted cash bank ($)
+          <Input type="number" min="0" max="99999999.99" step="0.01" inputMode="decimal"
+            className="h-9 w-32 text-right font-mono" data-testid="input-box-opening-bank"
+            value={cashBankStart} onChange={event => {
+              setCashBankStart(event.target.value);
+              setInventoryAgreed(false);
+            }} />
+        </label>
         <label className="mt-3 flex flex-wrap items-center gap-2 text-sm">
           Cash storage
           <select className="rounded-lg border border-border bg-background px-2 py-1" value={cashStorage}
@@ -606,21 +619,9 @@ function ClockInPanel({ onClockIn, getToken }: {
             <div className="divide-y divide-border/10">
               {section.items.map(row => (
                 <div key={row.id} className="flex items-center gap-3 px-6 py-2.5">
-                  <div className="flex-1 text-sm font-medium truncate">{row.itemName}</div>
-                  {row.menuPrice != null && (
-                    <div className="text-[10px] text-muted-foreground shrink-0 text-right w-16 font-mono">
-                      <span className="text-[9px] text-muted-foreground/50 block uppercase tracking-wider">Menu</span>
-                      ${row.menuPrice.toFixed(2)}
-                    </div>
-                  )}
-                  {row.payoutPrice != null && (
-                    <div className="text-[10px] text-emerald-400/80 shrink-0 text-right w-16 font-mono">
-                      <span className="text-[9px] text-muted-foreground/50 block uppercase tracking-wider">Sale</span>
-                      ${row.payoutPrice.toFixed(2)}
-                    </div>
-                  )}
-                  <div className="text-[10px] text-muted-foreground shrink-0 w-8 text-center">
-                    {row.unitType}
+                  <div className="min-w-0 flex-1">
+                    <div className="break-words text-sm font-medium">{row.itemName}</div>
+                    <div className="text-xs text-muted-foreground">On hand: {row.startingQuantityDefault ?? 0} {row.unitType}</div>
                   </div>
                   <Input type="number" min="0" max="9999999.999" step="0.001" inputMode="decimal"
                     aria-label={`Opening count for ${row.itemName}`}
@@ -640,14 +641,26 @@ function ClockInPanel({ onClockIn, getToken }: {
       </div>
 
       <div className="px-6 py-5 border-t border-border/40 space-y-3">
+        <label className="block text-sm">
+          Reconcile inventory differences with
+          <select value={reconciliationLocationId} onChange={event => {
+            setReconciliationLocationId(event.target.value);
+            setInventoryAgreed(false);
+          }} className="mt-1 block h-9 w-full rounded-xl border border-border/50 bg-background px-3"
+            data-testid="select-opening-reconciliation-location">
+            <option value="">Choose backstock or storefront</option>
+            {reconciliationLocations.map(location => <option key={location.id} value={location.id}>{location.name}</option>)}
+          </select>
+        </label>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <label className="flex items-start gap-3 text-sm">
           <input type="checkbox" checked={inventoryAgreed} onChange={event => setInventoryAgreed(event.target.checked)} className="mt-1 size-4 accent-primary" data-testid="checkbox-inventory-agreement" />
-          <span>I agree these amounts are the current inventory in this box. I am responsible for any discrepancy.</span>
+          <span>I agree these are the cash and inventory amounts on hand at the start of my shift.</span>
         </label>
         <Button
           className="w-full rounded-xl h-10 font-bold text-sm shadow-lg shadow-primary/20"
           onClick={handleSubmit}
-          disabled={clocking || !cashStorage || !validCounts || !mandatoryChecksComplete || !inventoryAgreed || (deliveryMode !== "personal" && deliveryMode !== "uber")}
+          disabled={clocking || !cashStorage || !validCounts || !validCashBank || (needsTransfer && !reconciliationLocationId) || !mandatoryChecksComplete || !inventoryAgreed || (deliveryMode !== "personal" && deliveryMode !== "uber")}
           data-testid="button-clock-in"
         >
           <LogIn size={15} className="mr-2" />
@@ -1604,6 +1617,7 @@ function CustomerServiceRepQueueContent() {
       body: JSON.stringify({
         inventorySnapshot: snapshot,
         cashBankStart,
+        reconciliationLocationId: setup.reconciliationLocationId,
         boxAssignmentId: setup.boxAssignmentId,
         setup: {
           shiftLocationId: setup.shiftLocationId,
