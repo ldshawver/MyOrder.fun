@@ -345,7 +345,7 @@ paths:
           name: status
           schema:
             type: string
-            enum: [pending, submitted, confirmed, accepted, processing, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded]
+            enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded]
         - in: query
           name: customerId
           schema:
@@ -2074,7 +2074,7 @@ components:
           type: string
         status:
           type: string
-          enum: [pending, submitted, confirmed, accepted, processing, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded]
+          enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded]
         paymentStatus:
           type: string
           enum: [unpaid, pending, paid, partially_refunded, refunded, failed]
@@ -2192,7 +2192,7 @@ components:
           type: boolean
         fulfillmentStatus:
           type: string
-          enum: [submitted, accepted, preparing, ready, completed, cancelled]
+          enum: [submitted, accepted, in_progress, preparing, ready, completed, cancelled]
           nullable: true
         trackingUrl:
           type: string
@@ -2419,7 +2419,7 @@ components:
       properties:
         status:
           type: string
-          enum: [pending, submitted, confirmed, accepted, processing, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded]
+          enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded]
         notes:
           type: string
       required: [status]
