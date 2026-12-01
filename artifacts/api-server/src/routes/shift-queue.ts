@@ -171,11 +171,11 @@ router.get("/shift-queue/orders", requirePermission("queue.view"), async (req, r
     const scope = shift && isShiftOrderRoutable(shift)
       ? sql`(${ordersTable.assignedShiftId} = ${shift.id} OR (${ordersTable.assignedShiftId} IS NULL AND (${ordersTable.assignedCsrUserId} IS NULL OR ${ordersTable.assignedCsrUserId} = ${actor.id})))`
       : sql`(${ordersTable.assignedShiftId} IS NULL AND (${ordersTable.assignedCsrUserId} IS NULL OR ${ordersTable.assignedCsrUserId} = ${actor.id}))`;
-    const orders = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), activeQueueOrder, scope)).orderBy(desc(ordersTable.createdAt));
+    const orders = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), sql`${ordersTable.status} NOT IN ('completed', 'cancelled', 'voided', 'archived', 'refunded')`, scope)).orderBy(desc(ordersTable.createdAt));
     res.json({ orders: await buildStaffOrderCards(tenantId, orders), total: orders.length });
     return;
   }
-  const orders = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), activeQueueOrder)).orderBy(desc(ordersTable.createdAt));
+  const orders = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), sql`${ordersTable.status} NOT IN ('completed', 'cancelled', 'voided', 'archived', 'refunded')`)).orderBy(desc(ordersTable.createdAt));
   res.json({ orders: await buildStaffOrderCards(tenantId, orders), total: orders.length });
 });
 
