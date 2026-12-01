@@ -162,7 +162,7 @@ function CatalogItemCard({
   menuMode: MenuMode;
 }) {
   const isLC = menuMode === "lucifer";
-  const [imgError, setImgError] = useState(false);
+  const [failedImage, setFailedImage] = useState<string | null>(null);
   const [addedFeedback, setAddedFeedback] = useState(false);
   const [selectedOptionId, setSelectedOptionId] = useState<number | null>(null);
   const [selectedValues, setSelectedValues] = useState<Record<string, string>>({});
@@ -173,9 +173,11 @@ function CatalogItemCard({
   const isInCart = !!selectedOption && cart.some(c => c.optionId === selectedOption.id);
   const displayName = product?.name ?? (isLC ? (item.luciferCruzName || item.name) : (item.alavontName || item.name));
   const media = (item.mediaGallery ?? []).filter((entry) => entry.src?.trim());
-  const primaryImage = isLC
+  const productImage = isLC
     ? (item.luciferCruzImageUrl?.trim() || media[0]?.src?.trim() || item.imageUrl?.trim() || null)
     : (item.imageUrl?.trim() || item.alavontImageUrl?.trim() || media[0]?.src?.trim() || null);
+  const variantImage = isLC ? null : getSafeImageSrc(selectedOption?.imageUrl);
+  const primaryImage = variantImage && variantImage !== failedImage ? variantImage : productImage;
   // The sale badge is intentionally independent from whether checkout charges
   // the configured sale price.
   const hasSale = item.isSaleFeatured === true;
@@ -195,29 +197,11 @@ function CatalogItemCard({
     >
       {/* Thumbnail */}
       <div className="holiday-product-image relative aspect-square overflow-hidden" style={{ background: isLC ? "#0A0000" : undefined }}>
-        {primaryImage && !imgError ? (
-          <>
-            <img
-              src={primaryImage}
-              alt={displayName}
-              className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 ${media.length > 1 ? "group-hover:opacity-0" : ""}`}
-              onError={() => setImgError(true)}
-            />
-            {media.length > 1 && (
-              <div className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-300">
-                {media.slice(0, 4).map((entry, index) => (
-                  entry.type === "video" ? (
-                    <video
-                      key={entry.src}
-                      src={entry.src}
-                      muted
-                      loop
-                      playsInline
-                      autoPlay
-                      className="absolute inset-0 w-full h-full object-cover catalog-card-media-frame"
-                      style={{ animationDelay: `${index * 1.4}s` }}
-                    />
-                  ) : (
+        {primaryImage && primaryImage !== failedImage ? (
+          <img key={primaryImage} src={primaryImage} alt={displayName}
+            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+            onError={() => setFailedImage(primaryImage)} />
+        ) : (
                     <img
                       key={entry.src}
                       src={entry.src}
@@ -345,7 +329,7 @@ function CatalogItemCard({
             disabled={!selectedOption || !selectedOption.orderable || optionsLoading}
             onClick={() => {
               if (!product || !selectedOption) return;
-              addItem(optionCartEntry(product, selectedOption, item.imageUrl ?? null));
+              addItem(optionCartEntry(product, selectedOption, primaryImage));
               setAddedFeedback(true);
               setTimeout(() => setAddedFeedback(false), 1800);
             }}

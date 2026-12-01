@@ -2,6 +2,7 @@ export type SellableOption = {
   id: number;
   catalogItemId: number;
   label: string;
+  imageUrl?: string | null;
   price: string;
   isAvailable: boolean;
   showCatalogueStockIndicator: boolean;
