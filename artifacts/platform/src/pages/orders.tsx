@@ -20,6 +20,43 @@ const canPrepare = (order: StaffOrder) => order.paymentStatus === "paid" ||
 
 const CLOSED_ORDER_STATES = new Set(["completed", "cancelled", "canceled", "refunded", "voided", "archived", "delivered"]);
 
+function CashCloseout({ order, getToken, onClosed }: {
+  order: Order; getToken: () => Promise<string | null>; onClosed: () => Promise<void>;
+}) {
+  const [amount, setAmount] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [key] = useState(() => `order-card-${order.id}-${crypto.randomUUID()}`);
+  async function close() {
+    setBusy(true);
+    setError(null);
+    try {
+      const token = await getToken();
+      const response = await fetch(`/api/orders/${order.id}/closeout`, {
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ paymentMethod: "cash", amountTendered: amount, idempotencyKey: key }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error ?? "Cash closeout could not be completed.");
+      await onClosed();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Cash closeout could not be completed.");
+    } finally { setBusy(false); }
+  }
+  return <div className="mt-3 space-y-2 rounded-lg border p-3">
+    <label className="block text-sm">Cash received
+      <input aria-label={`Cash received for order ${order.id}`} inputMode="decimal" value={amount}
+        onChange={event => setAmount(event.target.value)} disabled={busy}
+        className="mt-1 block w-full rounded border bg-background p-2" />
+    </label>
+    <button type="button" disabled={busy || !/^\d{1,7}(\.\d{1,2})?$/.test(amount) || Number(amount) < Number(order.remainingTenderAmount ?? order.total)}
+      onClick={() => void close()} className="w-full rounded-lg bg-primary p-2 text-sm text-primary-foreground disabled:opacity-50">
+      {busy ? "Closing…" : "Confirm cash received & close"}
+    </button>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+  </div>;
+}
+
 function StatusBadge({ status }: { status: string }) {
   const cls = `status-${status.toLowerCase()}`;
   return (
@@ -270,7 +307,7 @@ export default function Orders() {
                   <div>
                     <div className="text-sm font-bold font-mono text-primary group-hover:underline" data-testid={`link-order-${order.id}`}>#{order.id}</div>
                     <div className="text-xs text-muted-foreground mt-0.5">
-                      {new Date(order.createdAt).toLocaleDateString()}
+                      {new Date(order.createdAt).toLocaleString()}
                     </div>
                   </div>
                   <div className="text-base font-bold font-mono">${order.total.toLocaleString(undefined, { minimumFractionDigits: 2 })}</div>
@@ -284,6 +321,12 @@ export default function Orders() {
                 </div>
                   <OrderCardDetails order={order} />
                 </Link>
+                <ul className="mt-3 space-y-1 border-t pt-2 text-sm" aria-label={`Items in order ${order.id}`}>
+                  {order.items.map(item => <li key={item.id} className="flex justify-between gap-2">
+                    <span>{item.quantity} × {item.catalogItemName}</span>
+                    <span>${Number(item.totalPrice).toFixed(2)}</span>
+                  </li>)}
+                </ul>
                 {uber && order.deliveryFee != null && <p className="mt-2 text-xs text-muted-foreground">Uber fee in order total: ${order.deliveryFee.toFixed(2)}</p>}
                 {uber && <OrderCourier orderId={order.id} busy={actioningOrderId !== null} request={
                   (uberGroup?.status ?? lifecycle) === "ready" && order.paymentStatus === "paid"
@@ -291,7 +334,7 @@ export default function Orders() {
                 } complete={(uberGroup?.status ?? lifecycle) === "ready" && order.paymentStatus === "paid"
                   ? () => void advanceOrder(order, uberGroup, true) : undefined} />}
                 {cashDue && (
-                  <Link className="mt-3 block text-xs font-semibold text-primary underline" href={`/orders/${order.id}?cashCloseout=1`}>Close out cash</Link>
+                  <CashCloseout order={order} getToken={getToken} onClosed={refreshStaffOrders} />
                 )}
                 {groups.length > 0 && canPrepare(order) && groups.filter(group => group.provider !== "cj").map(group => {
                   const stage = staffVisibleFulfillmentState(group.status);
