@@ -494,7 +494,11 @@ describe("admin/POS/security cleanup regressions", () => {
     expect(queue).toContain('ALTER TABLE "orders" ADD COLUMN IF NOT EXISTS "completed_at" timestamptz');
     expect(queue).toContain('CREATE INDEX IF NOT EXISTS "orders_archived_at_idx"');
     expect(queue).toContain('router.get("/shift-queue/orders"');
-    expect(queue).toContain('eq(ordersTable.paymentStatus, "paid")');
+    const queueFilter = queue.slice(queue.indexOf("const activeQueueOrder"), queue.indexOf("async function"));
+    expect(queueFilter).not.toContain("ordersTable.paymentStatus");
+    const cards = src("artifacts/platform/src/pages/orders.tsx");
+    expect(cards).toContain('order.paymentStatus === "paid"');
+    expect(cards).toContain("Awaiting verified payment");
   });
 
   it("repairs missing shift_routing_config and falls back when tenant row is absent", () => {
