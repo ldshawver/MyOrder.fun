@@ -1612,6 +1612,21 @@ router.post(
   }
 );
 
+async function listOpenShiftOrderIds(executor: Pick<typeof db, "execute">, tenantId: number, shiftId: number): Promise<number[]> {
+  const result = await executor.execute(sql`
+    SELECT id FROM orders
+    WHERE tenant_id = ${tenantId} AND assigned_shift_id = ${shiftId}
+      AND status NOT IN (${sql.join(TERMINAL_ORDER_STATUSES.map(status => sql`${status}`), sql`, `)})
+    ORDER BY id
+  `);
+  const records = Array.isArray(result) ? result : result.rows;
+  return records.map(record => Number(record.id));
+}
+
+function openShiftOrdersMessage(ids: number[]) {
+  return `Resolve or reassign open orders before closing this shift (${ids.map(id => `#${id}`).join(", ")}).`;
+}
+
 // ─── POST /api/shifts/clock-out ───────────────────────────────────────────────
 router.post(
   "/shifts/clock-out",
@@ -1645,6 +1660,12 @@ router.post(
       return;
     }
     const { endingInventory, cashBankEnd } = submitted.data;
+    const openOrders = await listOpenShiftOrderIds(db, req.authorizedTenantId!, activeShift.id);
+    if (openOrders.length) {
+      res.status(409).json({ error: openShiftOrdersMessage(openOrders), orderIds: openOrders });
+      return;
+    }
+
 
     const stats = await computeShiftStats(activeShift.id, activeShift.tenantId ?? null, req);
 
@@ -2554,6 +2575,9 @@ router.post(
         SELECT pg_advisory_xact_lock(${shift.tenantId}, ordered.id)
         FROM (SELECT id FROM orders WHERE tenant_id=${shift.tenantId} AND assigned_shift_id=${shiftId} ORDER BY id) ordered
       `);
+
+      const openOrders = await listOpenShiftOrderIds(tx, tenantId, shiftId);
+      if (openOrders.length) return { conflict: openShiftOrdersMessage(openOrders), details: { orderIds: openOrders } };
 
       const stats = await computeShiftStats(shiftId, shift.tenantId, req, tx);
       const snapshotItems = await tx.select().from(shiftInventoryItemsTable)
