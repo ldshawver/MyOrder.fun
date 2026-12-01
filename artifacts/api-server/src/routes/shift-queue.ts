@@ -21,9 +21,6 @@ const ACTIVE_FULFILLMENT_STATUSES = ["submitted", "in_progress", "preparing", "r
 // Keep terminal fulfillment states out even when an old status is stale.
 const activeQueueOrder = and(
   inArray(ordersTable.status, [...QUEUE_ORDER_STATUSES, "confirmed"]),
-  // Cash is collected by staff at handoff; only unverified digital payment
-  // must be held out of fulfillment.
-  or(eq(ordersTable.paymentStatus, "paid"), eq(ordersTable.paymentMethod, "cash")),
   or(
     inArray(ordersTable.fulfillmentStatus, ACTIVE_FULFILLMENT_STATUSES),
     and(isNull(ordersTable.fulfillmentStatus), inArray(ordersTable.status, [...QUEUE_ORDER_STATUSES, "confirmed"])),
