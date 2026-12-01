@@ -1,3 +1,4 @@
+import { SupervisorOrderEditor } from "@/components/SupervisorOrderEditor";
 import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -89,7 +90,7 @@ export default function Orders() {
   const { data: user } = useGetCurrentUser({ query: { queryKey: ["getCurrentUser"] } });
   const userRole = normalizeNotificationRole(user?.role);
   const isCustomer = userRole === "user";
-  const isSupervisor = userRole === "global_admin" || userRole === "admin";
+  const isSupervisor = ["global_admin", "admin", "supervisor"].includes(userRole);
   const [staffOrders, setStaffOrders] = useState<StaffOrder[]>([]);
   const [staffLoading, setStaffLoading] = useState(false);
   const [staffError, setStaffError] = useState<string | null>(null);
@@ -333,6 +334,7 @@ export default function Orders() {
                     ? () => void advanceOrder(order, uberGroup) : undefined
                 } complete={(uberGroup?.status ?? lifecycle) === "ready" && order.paymentStatus === "paid"
                   ? () => void advanceOrder(order, uberGroup, true) : undefined} />}
+                {isSupervisor && <SupervisorOrderEditor order={order} getToken={getToken} onSaved={refreshStaffOrders} />}
                 {cashDue && (
                   <CashCloseout order={order} getToken={getToken} onClosed={refreshStaffOrders} />
                 )}
