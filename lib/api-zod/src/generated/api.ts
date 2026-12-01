@@ -664,7 +664,7 @@ export const listOrdersQueryPageDefault = 1;
 export const listOrdersQueryLimitDefault = 20;
 
 export const ListOrdersQueryParams = zod.object({
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']).optional(),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']).optional(),
   "customerId": zod.coerce.number().optional(),
   "page": zod.coerce.number().default(listOrdersQueryPageDefault),
   "limit": zod.coerce.number().default(listOrdersQueryLimitDefault)
@@ -681,7 +681,7 @@ export const ListOrdersResponse = zod.object({
   "customerId": zod.number(),
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -752,7 +752,7 @@ export const ListOrdersResponse = zod.object({
   "estimatedReadyAt": zod.coerce.date().nullish(),
   "readyAt": zod.coerce.date().nullish(),
   "etaAdjustedBySupervisor": zod.boolean().optional(),
-  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
+  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'in_progress', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
   "trackingUrl": zod.string().nullish(),
   "trackingSubmittedAt": zod.coerce.date().nullish(),
   "handoffChecklist": zod.object({
@@ -904,7 +904,7 @@ export const GetOrderResponse = zod.object({
   "customerId": zod.number(),
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -975,7 +975,7 @@ export const GetOrderResponse = zod.object({
   "estimatedReadyAt": zod.coerce.date().nullish(),
   "readyAt": zod.coerce.date().nullish(),
   "etaAdjustedBySupervisor": zod.boolean().optional(),
-  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
+  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'in_progress', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
   "trackingUrl": zod.string().nullish(),
   "trackingSubmittedAt": zod.coerce.date().nullish(),
   "handoffChecklist": zod.object({
@@ -1001,7 +1001,7 @@ export const UpdateOrderStatusParams = zod.object({
 })
 
 export const UpdateOrderStatusBody = zod.object({
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
   "notes": zod.string().optional()
 })
 
@@ -1015,7 +1015,7 @@ export const UpdateOrderStatusResponse = zod.object({
   "customerId": zod.number(),
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1086,7 +1086,7 @@ export const UpdateOrderStatusResponse = zod.object({
   "estimatedReadyAt": zod.coerce.date().nullish(),
   "readyAt": zod.coerce.date().nullish(),
   "etaAdjustedBySupervisor": zod.boolean().optional(),
-  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
+  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'in_progress', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
   "trackingUrl": zod.string().nullish(),
   "trackingSubmittedAt": zod.coerce.date().nullish(),
   "handoffChecklist": zod.object({
@@ -1137,7 +1137,7 @@ export const AcceptOrderResponse = zod.object({
   "customerId": zod.number(),
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1208,7 +1208,7 @@ export const AcceptOrderResponse = zod.object({
   "estimatedReadyAt": zod.coerce.date().nullish(),
   "readyAt": zod.coerce.date().nullish(),
   "etaAdjustedBySupervisor": zod.boolean().optional(),
-  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
+  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'in_progress', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
   "trackingUrl": zod.string().nullish(),
   "trackingSubmittedAt": zod.coerce.date().nullish(),
   "handoffChecklist": zod.object({
@@ -1255,7 +1255,7 @@ export const AdjustOrderEtaResponse = zod.object({
   "customerId": zod.number(),
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1326,7 +1326,7 @@ export const AdjustOrderEtaResponse = zod.object({
   "estimatedReadyAt": zod.coerce.date().nullish(),
   "readyAt": zod.coerce.date().nullish(),
   "etaAdjustedBySupervisor": zod.boolean().optional(),
-  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
+  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'in_progress', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
   "trackingUrl": zod.string().nullish(),
   "trackingSubmittedAt": zod.coerce.date().nullish(),
   "handoffChecklist": zod.object({
@@ -1361,7 +1361,7 @@ export const MarkOrderReadyResponse = zod.object({
   "customerId": zod.number(),
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1432,7 +1432,7 @@ export const MarkOrderReadyResponse = zod.object({
   "estimatedReadyAt": zod.coerce.date().nullish(),
   "readyAt": zod.coerce.date().nullish(),
   "etaAdjustedBySupervisor": zod.boolean().optional(),
-  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
+  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'in_progress', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
   "trackingUrl": zod.string().nullish(),
   "trackingSubmittedAt": zod.coerce.date().nullish(),
   "handoffChecklist": zod.object({
@@ -1471,7 +1471,7 @@ export const ReassignOrderResponse = zod.object({
   "customerId": zod.number(),
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1542,7 +1542,7 @@ export const ReassignOrderResponse = zod.object({
   "estimatedReadyAt": zod.coerce.date().nullish(),
   "readyAt": zod.coerce.date().nullish(),
   "etaAdjustedBySupervisor": zod.boolean().optional(),
-  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
+  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'in_progress', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
   "trackingUrl": zod.string().nullish(),
   "trackingSubmittedAt": zod.coerce.date().nullish(),
   "handoffChecklist": zod.object({
@@ -1606,7 +1606,7 @@ export const ListDelayedOrdersResponse = zod.object({
   "customerId": zod.number(),
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1677,7 +1677,7 @@ export const ListDelayedOrdersResponse = zod.object({
   "estimatedReadyAt": zod.coerce.date().nullish(),
   "readyAt": zod.coerce.date().nullish(),
   "etaAdjustedBySupervisor": zod.boolean().optional(),
-  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
+  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'in_progress', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
   "trackingUrl": zod.string().nullish(),
   "trackingSubmittedAt": zod.coerce.date().nullish(),
   "handoffChecklist": zod.object({
@@ -1717,7 +1717,7 @@ export const GetRecentOrdersResponse = zod.object({
   "customerId": zod.number(),
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1788,7 +1788,7 @@ export const GetRecentOrdersResponse = zod.object({
   "estimatedReadyAt": zod.coerce.date().nullish(),
   "readyAt": zod.coerce.date().nullish(),
   "etaAdjustedBySupervisor": zod.boolean().optional(),
-  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
+  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'in_progress', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
   "trackingUrl": zod.string().nullish(),
   "trackingSubmittedAt": zod.coerce.date().nullish(),
   "handoffChecklist": zod.object({
@@ -2640,7 +2640,7 @@ export const ConfirmPaymentResponse = zod.object({
   "customerId": zod.number(),
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
-  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
+  "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded']),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -2711,7 +2711,7 @@ export const ConfirmPaymentResponse = zod.object({
   "estimatedReadyAt": zod.coerce.date().nullish(),
   "readyAt": zod.coerce.date().nullish(),
   "etaAdjustedBySupervisor": zod.boolean().optional(),
-  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
+  "fulfillmentStatus": zod.enum(['submitted', 'accepted', 'in_progress', 'preparing', 'ready', 'completed', 'cancelled']).nullish(),
   "trackingUrl": zod.string().nullish(),
   "trackingSubmittedAt": zod.coerce.date().nullish(),
   "handoffChecklist": zod.object({

@@ -13,6 +13,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import express from "express";
 import supertest from "supertest";
+import { GetOrderResponse } from "@workspace/api-zod";
 
 const closureState = vi.hoisted(() => ({ windows: [] as Array<{ startsAt: string; endsAt: string; message: string }> }));
 vi.mock("../../lib/storefrontClosures", async importOriginal => {
@@ -932,6 +933,11 @@ describe("SSE event emission via the live route handlers", () => {
     expect(delayed.status).toBe(403);
     expect(csrs.status).toBe(403);
   });
+});
+
+it("accepts the in-progress order and fulfillment states returned after a staff claim", () => {
+  expect(GetOrderResponse.shape.status.parse("in_progress")).toBe("in_progress");
+  expect(GetOrderResponse.shape.fulfillmentStatus.parse("in_progress")).toBe("in_progress");
 });
 
 describe("order completion authorization", () => {
