@@ -1,3 +1,4 @@
+import { SupervisorOrderEditor } from "@/components/SupervisorOrderEditor";
 import { useState, useEffect, useRef } from "react";
 import { useParams, Link } from "wouter";
 import {
@@ -329,7 +330,7 @@ export default function OrderDetail() {
   const { getToken } = useAuth();
   const userRole = normalizeNotificationRole(user?.role);
   const canEditStatus = userRole === "global_admin" || userRole === "admin" || userRole === "csr";
-  const canManageRouting = userRole === "global_admin" || userRole === "admin";
+  const canManageRouting = ["global_admin", "admin", "supervisor"].includes(userRole);
   const canRefund = userRole === "global_admin" || userRole === "admin" || userRole === "supervisor";
   const isCustomer = userRole === "user";
 
@@ -577,6 +578,9 @@ export default function OrderDetail() {
           {new Date(order.createdAt).toLocaleString()}
         </p>
       </div>
+
+      {canRefund && <SupervisorOrderEditor key={`${order.id}:${order.updatedAt}`} order={order} getToken={getToken}
+        onSaved={async () => { await queryClient.invalidateQueries({ queryKey: getGetOrderQueryKey(id) }); }} />}
 
       {canRefund && order.paymentStatus !== OrderPaymentStatus.unpaid && (
         <RefundReturnPanel order={order} getToken={getToken} onDone={() => { void queryClient.invalidateQueries({ queryKey: getGetOrderQueryKey(id) }); }} />

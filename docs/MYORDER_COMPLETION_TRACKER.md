@@ -609,3 +609,12 @@ Evidence:
 
 - PayPal/Uber credential-backed sandbox verification.
 - PayPal/CJ/Uber credential-backed sandbox verification remains external; synthetic contracts may continue without credentials.
+
+
+### Order-card and supervisor editing recovery (2026-12-01)
+
+- Prepared card item quantities, names and line totals; date/time, selected tender and fulfillment badges; cash input and canonical closeout action. Staff queue includes all nonterminal orders, including unpaid digital orders; payment verification still gates fulfillment.
+- Added supervisor/admin operational editing directly on cards and order detail, including closed-order correction notes and open-order ready time. Edits require a reason and expected revision, tenant scope, advisory/row locks, and an atomic before/after audit record. Closed order state and financial snapshots remain intact.
+- Added supervisor access to the existing routing/ETA controls. Detail API contract accepts the operational in_progress state.
+- Quantity changes, adding/removing items, tender switching, reopening financial settlement, and the six historical cash recoveries are NOT completed by this editor. They require an audited correction/replacement workflow, provider reconciliation where applicable, and accountable cash handling without rewriting finalized shift totals or immutable tax records.
+- Production was verified still on c9fd457c when this work began. These source changes are not yet deployed; do not describe them as live until verified after staged release.

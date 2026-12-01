@@ -1,0 +1,68 @@
+import { useState } from "react";
+import { Link } from "wouter";
+import type { Order } from "@workspace/api-client-react";
+
+const terminal = new Set(["completed", "cancelled", "canceled", "refunded", "voided", "archived", "closed", "delivered"]);
+
+export function SupervisorOrderEditor({ order, getToken, onSaved }: {
+  order: Order; getToken: () => Promise<string | null>; onSaved: () => Promise<void>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [notes, setNotes] = useState(order.notes ?? "");
+  const [minutes, setMinutes] = useState("");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const closed = terminal.has(order.status) || terminal.has(order.fulfillmentStatus ?? "");
+  const notesChanged = notes.trim() !== (order.notes ?? "");
+  const validMinutes = /^\d{1,4}$/.test(minutes) && Number(minutes) >= 1 && Number(minutes) <= 1440;
+  const changed = notesChanged || (!closed && validMinutes);
+
+  async function save() {
+    setBusy(true); setError(null);
+    try {
+      const token = await getToken();
+      if (!token) throw new Error("Please sign in again before saving.");
+      const response = await fetch(`/api/admin/orders/${order.id}/details`, {
+        method: "PATCH", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ expectedUpdatedAt: order.updatedAt, reason: reason.trim(),
+          ...(notesChanged ? { notes: notes.trim() } : {}),
+          ...(!closed && validMinutes ? { promisedMinutes: Number(minutes) } : {}),
+        }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error ?? "Could not save the order edit.");
+      await onSaved(); setOpen(false); setReason(""); setMinutes("");
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save the order edit."); }
+    finally { setBusy(false); }
+  }
+
+  return <div className="mt-3 rounded-lg border border-border p-3" data-testid={`supervisor-editor-${order.id}`}>
+    <button type="button" className="text-sm font-semibold underline" aria-expanded={open} disabled={busy}
+      onClick={() => { if (!open) { setNotes(order.notes ?? ""); setMinutes(""); setError(null); } setOpen(!open); }}>
+      {open ? "Hide order editing" : "Edit order details"}
+    </button>
+    {open && <div className="mt-3 space-y-3">
+      <label className="block text-sm">Customer-visible order note
+        <textarea className="mt-1 w-full rounded border bg-background p-2" maxLength={2000} value={notes}
+          onChange={event => setNotes(event.target.value)} disabled={busy} />
+      </label>
+      {!closed && <label className="block text-sm">Ready in minutes from now (optional)
+        <input type="number" min={1} max={1440} step={1} value={minutes} disabled={busy}
+          onChange={event => setMinutes(event.target.value)} className="mt-1 w-full rounded border bg-background p-2" />
+      </label>}
+      <label className="block text-sm">Reason for edit (required)
+        <input className="mt-1 w-full rounded border bg-background p-2" maxLength={500} value={reason}
+          onChange={event => setReason(event.target.value)} disabled={busy} />
+      </label>
+      <p className="text-xs text-muted-foreground">This editor changes notes and ready time. Items and recorded payments retain their original sale history.
+        {order.paymentStatus !== "unpaid" && <> Use the <Link className="underline" href={`/orders/${order.id}`}>refund controls</Link> for paid-item corrections.</>}
+      </p>
+      <button type="button" onClick={() => void save()} disabled={busy || !changed || reason.trim().length < 3 || (!!minutes && !validMinutes)}
+        className="rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50">
+        {busy ? "Saving…" : "Save order details"}
+      </button>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    </div>}
+  </div>;
+}
