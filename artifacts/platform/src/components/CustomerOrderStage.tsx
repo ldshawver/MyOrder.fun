@@ -23,6 +23,9 @@ type StagePayload = {
 export type StageOrder = {
   id: number;
   status: string;
+  paymentStatus?: string;
+  selectedPaymentMethod?: string | null;
+  paymentMethod?: string | null;
   fulfillmentStatus?: string | null;
   createdAt: string | Date;
   updatedAt?: string | Date | null;
@@ -91,6 +94,17 @@ export function CustomerOrderStage({ order }: { order: StageOrder }) {
       queryClient.invalidateQueries({ queryKey: getGetOrderQueryKey(order.id) });
     }
   });
+
+  const tender = (order.selectedPaymentMethod ?? order.paymentMethod)?.replace("customer_credit+", "");
+  const digitalPaymentPending = order.paymentStatus != null && order.paymentStatus !== "paid" && tender !== "cash"
+    && !["cancelled", "canceled", "voided", "archived", "refunded"].includes(order.status);
+  if (digitalPaymentPending) return (
+    <section role="status" className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4" data-testid="customer-payment-pending">
+      <h2 className="font-bold">Payment not confirmed</h2>
+      <p className="mt-2 text-sm">Your order was received, but payment has not been verified. It is not cleared for pickup or delivery.</p>
+      <p className="mt-1 text-sm">Check the payment section below. If your payment account shows a charge, contact the store before trying again.</p>
+    </section>
+  );
 
   const serverNow = Date.parse(asIso(order.serverNow) ?? "");
   const pickupAt = asIso(stage?.pickupAt ?? order.pickupAt);

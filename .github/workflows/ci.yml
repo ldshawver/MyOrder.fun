@@ -108,6 +108,8 @@ jobs:
       - run: pnpm lint:ratchet
       - run: pnpm --filter @workspace/scripts inventory:lockdown
       - run: pnpm test
+      - name: Verify payment approval, storage recovery and unpaid customer messaging
+        run: pnpm --filter @workspace/platform exec vitest run src/components/__tests__/PayPalCheckoutButton.dom.test.tsx src/components/__tests__/PayPalCheckoutButton.test.tsx src/components/__tests__/CustomerOrderStage.payment.dom.test.tsx
       - name: Validate migration history, lineage, and schema fingerprints
         run: >-
           pnpm --filter @workspace/db exec tsx --test

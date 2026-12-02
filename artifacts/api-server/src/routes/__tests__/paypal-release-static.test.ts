@@ -64,7 +64,8 @@ describe("PayPal release security structure", () => {
     expect(checkout).toContain('createOrder={() => createCheckoutOrder("paypal")}');
     expect(checkout).toContain("Your order is created only after you start a provider-controlled payment.");
     expect(service).toContain("A new browser session must resume an existing durable PayPal order");
-    expect(service).toContain('inArray(paymentAttemptsTable.state, ["created", "capturing", "reconciliation_required"])');
+    expect(service).toContain("if (unresolved) return this.resumeCreatedAttempt(tx, order, unresolved, input.fundingSource)");
+    expect(service).toContain('authoritative.status !== "CREATED"');
   });
   it("releases an explicitly cancelled buyer checkout but preserves unknown outcomes for recovery", () => {
     expect(route).toContain('/payments/paypal/orders/:orderId/cancel');

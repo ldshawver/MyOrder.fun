@@ -82,6 +82,34 @@ const config = { enabled: true, environment: "sandbox" } as never;
 beforeEach(() => { state.attempts = []; state.captures = []; state.snapshots = []; state.reservations = []; state.audit = []; state.reserved.mockReset(); state.released.mockReset(); testOrder.status = "submitted"; testOrder.remainingTenderAmount = "12.00"; });
 
 describe("payment attempt and inventory lifecycle", () => {
+  it("resumes the same unapproved provider checkout after a browser retry with a new key", async () => {
+    state.attempts.push({ id: 81, tenantId: 2, orderId: 4, providerOrderId: "P-RESUME", providerEnvironment: "sandbox", idempotencyKey: "old-browser-key", state: "created", requestedAmount: "12.00", requestedCurrency: "USD" });
+    const provider = { getOrder: vi.fn(async () => ({ id: "P-RESUME", status: "CREATED", amount: {value:"12.00",currency:"USD"} })), createOrder: vi.fn(), captureOrder: vi.fn() };
+    const service = new PaymentService(config, provider as never);
+    await expect(service.create({...input,idempotencyKey:"new-browser-key"})).resolves.toEqual({attemptId:81,providerOrderId:"P-RESUME",status:"created",replayed:true});
+    await expect(service.create({...input,idempotencyKey:"old-browser-key"})).resolves.toMatchObject({attemptId:81,replayed:true});
+    expect(provider.createOrder).not.toHaveBeenCalled();expect(provider.captureOrder).not.toHaveBeenCalled();
+    expect(state.reserved).toHaveBeenCalledTimes(2);expect(state.attempts).toHaveLength(1);
+  });
+  it.each(["APPROVED","COMPLETED","VOIDED"])("never restarts or charges an existing provider order in state %s", async providerState => {
+    state.attempts.push({id:81,tenantId:2,orderId:4,providerOrderId:"P-RESUME",providerEnvironment:"sandbox",idempotencyKey:"old",state:"created",requestedAmount:"12.00",requestedCurrency:"USD"});
+    const provider={getOrder:vi.fn(async()=>({id:"P-RESUME",status:providerState,amount:{value:"12.00",currency:"USD"}})),createOrder:vi.fn(),captureOrder:vi.fn()};
+    await expect(new PaymentService(config,provider as never).create(input)).rejects.toMatchObject({code:"PAYMENT_RECONCILIATION_REQUIRED"});
+    expect(provider.createOrder).not.toHaveBeenCalled();expect(provider.captureOrder).not.toHaveBeenCalled();expect(state.released).not.toHaveBeenCalled();
+  });
+  it("preserves an unavailable provider reference instead of treating 404 as permission to charge again",async()=>{
+    state.attempts.push({id:81,tenantId:2,orderId:4,providerOrderId:"P-RESUME",providerEnvironment:"sandbox",idempotencyKey:"old",state:"created",requestedAmount:"12.00",requestedCurrency:"USD"});
+    const provider={getOrder:vi.fn(async()=>{throw new PayPalProviderError("provider_error","PayPal request rejected (404)");}),createOrder:vi.fn()};
+    await expect(new PaymentService(config,provider as never).create(input)).rejects.toMatchObject({code:"PAYMENT_RECONCILIATION_REQUIRED"});
+    expect(provider.createOrder).not.toHaveBeenCalled();expect(state.attempts[0].state).toBe("created");expect(state.released).not.toHaveBeenCalled();
+  });
+  it.each(["approved","capturing","reconciliation_required","creating"])("does not resume local %s state",async localState=>{
+    state.attempts.push({id:81,tenantId:2,orderId:4,providerOrderId:"P-RESUME",providerEnvironment:"sandbox",idempotencyKey:"old",state:localState,requestedAmount:"12.00",requestedCurrency:"USD"});
+    const provider={getOrder:vi.fn(),createOrder:vi.fn()};
+    await expect(new PaymentService(config,provider as never).create(input)).rejects.toMatchObject({code:"PAYMENT_RECONCILIATION_REQUIRED"});
+    expect(provider.getOrder).not.toHaveBeenCalled();expect(provider.createOrder).not.toHaveBeenCalled();
+  });
+
   it("rejects cross-user and cross-tenant payment access before calling PayPal", async () => {
     const provider = { createOrder: vi.fn(), getOrder: vi.fn() };
     const service = new PaymentService(config, provider as never);
