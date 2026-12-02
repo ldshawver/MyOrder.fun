@@ -1,3 +1,5 @@
+import { OrderItemsCorrection } from "./OrderItemsCorrection";
+import { RefundReturnPanel } from "./RefundReturnPanel";
 import { useState } from "react";
 import { Link } from "wouter";
 import type { Order } from "@workspace/api-client-react";
@@ -11,6 +13,8 @@ export function SupervisorOrderEditor({ order, getToken, onSaved }: {
   const [notes, setNotes] = useState(order.notes ?? "");
   const [minutes, setMinutes] = useState("");
   const [reason, setReason] = useState("");
+  const [targetStatus, setTargetStatus] = useState("");
+  const [statusConfirmed, setStatusConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const closed = terminal.has(order.status) || terminal.has(order.fulfillmentStatus ?? "");
@@ -37,9 +41,26 @@ export function SupervisorOrderEditor({ order, getToken, onSaved }: {
     finally { setBusy(false); }
   }
 
+  async function changeStatus() {
+    if (!statusConfirmed || !targetStatus || reason.trim().length < 3) return;
+    setBusy(true); setError(null);
+    try {
+      const token = await getToken();
+      if (!token) throw new Error("Please sign in again.");
+      const response = await fetch(`/api/admin/orders/${order.id}/state`, { method: "PATCH",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ status: targetStatus, expectedUpdatedAt: order.updatedAt, reason: reason.trim() }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error ?? "Status change was rejected.");
+      await onSaved(); setTargetStatus(""); setStatusConfirmed(false); setOpen(false);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "Status change was rejected."); }
+    finally { setBusy(false); }
+  }
+
   return <div className="mt-3 rounded-lg border border-border p-3" data-testid={`supervisor-editor-${order.id}`}>
     <button type="button" className="text-sm font-semibold underline" aria-expanded={open} disabled={busy}
-      onClick={() => { if (!open) { setNotes(order.notes ?? ""); setMinutes(""); setError(null); } setOpen(!open); }}>
+      onClick={() => { if (!open) { setNotes(order.notes ?? ""); setMinutes(""); setTargetStatus(""); setStatusConfirmed(false); setError(null); } setOpen(!open); }}>
       {open ? "Hide order editing" : "Edit order details"}
     </button>
     {open && <div className="mt-3 space-y-3">
@@ -53,15 +74,31 @@ export function SupervisorOrderEditor({ order, getToken, onSaved }: {
       </label>}
       <label className="block text-sm">Reason for edit (required)
         <input className="mt-1 w-full rounded border bg-background p-2" maxLength={500} value={reason}
-          onChange={event => setReason(event.target.value)} disabled={busy} />
+          onChange={event => { setReason(event.target.value); setStatusConfirmed(false); }} disabled={busy} />
       </label>
-      <p className="text-xs text-muted-foreground">This editor changes notes and ready time. Items and recorded payments retain their original sale history.
-        {order.paymentStatus !== "unpaid" && <> Use the <Link className="underline" href={`/orders/${order.id}`}>refund controls</Link> for paid-item corrections.</>}
-      </p>
       <button type="button" onClick={() => void save()} disabled={busy || !changed || reason.trim().length < 3 || (!!minutes && !validMinutes)}
         className="rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50">
-        {busy ? "Saving…" : "Save order details"}
+        {busy ? "Saving…" : "Save note / ready time"}
       </button>
+      <fieldset disabled={busy} className="space-y-2 border-t pt-3">
+        <legend className="text-sm font-semibold">Order status</legend>
+        <label className="block text-sm">New status
+          <select className="mt-1 w-full rounded border bg-background p-2" value={targetStatus}
+            onChange={event => { setTargetStatus(event.target.value); setStatusConfirmed(false); }}>
+            <option value="">Select a status</option><option value="cancelled">Cancelled</option><option value="voided">Voided</option>
+            <option value="archived">Archived</option><option value="completed">Completed (payment required)</option>
+            <option value="reconciliation_required">Needs reconciliation</option>
+          </select>
+        </label>
+        {targetStatus && <label className="flex gap-2 text-sm"><input type="checkbox" checked={statusConfirmed}
+          onChange={event => setStatusConfirmed(event.target.checked)} />Confirm changing order #{order.id} to {targetStatus.replaceAll("_", " ")}.</label>}
+        <button type="button" className="rounded border px-3 py-2 text-sm disabled:opacity-50" onClick={() => void changeStatus()}
+          disabled={busy || !targetStatus || !statusConfirmed || reason.trim().length < 3}>Apply order status</button>
+        <p className="text-xs text-muted-foreground">Paid orders require refunds; pending digital payments require reconciliation. Record any cash already collected before cancelling. Status changes never invent a payment or refund.</p>
+      </fieldset>
+      {!busy && <OrderItemsCorrection key={`${order.id}:${order.updatedAt}`} order={order} reason={reason} notes={notes} getToken={getToken} onSaved={onSaved} />}
+      {order.paymentStatus !== "unpaid" && <><RefundReturnPanel order={order} getToken={getToken} onDone={() => { void onSaved(); }} />
+        <Link className="block text-sm underline" href="/orders/new">Add additional items as a new sale</Link></>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </div>}
   </div>;

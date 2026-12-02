@@ -618,3 +618,11 @@ Evidence:
 - Added supervisor access to the existing routing/ETA controls. Detail API contract accepts the operational in_progress state.
 - Quantity changes, adding/removing items, tender switching, reopening financial settlement, and the six historical cash recoveries are NOT completed by this editor. They require an audited correction/replacement workflow, provider reconciliation where applicable, and accountable cash handling without rewriting finalized shift totals or immutable tax records.
 - Production was verified still on c9fd457c when this work began. These source changes are not yet deployed; do not describe them as live until verified after staged release.
+
+
+### Supervisor item, quantity and status corrections (V2.2.13 candidate)
+
+- Added local-pickup unpaid-order product search, add/remove, editable quantities, tender selection, pickup selection and server-priced review directly in the order editor. Saving creates an audited replacement and cancels the original in one transaction, preserving the original items, prices and tax snapshots. No payment is collected by an edit.
+- The canonical checkout conversion, quote, tax, catalog eligibility, employee pricing and inventory reservation pipeline remains authoritative. The original stock hold is released only inside the same transaction that reserves the replacement; a failure rolls back both. Original-order locks, expected revision checks, and persisted conversion-token replay prevent duplicate corrections and concurrent payment races.
+- Added supervisor/admin cancel, void, archive, paid completion and reconciliation status controls with reason and confirmation. Cancellation/voiding require an unpaid order without collection/provider records; completion requires verified settlement and courier completion. Paid orders use the existing item refund workflow, now accessible in the same editor, with stable retry keys. Additional paid items use a new sale. Provider-dispatched, shipping, Customer Credit and paid historical records are protected from direct rewriting.
+- These changes are not yet deployed. Database-backed rollback/concurrency checks and staged release verification are pending. No historical order was closed and no printer/drawer setting was changed by this feature work.

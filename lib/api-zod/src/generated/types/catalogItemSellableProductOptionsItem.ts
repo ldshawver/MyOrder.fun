@@ -5,6 +5,7 @@
  * OrderFlow Platform API - Multi-tenant ordering platform with onboarding workflow
  * OpenAPI spec version: 0.1.0
  */
+import type { CatalogItemSellableProductOptionsItemComponentsItem } from './catalogItemSellableProductOptionsItemComponentsItem';
 import type { CatalogItemSellableProductOptionsItemInventoryStatus } from './catalogItemSellableProductOptionsItemInventoryStatus';
 
 export type CatalogItemSellableProductOptionsItem = {
@@ -20,4 +21,5 @@ export type CatalogItemSellableProductOptionsItem = {
   reservedQuantity?: string | null;
   availableQuantity?: string | null;
   orderable: boolean;
+  components?: CatalogItemSellableProductOptionsItemComponentsItem[];
 };

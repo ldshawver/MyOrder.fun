@@ -1,0 +1,115 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const url = process.env.MYORDER_CHECKOUT_DATABASE_URL;
+const suite = url ? describe : describe.skip;
+
+suite("order correction inventory and audit transactions (PostgreSQL 16)", () => {
+  let model: typeof import("@workspace/db");
+  let corrections: typeof import("../../lib/orderCorrections");
+  let reservations: typeof import("../../lib/inventoryReservations");
+
+  beforeAll(async () => {
+    const parsed = new URL(url!);
+    if (!/^(localhost|127\.0\.0\.1|::1)$/.test(parsed.hostname)
+      || !/^myorder_p0_owner_approval_/.test(decodeURIComponent(parsed.pathname.slice(1)))) {
+      throw new Error("Order correction tests require the disposable local checkout database");
+    }
+    process.env.DATABASE_URL = url;
+    process.env.DB_SSL = "false";
+    model = await import("@workspace/db");
+    corrections = await import("../../lib/orderCorrections");
+    reservations = await import("../../lib/inventoryReservations");
+    const result = await model.pool.query("SELECT current_setting('server_version_num')::int AS version");
+    expect(result.rows[0].version).toBeGreaterThanOrEqual(160000);
+    expect(result.rows[0].version).toBeLessThan(170000);
+  });
+  afterAll(async () => { await model?.pool.end(); });
+
+  async function fixture() {
+    return model.db.transaction(async tx => {
+      const unique = randomUUID();
+      const [tenant] = await tx.insert(model.tenantsTable).values({ name: "Correction fixture", slug: `correction-${unique}`, status: "active" }).returning();
+      const [actor] = await tx.insert(model.usersTable).values({ tenantId: tenant.id, clerkId: `correction-${unique}`,
+        email: `${unique}@correction.invalid`, firstName: "Correction", lastName: "Fixture", role: "admin", status: "approved", isActive: true }).returning();
+      const [product] = await tx.insert(model.catalogItemsTable).values({ tenantId: tenant.id, name: "Correction Item",
+        price: "10.00", merchantBrand: "alavont", isAvailable: true }).returning();
+      const [location] = await tx.insert(model.inventoryLocationsTable).values({ tenantId: tenant.id,
+        name: "Correction Front", type: "storefront", isActive: true }).returning();
+      await tx.insert(model.inventoryBalancesTable).values({ tenantId: tenant.id, productId: product.id,
+        locationId: location.id, quantityOnHand: "5", parLevel: "1" });
+      const [source] = await tx.insert(model.ordersTable).values({ tenantId: tenant.id, customerId: actor.id,
+        status: "ready", fulfillmentStatus: "ready", paymentStatus: "unpaid", selectedPaymentMethod: "cash", paymentMethod: "cash",
+        subtotal: "20.00", total: "20.00", deliveryMethod: "pickup", taxSnapshot: { marker: "original immutable sale" } }).returning();
+      const [item] = await tx.insert(model.orderItemsTable).values({ orderId: source.id, catalogItemId: product.id,
+        catalogItemName: product.name, quantity: 2, unitPrice: "10.00", totalPrice: "20.00" }).returning();
+      const held = await reservations.reserveCheckoutInventoryByOrderType(tx, tenant.id, source.id, product.id, 2, "ONLINE", item.id);
+      expect(held).not.toBeNull();
+      return { tenantId: tenant.id, source, actor, product, item,
+        context: { orderId: source.id, expectedUpdatedAt: source.updatedAt.toISOString(), reason: "Customer revised the items" } };
+    });
+  }
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+  async function replace(input: Fixture, quantity: number, failAfterSave = false) {
+    return model.db.transaction(async tx => {
+      const previous = await corrections.prepareOrderCorrection(tx, input.tenantId, input.actor.id, input.context);
+      const [replacement] = await tx.insert(model.ordersTable).values({ tenantId: input.tenantId, customerId: input.actor.id,
+        status: "submitted", paymentStatus: "unpaid", paymentMethod: "cash", deliveryMethod: "pickup",
+        subtotal: (quantity * 10).toFixed(2), total: (quantity * 10).toFixed(2) }).returning();
+      const [item] = await tx.insert(model.orderItemsTable).values({ orderId: replacement.id, catalogItemId: input.product.id,
+        catalogItemName: input.product.name, quantity, unitPrice: "10.00", totalPrice: (quantity * 10).toFixed(2) }).returning();
+      const held = await reservations.reserveCheckoutInventoryByOrderType(tx, input.tenantId, replacement.id, input.product.id, quantity, "ONLINE", item.id);
+      if (!held) throw new Error("Insufficient inventory for correction");
+      await corrections.finishOrderCorrection(tx, { tenantId: input.tenantId, context: input.context, actor: input.actor,
+        ip: null, source: previous.source, originalItems: previous.items, replacement });
+      if (failAfterSave) throw new Error("Simulated failure before commit");
+      return replacement;
+    });
+  }
+
+  it("commits the replacement, releases the original hold, and preserves original items and totals", async () => {
+    const input = await fixture();
+    const replacement = await replace(input, 3);
+    const source = await model.pool.query("SELECT status,total,tax_snapshot FROM orders WHERE id=$1", [input.source.id]);
+    expect(source.rows[0]).toMatchObject({ status: "cancelled", total: "20.00", tax_snapshot: { marker: "original immutable sale" } });
+    const original = await model.pool.query("SELECT quantity,total_price FROM order_items WHERE order_id=$1", [input.source.id]);
+    expect(original.rows[0]).toMatchObject({ quantity: 2, total_price: "20.00" });
+    const held = await model.pool.query("SELECT order_id,status,quantity FROM inventory_reservations WHERE order_id=ANY($1::int[]) ORDER BY order_id", [[input.source.id, replacement.id]]);
+    expect(held.rows.some(row => row.order_id === input.source.id && row.status === "reserved")).toBe(false);
+    expect(held.rows.filter(row => row.order_id === replacement.id && row.status === "reserved").reduce((sum, row) => sum + Number(row.quantity), 0)).toBe(3);
+    const audit = await model.pool.query("SELECT metadata FROM audit_logs WHERE tenant_id=$1 AND action='ORDER_REPLACED'", [input.tenantId]);
+    expect(audit.rows).toHaveLength(1);
+    expect(audit.rows[0].metadata).toMatchObject({ replacementOrderId: replacement.id, originalTotal: "20.00", replacementTotal: "30.00" });
+    expect((await model.pool.query("SELECT count(*)::int AS n FROM cash_ledger_entries WHERE tenant_id=$1", [input.tenantId])).rows[0].n).toBe(0);
+  });
+  it("rolls back both orders, audit and inventory holds when saving fails", async () => {
+    const input = await fixture();
+    await expect(replace(input, 3, true)).rejects.toThrow("Simulated failure");
+    const orders = await model.pool.query("SELECT status FROM orders WHERE tenant_id=$1", [input.tenantId]);
+    expect(orders.rows).toEqual([{ status: "ready" }]);
+    const held = await model.pool.query("SELECT sum(quantity)::text AS quantity FROM inventory_reservations WHERE order_id=$1 AND status='reserved'", [input.source.id]);
+    expect(Number(held.rows[0].quantity)).toBe(2);
+    expect((await model.pool.query("SELECT count(*)::int AS n FROM audit_logs WHERE tenant_id=$1 AND action='ORDER_REPLACED'", [input.tenantId])).rows[0].n).toBe(0);
+  });
+  it("retains the original order and hold when the increased quantity is unavailable", async () => {
+    const input = await fixture();
+    await expect(replace(input, 6)).rejects.toThrow("Insufficient inventory");
+    expect((await model.pool.query("SELECT status FROM orders WHERE id=$1", [input.source.id])).rows[0].status).toBe("ready");
+    expect((await model.pool.query("SELECT count(*)::int AS n FROM orders WHERE tenant_id=$1", [input.tenantId])).rows[0].n).toBe(1);
+    expect(Number((await model.pool.query("SELECT sum(quantity)::text AS q FROM inventory_reservations WHERE order_id=$1 AND status='reserved'", [input.source.id])).rows[0].q)).toBe(2);
+  });
+  it("allows only one concurrent correction against the same original revision", async () => {
+    const input = await fixture();
+    const results = await Promise.allSettled([replace(input, 3), replace(input, 4)]);
+    expect(results.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter(result => result.status === "rejected")).toHaveLength(1);
+    expect((await model.pool.query("SELECT count(*)::int AS n FROM orders WHERE tenant_id=$1", [input.tenantId])).rows[0].n).toBe(2);
+    expect((await model.pool.query("SELECT count(*)::int AS n FROM audit_logs WHERE tenant_id=$1 AND action='ORDER_REPLACED'", [input.tenantId])).rows[0].n).toBe(1);
+  });
+  it("rejects cross-tenant and wrong-customer corrections without releasing stock", async () => {
+    const input = await fixture();
+    await expect(model.db.transaction(tx => corrections.prepareOrderCorrection(tx, input.tenantId + 100000, input.actor.id, input.context))).rejects.toThrow("Order not found");
+    await expect(model.db.transaction(tx => corrections.prepareOrderCorrection(tx, input.tenantId, input.actor.id + 100000, input.context))).rejects.toThrow("Order not found");
+    expect(Number((await model.pool.query("SELECT sum(quantity)::text AS q FROM inventory_reservations WHERE order_id=$1 AND status='reserved'", [input.source.id])).rows[0].q)).toBe(2);
+  });
+});

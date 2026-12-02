@@ -25,5 +25,9 @@ export interface UserProfile {
   contactPhone?: string | null;
   avatarUrl?: string | null;
   notificationPreferences?: UserProfileNotificationPreferences;
+  /** Assigned only by a supervisor or admin. Customers cannot set this. */
+  isCurrentEmployee?: boolean;
+  /** True when name, phone, email, or profile picture is still missing. */
+  profileCompletionRequired?: boolean;
   createdAt: Date;
 }

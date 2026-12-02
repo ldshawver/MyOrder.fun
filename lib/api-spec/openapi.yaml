@@ -345,7 +345,7 @@ paths:
           name: status
           schema:
             type: string
-            enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded]
+            enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded, reconciliation_required]
         - in: query
           name: customerId
           schema:
@@ -1533,6 +1533,18 @@ components:
                     nullable: true
                   orderable:
                     type: boolean
+                  components:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name:
+                          type: string
+                        label:
+                          type: string
+                        quantity:
+                          type: string
+                      required: [name, label, quantity]
                 required: [id, catalogItemId, label, price, isAvailable, showCatalogueStockIndicator, inventoryStatus, orderable]
           required: [id, name, options]
         id:
@@ -2057,6 +2069,16 @@ components:
           items:
             type: object
             additionalProperties: true
+        specialComponents:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              quantity:
+                type: string
+            required: [name, quantity]
       required: [id, catalogItemId, catalogItemName, quantity, unitPrice, totalPrice]
 
     Order:
@@ -2074,7 +2096,7 @@ components:
           type: string
         status:
           type: string
-          enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded]
+          enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded, reconciliation_required]
         paymentStatus:
           type: string
           enum: [unpaid, pending, paid, partially_refunded, refunded, failed]
@@ -2192,7 +2214,7 @@ components:
           type: boolean
         fulfillmentStatus:
           type: string
-          enum: [submitted, accepted, in_progress, preparing, ready, completed, cancelled]
+          enum: [submitted, accepted, in_progress, preparing, ready, completed, cancelled, reconciliation_required]
           nullable: true
         trackingUrl:
           type: string
@@ -2419,7 +2441,7 @@ components:
       properties:
         status:
           type: string
-          enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded]
+          enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded, reconciliation_required]
         notes:
           type: string
       required: [status]
@@ -2556,6 +2578,12 @@ components:
               type: string
               enum: [silent, sound, vibrate, sound_vibrate]
           required: [inAppAlerts, smsTexts, emails, inAppAlertMode]
+        isCurrentEmployee:
+          type: boolean
+          description: Assigned only by a supervisor or admin. Customers cannot set this.
+        profileCompletionRequired:
+          type: boolean
+          description: True when name, phone, email, or profile picture is still missing.
         createdAt:
           type: string
           format: date-time

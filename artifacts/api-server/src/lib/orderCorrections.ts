@@ -1,0 +1,103 @@
+import { and, eq, sql } from "drizzle-orm";
+import { z } from "zod";
+import { db, ordersTable, paymentAttemptsTable, cashLedgerEntriesTable,
+  orderFulfillmentGroupsTable, orderItemsTable, auditLogsTable } from "@workspace/db";
+import { releaseInventoryReservationsForOrder } from "./inventoryReservations";
+
+type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type CorrectionActor = { id: number; email: string | null; role: string };
+export const CorrectionContext = z.object({
+  orderId: z.number().int().positive(),
+  expectedUpdatedAt: z.string().datetime(),
+  reason: z.string().trim().min(3).max(500),
+}).strict();
+export type OrderCorrectionContext = z.infer<typeof CorrectionContext>;
+export class OrderCorrectionError extends Error {
+  constructor(public status: number, message: string) { super(message); this.name = "OrderCorrectionError"; }
+}
+
+export function assertUnpaidCorrection(order: Pick<typeof ordersTable.$inferSelect,
+  "status" | "paymentStatus" | "deliveryMethod" | "customerCreditApplied" | "purgedAt">) {
+  if (order.purgedAt) throw new OrderCorrectionError(409, "Purged orders cannot be corrected");
+  if (order.paymentStatus !== "unpaid") throw new OrderCorrectionError(409, "Paid orders require a refund correction; their original items and payment cannot be overwritten");
+  if (!["pending", "submitted", "confirmed", "in_progress", "preparing", "ready"].includes(order.status)) {
+    throw new OrderCorrectionError(409, "This order is closed. Create a new order instead of changing its original sale record");
+  }
+  if ((order.deliveryMethod ?? "pickup") !== "pickup") {
+    throw new OrderCorrectionError(409, "Delivery or shipping corrections require a new provider quote through checkout");
+  }
+  if (Number(order.customerCreditApplied ?? 0) !== 0) {
+    throw new OrderCorrectionError(409, "Resolve the Customer Credit allocation before replacing this order");
+  }
+}
+
+// The caller holds the shared order advisory lock. Any provider attempt or
+// collection record requires reconciliation, even if a stale order says unpaid.
+export async function assertNoCollectionRecords(tx: Transaction, tenantId: number, orderId: number) {
+  const [legacy] = await tx.select({ intent: ordersTable.paymentIntentId }).from(ordersTable)
+    .where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).limit(1);
+  if (legacy?.intent) throw new OrderCorrectionError(409, "A payment reference exists. Reconcile the payment before changing this order");
+  const attempts = await tx.select({ id: paymentAttemptsTable.id }).from(paymentAttemptsTable)
+    .where(and(eq(paymentAttemptsTable.tenantId, tenantId), eq(paymentAttemptsTable.orderId, orderId))).limit(1);
+  const cash = await tx.select({ id: cashLedgerEntriesTable.id }).from(cashLedgerEntriesTable)
+    .where(and(eq(cashLedgerEntriesTable.tenantId, tenantId), eq(cashLedgerEntriesTable.orderId, orderId))).limit(1);
+  if (attempts.length || cash.length) {
+    throw new OrderCorrectionError(409, "Payment activity exists. Reconcile the payment before cancelling, voiding or replacing this order");
+  }
+  // Captures require an attempt FK; checking the attempt above also protects
+  // captures, without relying on the order's denormalized payment flag.
+}
+
+export async function prepareOrderCorrection(tx: Transaction, tenantId: number, customerId: number,
+  context: OrderCorrectionContext) {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${context.orderId})`);
+  const [source] = await tx.select().from(ordersTable).where(and(
+    eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, context.orderId),
+    eq(ordersTable.customerId, customerId),
+  )).for("update").limit(1);
+  if (!source) throw new OrderCorrectionError(404, "Order not found");
+  if (source.updatedAt.getTime() !== new Date(context.expectedUpdatedAt).getTime()) {
+    throw new OrderCorrectionError(409, "This order changed. Refresh it and review the correction again");
+  }
+  assertUnpaidCorrection(source);
+  await assertNoCollectionRecords(tx, tenantId, source.id);
+  const groups = await tx.select().from(orderFulfillmentGroupsTable).where(and(
+    eq(orderFulfillmentGroupsTable.tenantId, tenantId), eq(orderFulfillmentGroupsTable.orderId, source.id),
+  ));
+  if (groups.some(group => group.provider !== "alavont" || group.method !== "pickup")) {
+    throw new OrderCorrectionError(409, "Supplier, carrier or courier orders require their supported cancellation and checkout workflow");
+  }
+  const items = await tx.select().from(orderItemsTable).where(eq(orderItemsTable.orderId, source.id));
+  if (items.some(item => item.wooProductId || item.wooVariationId)
+    || (source.deliveryMethod == null && source.shippingAddress)) {
+    throw new OrderCorrectionError(409, "Supplier and shipping orders require their supported cancellation and checkout workflow");
+  }
+  // Release only inside the replacement transaction. A failed new checkout
+  // rolls this back together with every new item, quote and stock reservation.
+  await releaseInventoryReservationsForOrder(tx, tenantId, source.id);
+  return { source, items };
+}
+
+export async function finishOrderCorrection(tx: Transaction, input: {
+  tenantId: number; context: OrderCorrectionContext; actor: CorrectionActor; ip: string | null;
+  source: typeof ordersTable.$inferSelect; originalItems: unknown[];
+  replacement: typeof ordersTable.$inferSelect;
+}) {
+  const { tenantId, source, replacement, context, actor } = input;
+  const now = new Date();
+  const priorStatus = source.status;
+  const [cancelled] = await tx.update(ordersTable).set({ status: "cancelled", fulfillmentStatus: "cancelled",
+    cancelledAt: now, cancelledByUserId: actor.id, routingStatus: "closed", updatedAt: now,
+  }).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, source.id))).returning();
+  if (!cancelled) throw new Error("Locked source disappeared during order correction");
+  await tx.update(orderFulfillmentGroupsTable).set({ status: "cancelled", updatedAt: now })
+    .where(and(eq(orderFulfillmentGroupsTable.tenantId, tenantId), eq(orderFulfillmentGroupsTable.orderId, source.id)));
+  await tx.insert(auditLogsTable).values({ tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role,
+    action: "ORDER_REPLACED", resourceType: "order", resourceId: String(source.id), ipAddress: input.ip,
+    metadata: { reason: context.reason, replacementOrderId: replacement.id, priorStatus,
+      originalTotal: source.total, replacementTotal: replacement.total, originalItems: input.originalItems,
+      originalShiftId: source.assignedShiftId, replacementShiftId: replacement.assignedShiftId },
+  });
+  return cancelled;
+}
+

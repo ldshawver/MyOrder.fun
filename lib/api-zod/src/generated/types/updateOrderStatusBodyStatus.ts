@@ -25,4 +25,5 @@ export const UpdateOrderStatusBodyStatus = {
   voided: 'voided',
   archived: 'archived',
   refunded: 'refunded',
+  reconciliation_required: 'reconciliation_required',
 } as const;
