@@ -250,6 +250,8 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
   }
 
   it("blocks a debt added after quoting and keeps the block until full repayment", async () => {
+    const acceptance = await as("debtCustomer").post("/api/customer/disclaimer/accept").send({ version: 1 });
+    expect(acceptance.status, acceptance.text).toBe(201);
     const { pool } = dbModule;
     const { rows } = await pool.query("SELECT id FROM users WHERE tenant_id=$1 AND clerk_id=$2", [tenantId, identities.debtCustomer.clerkId]);
     const customerId = rows[0].id;

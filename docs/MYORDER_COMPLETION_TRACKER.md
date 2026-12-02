@@ -647,3 +647,12 @@ Evidence:
 
 - Prepared `docs/ZAPPY_ADI_CSR_HANDOFF.md`: copyable ADI system instructions, staff inbox at the top of Orders, human takeover/pause/return, verified knowledge review, secure integration contract, and release acceptance checks.
 - Not implemented or deployed by this documentation change. Inspected source still calls the existing AI provider; no ADI endpoint configuration or persisted customer/CSR messaging was found. Server inspection found an old `adi-handoff` directory and stopped `adi-myorder-validation-db`, not a confirmed running ADI API endpoint. Claude's actual service URL/protocol and branch remain integration dependencies. Do not invent a service port or mark this feature complete.
+
+
+### Payment incident closure and customer amounts owed (2026-12-02; V2.2.15 candidate)
+
+- At the owner's explicit direction, closed production ordering until further notice. The audited closure setting was saved with prior windows and verified through `/api/public/storefront-closure`. No orders, payments, cash totals or historical shifts were rewritten. Reopening requires the owner.
+- Implemented separate `amount_owed` tracking, signed balance display, reason-required audited adjustments and debt-first repayment allocation. Existing reserved funds stay backed; refunds credited to the account reduce debt first. New order placement is blocked for every tender/delegated customer while debt remains, including debt added after quoting.
+- Added migration 0091: default-zero nonnegative `customer_credit_accounts.amount_owed`; no existing balances are changed and no guessed debts are seeded. Added explicit customer/staff notices and stable retry identities.
+- Local focused account/order tests, API/platform typechecks and lint passed. Broader API run had 1,831 passing tests and one printing connection reset; all 50 affected printing tests passed on rerun. Disposable PostgreSQL and assembled-app gate tests are required in CI before release. Staging and production migration/deployment remain pending; do not describe this as live.
+- PayPal investigation is separate: some captured payments succeeded, some attempts remained CREATED/APPROVED, one provider capture was DECLINED, and multiple old provider references return NOT_FOUND. These do not prove absence of every real-world payment. Found that the unresolved-attempt rejection precedes the intended existing-session resume branch; recovery repair remains pending. Installing SDK v6 alone is not evidence of end-to-end correctness.
