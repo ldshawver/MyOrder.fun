@@ -609,3 +609,14 @@ Evidence:
 
 - PayPal/Uber credential-backed sandbox verification.
 - PayPal/CJ/Uber credential-backed sandbox verification remains external; synthetic contracts may continue without credentials.
+
+
+### Order-card and supervisor editing recovery (2026-12-01)
+
+- Prepared card item quantities, names and line totals; date/time, selected tender and fulfillment badges; cash input and canonical closeout action. Staff queue includes all nonterminal orders, including unpaid digital orders; payment verification still gates fulfillment.
+- Added supervisor/admin operational editing directly on cards and order detail, including closed-order correction notes and open-order ready time. Edits require a reason and expected revision, tenant scope, advisory/row locks, and an atomic before/after audit record. Closed order state and financial snapshots remain intact.
+- Added supervisor access to the existing routing/ETA controls. Detail API contract accepts the operational in_progress state.
+- Quantity changes, adding/removing items, tender switching, reopening financial settlement, and the six historical cash recoveries are NOT completed by this editor. They require an audited correction/replacement workflow, provider reconciliation where applicable, and accountable cash handling without rewriting finalized shift totals or immutable tax records.
+- Deployed V2.2.12 to production on 2026-12-01 from production-preserving source `2b7ac5b2f00ba98563387b81e0c3e8ab7adbd2c2`. CI run `46750947944`, staging deployment `46751372326`, production preflight `46752448009`, and production deployment `46755548000` passed. Live `/api/healthz` reports this exact source. Release smoke checks passed for homepage, sign-in, POS shell, public catalog, authentication boundaries, ledger/Compose checks and log review. Physical printer operation was not tested.
+- Validation: release candidate API suite passed 192 files / 1,792 tests; main integration passed 192 files / 1,791 tests. Focused endpoint/editor suite: 57 tests. Type checks, lint, lint ratchet and inventory-write lockdown passed.
+- Orders #272, #274, #278, #281, #282 and #283 were confirmed still unpaid/open during release. #281 has an approved payment attempt and #282 has a created attempt. No historical cash conversion or closure was performed. Quantity/item/tender amendments remain pending as stated above.

@@ -15,6 +15,7 @@ export const UpdateOrderStatusBodyStatus = {
   confirmed: 'confirmed',
   accepted: 'accepted',
   processing: 'processing',
+  in_progress: 'in_progress',
   preparing: 'preparing',
   ready: 'ready',
   shipped: 'shipped',

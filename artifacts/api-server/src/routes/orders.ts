@@ -2448,8 +2448,66 @@ router.post("/orders/:id/assign", requireRole("supervisor", "admin", "global_adm
   res.json(await buildOrderResponse(updated));
 });
 
+// Operational edits never rewrite merchandise, tax snapshots, tenders or shift totals.
+const SupervisorOrderDetailsBody = z.object({
+  expectedUpdatedAt: z.string().datetime(),
+  reason: z.string().trim().min(3).max(500),
+  notes: z.string().trim().max(2000).optional(),
+  promisedMinutes: z.number().int().min(1).max(1440).optional(),
+}).strict().refine(body => body.notes !== undefined || body.promisedMinutes !== undefined,
+  "Choose at least one field to edit");
+
+router.patch("/admin/orders/:id/details", requireRole("global_admin", "admin", "supervisor"), async (req, res): Promise<void> => {
+  const tenantId = req.authorizedTenantId!;
+  const actor = req.dbUser!;
+  const orderId = Number(req.params.id);
+  const parsed = SupervisorOrderDetailsBody.safeParse(req.body);
+  if (!Number.isSafeInteger(orderId) || orderId <= 0 || !parsed.success) {
+    res.status(422).json({ error: "Provide valid order details, the current revision, and a reason" }); return;
+  }
+  const body = parsed.data;
+  const result = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${orderId})`);
+    const [order] = await tx.select().from(ordersTable).where(and(
+      eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId),
+    )).for("update").limit(1);
+    if (!order) return { status: 404, error: "Order not found" } as const;
+    if (new Date(order.updatedAt).getTime() !== new Date(body.expectedUpdatedAt).getTime()) {
+      return { status: 409, error: "This order changed. Refresh it before saving your edit." } as const;
+    }
+    if (order.purgedAt) return { status: 409, error: "Purged orders cannot be edited" } as const;
+    const closed = ["completed", "cancelled", "canceled", "refunded", "voided", "archived", "closed", "delivered"];
+    if (body.promisedMinutes !== undefined && (closed.includes(order.status) || closed.includes(order.fulfillmentStatus ?? ""))) {
+      return { status: 409, error: "Closed orders can receive a note, but their ready time cannot change" } as const;
+    }
+    const before = { notes: order.notes, promisedMinutes: order.promisedMinutes, estimatedReadyAt: order.estimatedReadyAt };
+    const changes: Partial<typeof ordersTable.$inferInsert> = { updatedAt: new Date() };
+    if (body.notes !== undefined) changes.notes = body.notes;
+    if (body.promisedMinutes !== undefined) {
+      changes.promisedMinutes = body.promisedMinutes;
+      changes.estimatedReadyAt = new Date(Date.now() + body.promisedMinutes * 60_000);
+      changes.etaAdjustedBySupervisor = true;
+    }
+    const [updated] = await tx.update(ordersTable).set(changes).where(and(
+      eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId),
+    )).returning();
+    if (!updated) throw new Error("Locked order disappeared during details edit");
+    await tx.insert(auditLogsTable).values({
+      tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role,
+      action: "ORDER_DETAILS_EDITED", resourceType: "order", resourceId: String(orderId),
+      metadata: { reason: body.reason, before, after: { notes: updated.notes,
+        promisedMinutes: updated.promisedMinutes, estimatedReadyAt: updated.estimatedReadyAt } },
+      ipAddress: req.ip ?? null,
+    });
+    return { status: 200, updated } as const;
+  });
+  if (!("updated" in result) || !result.updated) { res.status(result.status).json({ error: result.error }); return; }
+  emitUpdated(result.updated, "details_edited");
+  res.json(await buildOrderResponse(result.updated));
+});
+
 // PATCH /api/orders/:id/eta — supervisor adjusts the customer hourglass
-router.patch("/orders/:id/eta", requireRole("global_admin", "admin"), async (req, res): Promise<void> => {
+router.patch("/orders/:id/eta", requireRole("global_admin", "admin", "supervisor"), async (req, res): Promise<void> => {
   const actor = req.dbUser!;
   const orderId = Number(req.params.id);
   if (!Number.isSafeInteger(orderId) || orderId <= 0) { res.status(400).json({ error: "Invalid order id" }); return; }
@@ -2659,7 +2717,7 @@ router.post("/orders/:id/closeout", requireRole("global_admin", "admin", "superv
 });
 
 // POST /api/orders/:id/mark-ready — supervisor-only ready toggle.
-router.post("/orders/:id/mark-ready", requireRole("global_admin", "admin"), async (req, res): Promise<void> => {
+router.post("/orders/:id/mark-ready", requireRole("global_admin", "admin", "supervisor"), async (req, res): Promise<void> => {
   const actor = req.dbUser!;
   const orderId = Number(req.params.id);
   if (!Number.isSafeInteger(orderId) || orderId <= 0) { res.status(400).json({ error: "Invalid order id" }); return; }
