@@ -626,3 +626,10 @@ Evidence:
 - The canonical checkout conversion, quote, tax, catalog eligibility, employee pricing and inventory reservation pipeline remains authoritative. The original stock hold is released only inside the same transaction that reserves the replacement; a failure rolls back both. Original-order locks, expected revision checks, and persisted conversion-token replay prevent duplicate corrections and concurrent payment races.
 - Added supervisor/admin cancel, void, archive, paid completion and reconciliation status controls with reason and confirmation. Cancellation/voiding require an unpaid order without collection/provider records; completion requires verified settlement and courier completion. Paid orders use the existing item refund workflow, now accessible in the same editor, with stable retry keys. Additional paid items use a new sale. Provider-dispatched, shipping, Customer Credit and paid historical records are protected from direct rewriting.
 - These changes are not yet deployed. Database-backed rollback/concurrency checks and staged release verification are pending. No historical order was closed and no printer/drawer setting was changed by this feature work.
+
+
+### Product correction search follow-up (V2.2.14 candidate)
+
+- The production-schema read check found that option prices live on `catalog_items`, not `catalogue_options`. Corrected the query to use the catalog price while retaining the sellable option ID. Final checkout still recomputes sale/employee discounts and all totals.
+- Moved the exact search query into a shared helper and added a PostgreSQL-backed test for returned options, pricing, tenant isolation and literal search input. This prevents the simulated-browser API fixture from masking a real query error.
+- V2.2.13 source `6347bd6d` deployed successfully in run `46811851011`, but its product search needed this follow-up. Do not claim the add-products feature complete until this fix is verified and deployed.

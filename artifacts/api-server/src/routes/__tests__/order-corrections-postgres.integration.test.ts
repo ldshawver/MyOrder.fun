@@ -67,6 +67,17 @@ suite("order correction inventory and audit transactions (PostgreSQL 16)", () =>
     });
   }
 
+  it("searches the real option schema with catalog pricing and tenant isolation", async () => {
+    const left = await fixture();
+    const right = await fixture();
+    const result = await corrections.searchOrderCorrectionProducts(model.db, left.tenantId, "Correction");
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ id: left.product.id, price: 10 });
+    expect(result[0].optionId).toBeGreaterThan(0);
+    expect(result.some(item => item.id === right.product.id)).toBe(false);
+    expect(await corrections.searchOrderCorrectionProducts(model.db, left.tenantId, "' OR 1=1 --")).toEqual([]);
+  });
+
   it("commits the replacement, releases the original hold, and preserves original items and totals", async () => {
     const input = await fixture();
     const replacement = await replace(input, 3);

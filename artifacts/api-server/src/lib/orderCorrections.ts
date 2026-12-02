@@ -1,3 +1,4 @@
+import { publicCatalogEligibility } from "./catalogEligibility";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, cashLedgerEntriesTable,
@@ -105,5 +106,29 @@ export async function finishOrderCorrection(tx: Transaction, input: {
       originalShiftId: source.assignedShiftId, replacementShiftId: replacement.assignedShiftId },
   });
   return cancelled;
+}
+
+export async function searchOrderCorrectionProducts(executor: Pick<Transaction, "execute">, tenantId: number, query: string) {
+  const pattern = `%${query.replace(/[\\%_]/g, "")}%`;
+  const items = correctionQueryRows<{ id: number; optionId: number; name: string; price: string }>(await executor.execute(sql`
+    SELECT catalog_items.id, co.id AS "optionId",
+      coalesce(nullif(catalog_items.alavont_name, ''), catalog_items.name)
+        || CASE WHEN co.label NOT IN ('', 'Default', 'default') THEN ' — ' || co.label ELSE '' END AS name,
+      catalog_items.price::text AS price
+    FROM catalogue_options co
+    JOIN catalogue_products cp ON cp.tenant_id = co.tenant_id AND cp.id = co.product_id
+    JOIN catalog_items ON catalog_items.tenant_id = co.tenant_id AND catalog_items.id = co.catalog_item_id
+    WHERE catalog_items.tenant_id = ${tenantId} AND co.active = true AND cp.active = true
+      AND catalog_items.is_available = true AND catalog_items.is_woo_managed = false
+      AND coalesce(catalog_items.metadata->>'isVisible', 'true') <> 'false'
+      AND ${publicCatalogEligibility()}
+      AND (${query === ""} OR catalog_items.name ILIKE ${pattern} OR catalog_items.alavont_name ILIKE ${pattern}
+        OR catalog_items.display_name ILIKE ${pattern} OR co.label ILIKE ${pattern})
+    ORDER BY catalog_items.name, co.label, co.id LIMIT 20
+  `));
+  return items.map(item => ({ ...item, price: Number(item.price) }));
+}
+function correctionQueryRows<T>(result: unknown): T[] {
+  return Array.isArray(result) ? result as T[] : ((result as { rows?: T[] } | undefined)?.rows ?? []);
 }
 

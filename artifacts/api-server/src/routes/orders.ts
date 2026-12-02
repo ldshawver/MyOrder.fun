@@ -1,6 +1,5 @@
 import { sendOrderStatusSmsEmailIfAllowed, shouldSendNotificationChannel } from "../lib/notificationPrefs";
-import { CorrectionContext, OrderCorrectionError, assertUnpaidCorrection, assertNoCollectionRecords, prepareOrderCorrection, finishOrderCorrection, type OrderCorrectionContext } from "../lib/orderCorrections";
-import { publicCatalogEligibility } from "../lib/catalogEligibility";
+import { CorrectionContext, OrderCorrectionError, assertUnpaidCorrection, assertNoCollectionRecords, prepareOrderCorrection, finishOrderCorrection, searchOrderCorrectionProducts, type OrderCorrectionContext } from "../lib/orderCorrections";
 import { hasClockedInCsrShift, lockQueueOperatingMode } from "../lib/queueOperatingMode";
 import { Router, type IRouter, type NextFunction, type Request, type Response } from "express";
 import { eq, and, desc, lt, gt, isNotNull, isNull, notInArray, or, sql, inArray } from "drizzle-orm";
@@ -426,25 +425,9 @@ router.get("/admin/orders/edit-catalog", requireRole("global_admin", "admin", "s
   }
   const query = String(req.query.q ?? "").trim();
   if (query.length > 80) { res.status(422).json({ error: "Search must be at most 80 characters" }); return; }
-  const pattern = `%${query.replace(/[\\%_]/g, "")}%`;
-  const items = queryRows<{ id: number; optionId: number; name: string; price: string }>(await db.execute(sql`
-    SELECT catalog_items.id, co.id AS "optionId",
-      coalesce(nullif(catalog_items.alavont_name, ''), catalog_items.name)
-        || CASE WHEN co.label NOT IN ('', 'Default', 'default') THEN ' — ' || co.label ELSE '' END AS name,
-      co.price::text AS price
-    FROM catalogue_options co
-    JOIN catalogue_products cp ON cp.tenant_id = co.tenant_id AND cp.id = co.product_id
-    JOIN catalog_items ON catalog_items.tenant_id = co.tenant_id AND catalog_items.id = co.catalog_item_id
-    WHERE catalog_items.tenant_id = ${req.authorizedTenantId!} AND co.active = true AND cp.active = true
-      AND catalog_items.is_available = true AND catalog_items.is_woo_managed = false
-      AND coalesce(catalog_items.metadata->>'isVisible', 'true') <> 'false'
-      AND ${publicCatalogEligibility()}
-      AND (${query === ""} OR catalog_items.name ILIKE ${pattern} OR catalog_items.alavont_name ILIKE ${pattern}
-        OR catalog_items.display_name ILIKE ${pattern} OR co.label ILIKE ${pattern})
-    ORDER BY catalog_items.name, co.label, co.id LIMIT 20
-  `));
+  const items = await searchOrderCorrectionProducts(db, req.authorizedTenantId!, query);
   res.set("Cache-Control", "no-store");
-  res.json({ items: items.map(item => ({ ...item, price: Number(item.price) })) });
+  res.json({ items });
 });
 
 router.get("/admin/orders/:id/correction-context", requireRole("global_admin", "admin", "supervisor"), async (req, res): Promise<void> => {
