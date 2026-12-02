@@ -39,7 +39,8 @@ const dbState: {
   auditLogs: Array<Record<string, unknown>>;
   paymentAttempts: Array<Record<string, unknown>>;
   cashLedger: Array<Record<string, unknown>>;
-} = { orders: [], users: [], shifts: [], settings: [], tenants: [], catalog: [], inventoryLocations: [], pickupSchedules: [], inventoryBalances: [], taxSnapshots: [], uberQuotes: [], checkoutQuotes: [], fulfillmentGroups: [], disclaimerAcceptances: [], auditLogs: [], paymentAttempts: [], cashLedger: [] };
+  captures: Array<Record<string, unknown>>;
+} = { orders: [], users: [], shifts: [], settings: [], tenants: [], catalog: [], inventoryLocations: [], pickupSchedules: [], inventoryBalances: [], taxSnapshots: [], uberQuotes: [], checkoutQuotes: [], fulfillmentGroups: [], disclaimerAcceptances: [], auditLogs: [], paymentAttempts: [], cashLedger: [], captures: [] };
 
 let mockActor: Record<string, unknown> = {};
 const reservationMocks = vi.hoisted(() => ({
@@ -234,7 +235,8 @@ vi.mock("@workspace/db", () => {
   const orderFulfillmentGroupsTable = { __t: "fulfillment_groups", id: "id", tenantId: "tenantId", orderId: "orderId", status: "status", provider: "provider" };
   const carrierQuotesTable = { __t: "carrier_quotes", id: "id", tenantId: "tenantId", customerId: "customerId", status: "status", expiresAt: "expiresAt" };
   const auditLogsTable = { __t: "audit_logs" };
-  const paymentAttemptsTable = { __t: "payment_attempts", id: "id", tenantId: "tenantId", orderId: "orderId" };
+  const paymentAttemptsTable = { __t: "payment_attempts", id: "id", tenantId: "tenantId", orderId: "orderId", state: "state", failureClass: "failureClass", reconciliationState: "reconciliationState" };
+  const paymentCapturesTable = { __t: "payment_captures", id: "id", tenantId: "tenantId", paymentAttemptId: "paymentAttemptId" };
   const cashLedgerEntriesTable = { __t: "cash_ledger", id: "id", tenantId: "tenantId", orderId: "orderId", idempotencyKey: "idempotencyKey" };
   const orderItems: Array<Record<string, unknown>> = [];
 
@@ -258,6 +260,7 @@ vi.mock("@workspace/db", () => {
     if (t.__t === "fulfillment_groups") return dbState.fulfillmentGroups;
     if (t.__t === "audit_logs") return dbState.auditLogs;
     if (t.__t === "payment_attempts") return dbState.paymentAttempts;
+    if (t.__t === "payment_captures") return dbState.captures;
     if (t.__t === "cash_ledger") return dbState.cashLedger;
     return [];
   }
@@ -382,7 +385,7 @@ vi.mock("@workspace/db", () => {
 
   return {
     db: { execute: vi.fn(() => Promise.resolve()), select, insert, update, delete: vi.fn(), transaction: vi.fn(async (fn) => fn({ select, insert, update, execute: vi.fn(() => Promise.resolve({ rows: [{ id: "test-event", version: 1 }] })) })) },
-    ordersTable, usersTable, labTechShiftsTable, adminSettingsTable, tenantsTable, orderItemsTable, catalogItemsTable, inventoryLocationsTable, locationPickupSchedulesTable, inventoryBalancesTable, csrBoxesTable, generalQueueCashSessionsTable, customerDisclaimerAcceptancesTable, orderTaxSnapshotsTable, uberDeliveryQuotesTable, checkoutQuotesTable, orderFulfillmentGroupsTable, carrierQuotesTable, auditLogsTable, paymentAttemptsTable, cashLedgerEntriesTable,
+    ordersTable, usersTable, labTechShiftsTable, adminSettingsTable, tenantsTable, orderItemsTable, catalogItemsTable, inventoryLocationsTable, locationPickupSchedulesTable, inventoryBalancesTable, csrBoxesTable, generalQueueCashSessionsTable, customerDisclaimerAcceptancesTable, orderTaxSnapshotsTable, uberDeliveryQuotesTable, checkoutQuotesTable, orderFulfillmentGroupsTable, carrierQuotesTable, auditLogsTable, paymentAttemptsTable, paymentCapturesTable, cashLedgerEntriesTable,
     orderNotesTable: { __t: "order_notes" },
   };
 });
@@ -483,6 +486,7 @@ beforeEach(() => {
   dbState.auditLogs = [];
   dbState.paymentAttempts = [];
   dbState.cashLedger = [];
+  dbState.captures = [];
   dbState.users = [
     { id: 5, clerkId: "cust", email: "c@x.com", firstName: "Cust", lastName: "A", contactPhone: "+15555550102", role: "user", status: "approved", tenantId: 1 },
     { id: 7, clerkId: "csr", email: "csr@x.com", firstName: "Cs", lastName: "R", role: "csr", status: "approved", isActive: true, tenantId: 1 },
@@ -1222,6 +1226,20 @@ describe("supervisor order status corrections", () => {
     expect(response.status, response.text).toBe(409);
     expect(response.body.error).toContain("Reconcile");
     expect(dbState.orders[0]?.status).toBe("ready");
+  });
+  it("allows cancellation after a provider-confirmed void with no capture or collection", async () => {
+    mockActor = dbState.users[2]!; const order = original();
+    dbState.paymentAttempts.push({ id: 1, tenantId: 1, orderId: 910, state: "failed", failureClass: "provider_voided", reconciliationState: "resolved" });
+    const response = await requestChange("voided");
+    expect(response.status, response.text).toBe(200);
+    expect(order.status).toBe("voided");
+  });
+  it("rejects a voided-attempt flag when a capture record still exists", async () => {
+    mockActor = dbState.users[2]!; const order = original();
+    dbState.paymentAttempts.push({ id: 1, tenantId: 1, orderId: 910, state: "failed", failureClass: "provider_voided", reconciliationState: "resolved" });
+    dbState.captures.push({ id: 1, tenantId: 1, paymentAttemptId: 1 });
+    expect((await requestChange("voided")).status).toBe(409);
+    expect(order.status).toBe("ready");
   });
   it("blocks cancellation when a legacy provider reference exists without an attempt row", async () => {
     mockActor = dbState.users[2]!; original(); dbState.orders[0]!.paymentIntentId = "legacy-provider-reference";

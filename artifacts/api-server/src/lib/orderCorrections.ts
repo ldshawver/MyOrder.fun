@@ -1,6 +1,6 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
-import { db, ordersTable, paymentAttemptsTable, cashLedgerEntriesTable,
+import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, cashLedgerEntriesTable,
   orderFulfillmentGroupsTable, orderItemsTable, auditLogsTable } from "@workspace/db";
 import { releaseInventoryReservationsForOrder } from "./inventoryReservations";
 
@@ -37,15 +37,21 @@ export async function assertNoCollectionRecords(tx: Transaction, tenantId: numbe
   const [legacy] = await tx.select({ intent: ordersTable.paymentIntentId }).from(ordersTable)
     .where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).limit(1);
   if (legacy?.intent) throw new OrderCorrectionError(409, "A payment reference exists. Reconcile the payment before changing this order");
-  const attempts = await tx.select({ id: paymentAttemptsTable.id }).from(paymentAttemptsTable)
-    .where(and(eq(paymentAttemptsTable.tenantId, tenantId), eq(paymentAttemptsTable.orderId, orderId))).limit(1);
+  const attempts = await tx.select({ id: paymentAttemptsTable.id, state: paymentAttemptsTable.state,
+    failureClass: paymentAttemptsTable.failureClass, reconciliationState: paymentAttemptsTable.reconciliationState,
+  }).from(paymentAttemptsTable)
+    .where(and(eq(paymentAttemptsTable.tenantId, tenantId), eq(paymentAttemptsTable.orderId, orderId))).limit(101);
+  const allVoided = attempts.length <= 100 && attempts.every(attempt => attempt.state === "failed"
+    && attempt.failureClass === "provider_voided" && attempt.reconciliationState === "resolved");
+  const captures = attempts.length && allVoided ? await tx.select({ id: paymentCapturesTable.id }).from(paymentCapturesTable)
+    .where(and(eq(paymentCapturesTable.tenantId, tenantId), inArray(paymentCapturesTable.paymentAttemptId, attempts.map(attempt => attempt.id)))).limit(1) : [];
   const cash = await tx.select({ id: cashLedgerEntriesTable.id }).from(cashLedgerEntriesTable)
     .where(and(eq(cashLedgerEntriesTable.tenantId, tenantId), eq(cashLedgerEntriesTable.orderId, orderId))).limit(1);
-  if (attempts.length || cash.length) {
+  if (!allVoided || captures.length || cash.length) {
     throw new OrderCorrectionError(409, "Payment activity exists. Reconcile the payment before cancelling, voiding or replacing this order");
   }
-  // Captures require an attempt FK; checking the attempt above also protects
-  // captures, without relying on the order's denormalized payment flag.
+  // Only provider-confirmed VOIDED attempts can be ignored. A capture row,
+  // cash ledger, ambiguous failure or active approval always blocks the edit.
 }
 
 export async function prepareOrderCorrection(tx: Transaction, tenantId: number, customerId: number,

@@ -27,6 +27,7 @@ export function OrderItemsCorrection({ order, reason, notes, getToken, onSaved }
   const [review, setReview] = useState<Review | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [paymentResult, setPaymentResult] = useState<string | null>(null);
   const request = useCallback(async <T,>(path: string, init: RequestInit = {}, delegated = false): Promise<T> => {
     const token = await getToken();
     if (!token) throw new Error("Please sign in again.");
@@ -114,9 +115,24 @@ export function OrderItemsCorrection({ order, reason, notes, getToken, onSaved }
     finally { setBusy(false); }
   }
 
+  async function checkPayment() {
+    setBusy(true); setError(null); setPaymentResult(null);
+    try {
+      const result = await request<{ providerState: string; localState: string }>(`/api/admin/payments/paypal/orders/${order.id}/reconciliation`);
+      setPaymentResult(`PayPal: ${result.providerState}. Local payment: ${result.localState}.`);
+      const latest = await request<Context>(`/api/admin/orders/${order.id}/correction-context`);
+      setContext(latest); setLines(latest.items); setTip(latest.tipAmount.toFixed(2)); setCoupon(latest.couponCode);
+      await onSaved();
+    } catch (cause) { setError(cause instanceof Error ? cause.message.replaceAll("_", " ") : "Could not reconcile this payment."); }
+    finally { setBusy(false); }
+  }
+
   const input = "mt-1 w-full rounded border bg-background p-2";
   if (!context) return <p role="status" className="text-sm">{error ?? "Loading product editing…"}</p>;
   if (context.blockedReason) return <div className="space-y-2 rounded border p-2 text-sm"><p>{context.blockedReason}</p>
+    {order.paymentStatus === "unpaid" && (order.selectedPaymentMethod ?? order.paymentMethod ?? "").includes("paypal") &&
+      <button type="button" className="rounded border px-3 py-2" disabled={busy} onClick={() => void checkPayment()}>{busy ? "Checking PayPal…" : "Check PayPal payment status"}</button>}
+    {paymentResult && <p role="status">{paymentResult}</p>}{error && <p role="alert" className="text-destructive">{error}</p>}
     {context.replacementOrderId && <Link className="underline" href={`/orders/${context.replacementOrderId}`}>Open corrected order #{context.replacementOrderId}</Link>}</div>;
   if (!revisionMatches) return <p role="alert" className="text-sm text-destructive">This order changed. Refresh the page before editing products.</p>;
   return <fieldset disabled={busy} className="space-y-3 border-t pt-3">
