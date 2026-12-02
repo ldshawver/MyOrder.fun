@@ -20,22 +20,55 @@ async function lockedAccount(tx: Tx, tenantId: number, customerId: number) {
   return account;
 }
 
+export function planAccountAdjustment(account: { balance: unknown; reservedBalance: unknown; amountOwed?: unknown }, amountCents: number) {
+  if (!Number.isSafeInteger(amountCents) || amountCents === 0) throw new CustomerCreditError(400, "INVALID_CREDIT_AMOUNT", "Use a non-zero whole-cent adjustment");
+  let balance = cents(account.balance);
+  const reserved = cents(account.reservedBalance);
+  let amountOwed = cents(account.amountOwed);
+  if (amountCents > 0) {
+    const debtReduction = Math.min(amountCents, amountOwed);
+    amountOwed -= debtReduction;
+    balance += amountCents - debtReduction;
+  } else {
+    const creditReduction = Math.min(-amountCents, Math.max(0, balance - reserved));
+    balance -= creditReduction;
+    amountOwed += -amountCents - creditReduction;
+  }
+  if (![balance, reserved, amountOwed].every(value => Number.isSafeInteger(value) && value >= 0 && value <= 999_999_999_999) || reserved > balance) {
+    throw new CustomerCreditError(422, "INVALID_ACCOUNT_BALANCE", "Account balance is outside the supported range");
+  }
+  return { balance: money(balance), amountOwed: money(amountOwed) };
+}
+
+export async function assertCustomerCanOrder(tx: Pick<Tx, "execute">, tenantId: number, customerId: number) {
+  // Serialize the last debt check with supervisor adjustments. Hold this lock
+  // through checkout commit, including delegated speed orders and corrections.
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${customerId})`);
+  const result = await tx.execute<{ amount_owed: string }>(sql`SELECT amount_owed FROM customer_credit_accounts WHERE tenant_id=${tenantId} AND customer_id=${customerId}`);
+  if (cents(result?.rows?.[0]?.amount_owed) > 0) throw new CustomerCreditError(402, "CUSTOMER_BALANCE_DUE", "Your outstanding balance must be cleared before placing a new order");
+}
+
 export async function getCustomerCreditBalance(tx: Tx, tenantId: number, customerId: number) {
   const account = await lockedAccount(tx, tenantId, customerId);
-  return { balance: cents(account.balance), reserved: cents(account.reservedBalance), available: cents(account.balance) - cents(account.reservedBalance) };
+  const amountOwed = cents(account.amountOwed);
+  return { balance: cents(account.balance), reserved: cents(account.reservedBalance), amountOwed,
+    available: amountOwed > 0 ? 0 : cents(account.balance) - cents(account.reservedBalance) };
 }
 
 export async function adjustCustomerCredit(tx: Tx, input: { tenantId: number; customerId: number; actorUserId: number; amountCents: number; reason: string; idempotencyKey: string }) {
-  if (!Number.isInteger(input.amountCents) || input.amountCents === 0) throw new CustomerCreditError(400, "INVALID_CREDIT_AMOUNT", "Customer Credit adjustment must be a non-zero cent amount");
   if (!input.reason.trim()) throw new CustomerCreditError(400, "CREDIT_REASON_REQUIRED", "A reason is required");
   const account = await lockedAccount(tx, input.tenantId, input.customerId);
   const [existing] = await tx.select().from(customerCreditLedgerTable).where(and(eq(customerCreditLedgerTable.tenantId, input.tenantId), eq(customerCreditLedgerTable.idempotencyKey, input.idempotencyKey))).limit(1);
-  if (existing) return { account, entry: existing, idempotent: true };
-  const next = cents(account.balance) + input.amountCents;
-  if (next < cents(account.reservedBalance)) throw new CustomerCreditError(409, "CREDIT_NEGATIVE_BALANCE", "Adjustment would reduce Customer Credit below its reserved amount");
-  const [updated] = await tx.update(customerCreditAccountsTable).set({ balance: money(next) }).where(and(eq(customerCreditAccountsTable.tenantId, input.tenantId), eq(customerCreditAccountsTable.id, account.id))).returning();
+  if (existing) {
+    if (existing.customerId !== input.customerId || existing.actorUserId !== input.actorUserId || cents(existing.amount) !== input.amountCents || existing.reason !== input.reason.trim() || existing.entryType !== "administrative_adjustment") {
+      throw new CustomerCreditError(409, "CREDIT_IDEMPOTENCY_CONFLICT", "This request key was already used for a different adjustment");
+    }
+    return { account, before: account, entry: existing, idempotent: true };
+  }
+  const next = planAccountAdjustment(account, input.amountCents);
+  const [updated] = await tx.update(customerCreditAccountsTable).set(next).where(and(eq(customerCreditAccountsTable.tenantId, input.tenantId), eq(customerCreditAccountsTable.id, account.id))).returning();
   const [entry] = await tx.insert(customerCreditLedgerTable).values({ tenantId: input.tenantId, accountId: account.id, customerId: input.customerId, entryType: "administrative_adjustment", amount: money(input.amountCents), reason: input.reason.trim(), actorUserId: input.actorUserId, idempotencyKey: input.idempotencyKey }).returning();
-  return { account: updated, entry, idempotent: false };
+  return { account: updated, before: account, entry, idempotent: false };
 }
 
 export async function reserveCustomerCredit(tx: Tx, input: { tenantId: number; customerId: number; actorUserId: number; orderId: number; amountCents: number; idempotencyKey: string }) {
@@ -47,7 +80,7 @@ export async function reserveCustomerCredit(tx: Tx, input: { tenantId: number; c
   const [order] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, input.tenantId), eq(ordersTable.id, input.orderId), eq(ordersTable.customerId, input.customerId))).limit(1);
   if (!order) throw new CustomerCreditError(404, "ORDER_NOT_FOUND", "Order not found");
   const unpaid = cents(order.total) - cents(order.customerCreditApplied);
-  const available = cents(account.balance) - cents(account.reservedBalance);
+  const available = cents(account.amountOwed) > 0 ? 0 : cents(account.balance) - cents(account.reservedBalance);
   if (input.amountCents > unpaid) throw new CustomerCreditError(409, "CREDIT_OVER_APPLICATION", "Customer Credit exceeds the tax-inclusive unpaid balance");
   if (input.amountCents > available) throw new CustomerCreditError(409, "INSUFFICIENT_CUSTOMER_CREDIT", "Insufficient Customer Credit");
   const [updated] = await tx.update(customerCreditAccountsTable).set({ reservedBalance: money(cents(account.reservedBalance) + input.amountCents) }).where(and(eq(customerCreditAccountsTable.tenantId, input.tenantId), eq(customerCreditAccountsTable.id, account.id))).returning();
@@ -81,7 +114,7 @@ export async function restoreCustomerCredit(tx: Tx, input: { tenantId: number; c
   const account = await lockedAccount(tx, input.tenantId, input.customerId);
   const [existing] = await tx.select().from(customerCreditLedgerTable).where(and(eq(customerCreditLedgerTable.tenantId, input.tenantId), eq(customerCreditLedgerTable.idempotencyKey, input.idempotencyKey))).limit(1);
   if (existing) return { account, entry: existing, idempotent: true };
-  const [updated] = await tx.update(customerCreditAccountsTable).set({ balance: money(cents(account.balance) + input.amountCents) }).where(and(eq(customerCreditAccountsTable.tenantId, input.tenantId), eq(customerCreditAccountsTable.id, account.id))).returning();
+  const [updated] = await tx.update(customerCreditAccountsTable).set(planAccountAdjustment(account, input.amountCents)).where(and(eq(customerCreditAccountsTable.tenantId, input.tenantId), eq(customerCreditAccountsTable.id, account.id))).returning();
   const [entry] = await tx.insert(customerCreditLedgerTable).values({ tenantId: input.tenantId, accountId: account.id, customerId: input.customerId, entryType: "refund_restoration", amount: money(input.amountCents), reason: input.reason, actorUserId: input.actorUserId, orderId: input.orderId, paymentRefundId: input.paymentRefundId, idempotencyKey: input.idempotencyKey }).returning();
   return { account: updated, entry, idempotent: false };
 }

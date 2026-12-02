@@ -67,7 +67,7 @@ export type OrderToolDeps = {
   loadRecentOrders: (tenantId: number, customerId: number, limit: number) => Promise<OrderRow[]>;
   loadOrder: (tenantId: number, customerId: number, orderId: number) => Promise<OrderRow | undefined>;
   loadItems: (orderIds: number[]) => Promise<ItemRow[]>;
-  loadCredit: (tenantId: number, customerId: number) => Promise<{ balance: unknown; reservedBalance: unknown } | undefined>;
+  loadCredit: (tenantId: number, customerId: number) => Promise<{ balance: unknown; reservedBalance: unknown; amountOwed?: unknown } | undefined>;
 };
 
 const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOString() : null);
@@ -141,7 +141,8 @@ export async function runOrderTool(
   const acct = await deps.loadCredit(tenantId, customerId);
   const balance = money(acct?.balance);
   const reserved = money(acct?.reservedBalance);
-  return { availableCredit: money(balance - reserved), reservedForOpenOrders: reserved };
+  const amountOwed = money(acct?.amountOwed);
+  return { availableCredit: amountOwed > 0 ? 0 : Math.max(0, money(balance - reserved)), reservedForOpenOrders: reserved, ...(amountOwed > 0 ? { amountOwed, orderingBlocked: true } : {}) };
 }
 
 const orderColumns = {
@@ -160,7 +161,7 @@ export const defaultOrderToolDeps: OrderToolDeps = {
     .where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId), eq(ordersTable.customerId, customerId))).limit(1))[0],
   loadItems: orderIds => db.select({ orderId: orderItemsTable.orderId, catalogItemName: orderItemsTable.catalogItemName, quantity: orderItemsTable.quantity })
     .from(orderItemsTable).where(inArray(orderItemsTable.orderId, orderIds)),
-  loadCredit: async (tenantId, customerId) => (await db.select({ balance: customerCreditAccountsTable.balance, reservedBalance: customerCreditAccountsTable.reservedBalance })
+  loadCredit: async (tenantId, customerId) => (await db.select({ amountOwed: customerCreditAccountsTable.amountOwed, balance: customerCreditAccountsTable.balance, reservedBalance: customerCreditAccountsTable.reservedBalance })
     .from(customerCreditAccountsTable)
     .where(and(eq(customerCreditAccountsTable.tenantId, tenantId), eq(customerCreditAccountsTable.customerId, customerId))).limit(1))[0],
 };
