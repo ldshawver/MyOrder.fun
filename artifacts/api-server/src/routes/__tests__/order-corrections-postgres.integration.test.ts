@@ -33,7 +33,7 @@ suite("order correction inventory and audit transactions (PostgreSQL 16)", () =>
       const [actor] = await tx.insert(model.usersTable).values({ tenantId: tenant.id, clerkId: `correction-${unique}`,
         email: `${unique}@correction.invalid`, firstName: "Correction", lastName: "Fixture", role: "admin", status: "approved", isActive: true }).returning();
       const [product] = await tx.insert(model.catalogItemsTable).values({ tenantId: tenant.id, name: "Correction Item",
-        price: "10.00", merchantBrand: "alavont", isAvailable: true }).returning();
+        price: "10.00", category: "Menu", merchantBrand: "alavont", isAvailable: true }).returning();
       const [location] = await tx.insert(model.inventoryLocationsTable).values({ tenantId: tenant.id,
         name: "Correction Front", type: "storefront", isActive: true }).returning();
       await tx.insert(model.inventoryBalancesTable).values({ tenantId: tenant.id, productId: product.id,
