@@ -36,6 +36,7 @@ export const customerCreditAccountsTable = pgTable("customer_credit_accounts", {
   tenantId: integer("tenant_id").notNull().references(() => tenantsTable.id),
   customerId: integer("customer_id").notNull(),
   balance: numeric("balance", { precision: 12, scale: 2 }).notNull().default("0"),
+  amountOwed: numeric("amount_owed", { precision: 12, scale: 2 }).notNull().default("0"),
   reservedBalance: numeric("reserved_balance", { precision: 12, scale: 2 }).notNull().default("0"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
@@ -43,6 +44,7 @@ export const customerCreditAccountsTable = pgTable("customer_credit_accounts", {
   tenantIdUnique: unique("customer_credit_accounts_tenant_id_unique").on(table.tenantId, table.id),
   customerUnique: unique("customer_credit_accounts_tenant_customer_unique").on(table.tenantId, table.customerId),
   customerFk: foreignKey({ columns: [table.tenantId, table.customerId], foreignColumns: [usersTable.tenantId, usersTable.id] }),
+  amountOwedCheck: check("customer_credit_accounts_amount_owed_check", sql`${table.amountOwed} >= 0`),
   balanceCheck: check("customer_credit_accounts_balance_check", sql`${table.balance} >= 0 AND ${table.reservedBalance} >= 0 AND ${table.reservedBalance} <= ${table.balance}`),
 }));
 

@@ -12,7 +12,7 @@
 //   addresses, internal notes or staff identities.
 // - No tool here writes anything.
 
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db, ordersTable, orderItemsTable, customerCreditAccountsTable } from "@workspace/db";
 
 export const ORDER_TOOL_NAMES = ["get_my_recent_orders", "get_my_order_status", "get_my_customer_credit"] as const;
@@ -160,7 +160,7 @@ export const defaultOrderToolDeps: OrderToolDeps = {
     .where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId), eq(ordersTable.customerId, customerId))).limit(1))[0],
   loadItems: orderIds => db.select({ orderId: orderItemsTable.orderId, catalogItemName: orderItemsTable.catalogItemName, quantity: orderItemsTable.quantity })
     .from(orderItemsTable).where(inArray(orderItemsTable.orderId, orderIds)),
-  loadCredit: async (tenantId, customerId) => (await db.select({ balance: customerCreditAccountsTable.balance, reservedBalance: customerCreditAccountsTable.reservedBalance })
+  loadCredit: async (tenantId, customerId) => (await db.select({ balance: sql<string>`CASE WHEN ${customerCreditAccountsTable.amountOwed} > 0 THEN -${customerCreditAccountsTable.amountOwed} ELSE ${customerCreditAccountsTable.balance} END`, reservedBalance: customerCreditAccountsTable.reservedBalance })
     .from(customerCreditAccountsTable)
     .where(and(eq(customerCreditAccountsTable.tenantId, tenantId), eq(customerCreditAccountsTable.customerId, customerId))).limit(1))[0],
 };

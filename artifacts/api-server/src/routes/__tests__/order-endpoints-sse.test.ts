@@ -102,7 +102,8 @@ vi.mock("../../payments/customerCredit", () => ({
   CustomerCreditError: class CustomerCreditError extends Error {
     constructor(public status: number, public code: string, message: string) { super(message); }
   },
-  getCustomerCreditBalance: vi.fn(async () => ({ balance: 0, reserved: 0, available: 0 })),
+  assertCustomerCanOrder: vi.fn(async () => undefined),
+  getCustomerCreditBalance: vi.fn(async () => ({ balance: 0, reserved: 0, available: 0, amountOwed: 0 })),
   reserveCustomerCredit: vi.fn(async () => ({ appliedCents: 0 })),
   consumeCustomerCredit: vi.fn(async () => undefined),
   releaseCustomerCredit: vi.fn(async () => undefined),

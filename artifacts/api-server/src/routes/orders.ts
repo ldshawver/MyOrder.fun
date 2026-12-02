@@ -75,7 +75,7 @@ import {
 } from "../lib/inventoryReservations";
 import { z } from "zod";
 import { computeOrderFinancialSnapshot } from "../lib/orderFinancialSnapshots";
-import { consumeCustomerCredit, getCustomerCreditBalance, releaseCustomerCredit, reserveCustomerCredit, CustomerCreditError } from "../payments/customerCredit";
+import { assertCustomerCanOrder, consumeCustomerCredit, getCustomerCreditBalance, releaseCustomerCredit, reserveCustomerCredit, CustomerCreditError } from "../payments/customerCredit";
 import { deductPaidOrderInventory } from "../payments/inventory";
 import { loadTenantPaymentConfig } from "../payments/tenantConfig";
 import { checkoutPaymentMethods } from "../payments/checkoutMethods";
@@ -962,6 +962,7 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
     const totalCents = merchandiseCents + taxCents + deliveryFeeCents + tipCents;
     const creditCents = dollarsToCents(parsed.data.customerCreditAmount ?? (tender === "customer_credit" ? centsToDollars(totalCents) : 0));
     const available = await db.transaction(tx => getCustomerCreditBalance(tx, tenantId, actor.id));
+    if (available.amountOwed > 0) throw new CustomerCreditError(402, "CUSTOMER_BALANCE_DUE", "Clear the outstanding balance before ordering");
     if (creditCents > totalCents || creditCents > available.available) { res.status(409).json({ error: "INSUFFICIENT_CUSTOMER_CREDIT" }); return; }
     const dueCents = totalCents - creditCents;
     if (tender === "customer_credit" && dueCents !== 0) { res.status(422).json({ error: "CUSTOMER_CREDIT_INCOMPLETE" }); return; }
@@ -1674,6 +1675,7 @@ router.post("/orders", requireCurrentCustomerDisclaimerAcceptance("orders.create
       const activeClosure = activeStorefrontClosure(windows) ??
         (pickupSelection ? activeStorefrontClosure(windows, pickupSelection.pickupAt.getTime()) : null);
       if (activeClosure) throw new StorefrontClosedError(activeClosure);
+      await assertCustomerCanOrder(tx, houseTenantId, actor.id);
       if (pickupLocation && pickupSchedule) {
         // Hold the schedule row stable until the order and its immutable
         // snapshot commit. Admin edits wait for this transaction, and a
