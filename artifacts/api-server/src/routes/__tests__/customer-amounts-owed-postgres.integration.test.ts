@@ -1,3 +1,5 @@
+import {readFileSync} from "node:fs";
+import {resolve} from "node:path";
 import {randomUUID} from "node:crypto";
 import {beforeAll,afterAll,describe,it,expect} from "vitest";
 const url=process.env.MYORDER_CHECKOUT_DATABASE_URL;
@@ -21,6 +23,17 @@ suite("customer debt persistence and checkout locking (PostgreSQL)",()=>{
  async function adjust(f:Awaited<ReturnType<typeof fixture>>,amountCents:number,key=randomUUID()){
   return model.db.transaction(tx=>credit.adjustCustomerCredit(tx,{...f,amountCents,reason:"Documented test adjustment",idempotencyKey:key}));
  }
+ it("applies migration 0091 without changing existing funds and enforces its constraint",async()=>{
+  const client=await model.pool.connect();
+  try {
+   await client.query("BEGIN");
+   await client.query("CREATE TEMP TABLE customer_credit_accounts(id integer,balance numeric(12,2),reserved_balance numeric(12,2)) ON COMMIT DROP");
+   await client.query("INSERT INTO customer_credit_accounts VALUES (1,25.50,5.00)");
+   await client.query(readFileSync(resolve(__dirname,"../../../../../lib/db/drizzle/0091_customer_amounts_owed.sql"),"utf8"));
+   expect((await client.query("SELECT * FROM pg_temp.customer_credit_accounts")).rows[0]).toMatchObject({balance:"25.50",reserved_balance:"5.00",amount_owed:"0.00"});
+   await expect(client.query("UPDATE pg_temp.customer_credit_accounts SET amount_owed=-1")).rejects.toMatchObject({code:"23514"});
+  } finally {await client.query("ROLLBACK");client.release();}
+ });
  it("persists debt, blocks ordering, and clears only after full repayment",async()=>{
   const f=await fixture();await adjust(f,-21206);
   const balance=await model.db.transaction(tx=>credit.getCustomerCreditBalance(tx,f.tenantId,f.customerId));
