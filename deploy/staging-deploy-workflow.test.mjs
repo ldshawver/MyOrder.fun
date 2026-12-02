@@ -72,9 +72,19 @@ test("host script only drives the staging guard and refuses production paths", (
   assert.match(remote, /unset [^\n]*PRODUCTION_DEPLOY_CONFIRMATION/);
 });
 
-test("health and release identity are verified on the host and publicly", () => {
+test("verifies staging origin health and exact release identity before checking public Access", () => {
   assert.match(remote, /j\.status==="ok"&&j\.sha===process\.argv\[1\]/);
-  assert.match(workflow, /\[ "\$sha" = "ok:\$\{RELEASE_SHA\}" \]/);
+  const originHealth = remote.indexOf('j.status==="ok"&&j.sha===process.argv[1]');
+  assert.ok(remote.indexOf("STAGING_DEPLOYED_SHA=", originHealth) > originHealth);
+
+  const verification = workflow.slice(workflow.indexOf("name: Verify staging origin identity and public Access"));
+  const identity = 'grep -E "^STAGING_DEPLOYED_SHA=${RELEASE_SHA}( |$)" remote.log';
+  const probe = "https://staging.myorder.fun/api/healthz";
+  assert.ok(verification.includes(identity));
+  assert.ok(verification.indexOf(probe) > verification.indexOf(identity));
+  assert.ok(verification.includes("%{http_code} %{redirect_url}"));
+  assert.ok(verification.includes(String.raw`^302\ https://[a-zA-Z0-9.-]+\.cloudflareaccess\.com/`));
+  assert.match(verification, /Public staging did not return the expected Cloudflare Access challenge"\n\s*exit 1/);
 });
 
 test("host script resolves Node.js before any guard call in a non-interactive SSH session", () => {

@@ -189,23 +189,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Buffer the script before running Docker so child processes cannot consume
+          # the rest of the release commands from the SSH input stream.
+          printf -v remote_args ' %q' "$ACTION" "$RELEASE_SHA" "$RELEASE_TREE" "$MYORDER_STAGING_SOURCE_REPO" "$MYORDER_STAGING_ENV_FILE" "$MIGRATION_CONFIRMATION"
           ssh -i ~/.ssh/staging_deploy_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o "HostKeyAlias=${STAGING_VPS_HOST_KEY_ALIAS}" -o ServerAliveInterval=30 -p "$STAGING_VPS_PORT" \
             "${STAGING_VPS_USER}@${STAGING_VPS_TAILSCALE_HOST}" \
-            bash -s -- "$ACTION" "$RELEASE_SHA" "$RELEASE_TREE" "$MYORDER_STAGING_SOURCE_REPO" "$MYORDER_STAGING_ENV_FILE" "$MIGRATION_CONFIRMATION" \
+            "STAFF_SESSION_LOCK_ENABLED=true bash -c 'script=\$(cat); exec bash -c \"\$script\" -- \"\$@\" < /dev/null' --${remote_args}" \
             < deploy/staging-release-remote.sh | tee remote.log
 
-      - name: Verify public staging release identity
+      - name: Verify staging origin identity and public Access
         if: ${{ inputs.action != 'preflight' }}
         shell: bash
         run: |
           set -euo pipefail
+          grep -E "^STAGING_DEPLOYED_SHA=${RELEASE_SHA}( |$)" remote.log
           for _ in $(seq 1 20); do
-            sha="$(curl -fsS --max-time 10 https://staging.myorder.fun/api/healthz | jq -r '.status + ":" + .sha' || true)"
-            [ "$sha" = "ok:${RELEASE_SHA}" ] && { echo "staging.myorder.fun reports ${RELEASE_SHA}"; exit 0; }
+            result="$(curl -sS --max-time 10 --output /dev/null --write-out '%{http_code} %{redirect_url}' https://staging.myorder.fun/api/healthz || true)"
+            if [[ "$result" =~ ^302\ https://[a-zA-Z0-9.-]+\.cloudflareaccess\.com/ ]]; then
+              echo "Staging origin reports ${RELEASE_SHA}; public staging requires Cloudflare Access"
+              exit 0
+            fi
             sleep 6
           done
-          echo "::error::staging.myorder.fun does not report a healthy ${RELEASE_SHA}"
+          echo "::error::Public staging did not return the expected Cloudflare Access challenge"
           exit 1
 
       - name: Release summary and rollback reference

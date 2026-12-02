@@ -1,6 +1,8 @@
+import { closeOrderForPaymentReview } from "../lib/closeOrderForPaymentReview";
 import { PAYMENT_REVIEW_CLOSED, isClosedForPaymentReview } from "../lib/paymentReviewClosure";
 import { sendOrderStatusSmsEmailIfAllowed, shouldSendNotificationChannel } from "../lib/notificationPrefs";
 import { CorrectionContext, OrderCorrectionError, assertUnpaidCorrection, assertNoCollectionRecords, prepareOrderCorrection, finishOrderCorrection, searchOrderCorrectionProducts, type OrderCorrectionContext } from "../lib/orderCorrections";
+import { speedOrderGuestClerkId } from "../lib/speedOrderGuest";
 import { hasClockedInCsrShift, lockQueueOperatingMode } from "../lib/queueOperatingMode";
 import { Router, type IRouter, type NextFunction, type Request, type Response } from "express";
 import { eq, and, desc, lt, gt, isNotNull, isNull, notInArray, or, sql, inArray } from "drizzle-orm";
@@ -362,12 +364,32 @@ async function resolveSpeedOrderMember(req: Request, res: Response, next: NextFu
       ? undefined : sql`lower(${usersTable.role}) IN ('user', 'customer')`,
   )).limit(1);
   if (!member) { res.status(404).json({ error: "Eligible member not found" }); return; }
+  if (member.clerkId === speedOrderGuestClerkId(tenantId)) {
+    const pickupRead = req.method === "GET" && req.path === "/orders/pickup-availability";
+    const convert = req.method === "POST" && req.path === "/cart/convert";
+    const quote = req.method === "POST" && req.path === "/checkout/quote"
+      && req.body?.paymentMethod === "cash" && req.body?.deliveryMethod === "pickup";
+    const order = req.method === "POST" && req.path === "/orders"
+      && req.body?.selectedPaymentMethod === "cash" && req.body?.paymentMethod === "cash"
+      && (req.body?.deliveryMethod ?? "pickup") === "pickup"
+      && req.body?.checkoutConfirmation?.paymentMethod === "cash"
+      && (req.body?.checkoutConfirmation?.customerCreditAmount ?? 0) === 0;
+    if (member.email || member.isCurrentEmployee || !(pickupRead || convert || quote || order)) {
+      res.status(422).json({ error: "Speed Order Guest supports cash pickup only" });
+      return;
+    }
+  }
   speedOrderStaffActors.set(req, staff);
   req.dbUser = member;
   next();
 }
 
 function requireOrderRouteApproval(req: Request, res: Response, next: NextFunction): void {
+  const actor = req.dbUser;
+  if (actor?.tenantId && actor.clerkId === speedOrderGuestClerkId(actor.tenantId) && speedOrderStaffActors.has(req)) {
+    next();
+    return;
+  }
   const customerOrderRead = req.method === "GET"
     && normalizeRole(req.dbUser?.role ?? "") === "user"
     && /^\/orders(?:\/[1-9]\d*(?:\/(?:stage|notes))?)?\/?$/.test(req.path);
@@ -1237,10 +1259,26 @@ router.get("/orders", async (req, res): Promise<void> => {
   res.json(ListOrdersResponse.parse({ orders: orderObjs, total, page, limit }));
 });
 
-// Keep the server input allowlist explicit: generated response schemas may
-// intentionally strip fields, but checkout input must reject them.
+const requireMemberDisclaimer = requireCurrentCustomerDisclaimerAcceptance("orders.create");
+async function requireSpeedOrderDisclaimer(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const actor = req.dbUser;
+  if (!actor?.tenantId || actor.clerkId !== speedOrderGuestClerkId(actor.tenantId) || !speedOrderStaffActors.has(req)) {
+    await requireMemberDisclaimer(req, res, next);
+    return;
+  }
+  const [terms] = await db.select({ version: adminSettingsTable.customerDisclaimerVersion, text: adminSettingsTable.customerDisclaimerText })
+    .from(adminSettingsTable).where(eq(adminSettingsTable.tenantId, actor.tenantId)).limit(1);
+  if (!terms?.text?.trim() || req.get("x-speed-order-guest-terms-version") !== String(terms.version ?? 1)
+    || req.body?.checkoutConfirmation?.acceptedAllSalesFinal !== true) {
+    res.status(428).json({ error: "Review and accept the current customer terms for this Guest order. Select Guest again to refresh the terms." });
+    return;
+  }
+  res.locals.speedOrderGuestTermsVersion = terms.version ?? 1;
+  next();
+}
+
 // POST /api/orders
-router.post("/orders", requireCurrentCustomerDisclaimerAcceptance("orders.create"), async (req, res): Promise<void> => {
+router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<void> => {
   const StrictCreateOrderRequest = CreateOrderBody.extend({
     checkoutConfirmation: CreateOrderBody.shape.checkoutConfirmation.unwrap().strict().optional(),
   }).strict();
@@ -1478,7 +1516,8 @@ router.post("/orders", requireCurrentCustomerDisclaimerAcceptance("orders.create
   const clientDeliveryQuote = body.data.deliveryQuote ?? null;
   const explicitDeliveryMethod = requestedDeliveryMethod;
   const isCsrDelivery = explicitDeliveryMethod === "csr_delivery";
-  const orderType = resolveOrderType(body.data.orderType, isCsrDelivery);
+  const isSpeedOrderGuest = actor.clerkId === speedOrderGuestClerkId(req.authorizedTenantId!) && speedOrderStaffActors.has(req);
+  const orderType = isSpeedOrderGuest ? "WALK_IN" : resolveOrderType(body.data.orderType, isCsrDelivery);
 
   const csrDeliveryDistanceMiles = Number((body.data as { csrDeliveryDistanceMiles?: unknown }).csrDeliveryDistanceMiles ?? 0);
   if (isCsrDelivery && (!Number.isFinite(csrDeliveryDistanceMiles) || csrDeliveryDistanceMiles < 0 || csrDeliveryDistanceMiles > 2)) {
@@ -2204,7 +2243,7 @@ router.post("/orders", requireCurrentCustomerDisclaimerAcceptance("orders.create
       action: "SPEED_ORDER_CREATED",
       resourceType: "order",
       resourceId: String(order.id),
-      metadata: { customerId: actor.id, total: finalTotal, itemCount: normalizedLines.length, paymentMethod: tender, deliveryMethod: requestedDeliveryMethod },
+      metadata: { customerId: actor.id, total: finalTotal, itemCount: normalizedLines.length, paymentMethod: tender, deliveryMethod: requestedDeliveryMethod, ...(isSpeedOrderGuest ? { guestTermsVersion: res.locals.speedOrderGuestTermsVersion } : {}) },
       ipAddress: req.ip,
     });
   }
@@ -2604,31 +2643,8 @@ router.post("/admin/orders/:id/close-payment-review", requireRole("global_admin"
   if (!Number.isSafeInteger(id) || id <= 0 || !body.success) { res.status(422).json({ error: "Refresh the order, enter a reason and acknowledge unresolved payment" }); return; }
   const tenantId = req.authorizedTenantId!; const actor = req.dbUser!;
   try {
-    const result = await db.transaction(async tx => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${id})`);
-      const [order] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, id))).for("update").limit(1);
-      if (!order) throw new OrderCorrectionError(404, "Order not found");
-      if (isClosedForPaymentReview(order)) return { order, changed: false };
-      if (order.updatedAt.getTime() !== new Date(body.data.expectedUpdatedAt).getTime()) throw new OrderCorrectionError(409, "This order changed. Refresh it before closing for review");
-      if (order.purgedAt || ["completed", "cancelled", "canceled", "voided", "archived", "refunded", "closed", "delivered"].includes(order.status)) throw new OrderCorrectionError(409, "This order is already closed");
-      if (order.paymentStatus !== "unpaid") throw new OrderCorrectionError(409, "Settled payments require their existing settlement or refund workflow");
-      if ((order.deliveryMethod ?? "pickup") !== "pickup" || (!order.deliveryMethod && order.shippingAddress)) throw new OrderCorrectionError(409, "Resolve courier or shipping fulfillment before closing for payment review");
-      const fulfillmentGroups = await tx.select().from(orderFulfillmentGroupsTable).where(and(eq(orderFulfillmentGroupsTable.tenantId, tenantId), eq(orderFulfillmentGroupsTable.orderId, id))).limit(101);
-      if (fulfillmentGroups.length > 100 || fulfillmentGroups.some(group => group.provider !== "alavont" || group.method !== "pickup")) throw new OrderCorrectionError(409, "Provider-managed fulfillment requires its supported review workflow");
-      // Deliberately leave every amount, payment/fulfillment record, stock
-      // reservation and assignment unchanged. This is neither cancellation nor settlement.
-      const reviewEvidence = { reason: body.data.reason, priorStatus: order.status, priorFulfillmentStatus: order.fulfillmentStatus,
-          paymentStatus: order.paymentStatus, paymentMethod: order.paymentMethod, total: order.total,
-          customerCreditApplied: order.customerCreditApplied, remainingTenderAmount: order.remainingTenderAmount,
-          paymentUnresolved: true, inventoryReservationsRetained: true };
-      const [updated] = await tx.update(ordersTable).set({ status: PAYMENT_REVIEW_CLOSED, routingStatus: "closed", updatedAt: new Date() })
-        .where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, id))).returning();
-      if (!updated) throw new Error("Locked order disappeared during review closure");
-      await tx.insert(auditLogsTable).values({ tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role,
-        action: "ORDER_CLOSED_FOR_PAYMENT_REVIEW", resourceType: "order", resourceId: String(id), ipAddress: req.ip ?? null,
-        metadata: reviewEvidence });
-      return { order: updated, changed: true };
-    });
+    const result = await db.transaction(tx => closeOrderForPaymentReview(tx, { tenantId, id, actor,
+      expectedUpdatedAt: body.data.expectedUpdatedAt, reason: body.data.reason, ip: req.ip ?? null }));
     if (result.changed) emitUpdated(result.order, "closed_for_payment_review");
     // No provider calls, notification, fulfillment, receipt or cash drawer event.
     res.json(await buildOrderResponse(result.order));
