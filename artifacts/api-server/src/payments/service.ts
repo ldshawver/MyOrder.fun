@@ -25,6 +25,25 @@ export class PaymentServiceError extends Error {
 export class PaymentService {
   constructor(private readonly config: EnabledPaymentConfig, private readonly provider: PaymentProvider) {}
 
+  private async resumeCreatedAttempt(tx: PaymentTransaction, order: typeof ordersTable.$inferSelect, attempt: typeof paymentAttemptsTable.$inferSelect, fundingSource?: "google_pay") {
+    // A browser retry may have a new local request key. Resume the same
+    // durable provider order only after a read-only authoritative check.
+    if (attempt.state !== "created" || !attempt.providerOrderId || attempt.providerEnvironment !== this.config.environment ||
+      attempt.idempotencyKey.startsWith("google_pay/") !== (fundingSource === "google_pay")) {
+      throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Resolve the existing payment attempt before retrying");
+    }
+    let authoritative;
+    try { authoritative = await this.provider.getOrder(attempt.providerOrderId); }
+    catch { throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "The previous payment session could not be verified"); }
+    if (authoritative.id !== attempt.providerOrderId || authoritative.status !== "CREATED" || authoritative.capture ||
+      !sameMoney(authoritative.amount.value, attempt.requestedAmount) || authoritative.amount.currency !== attempt.requestedCurrency ||
+      !sameMoney(String(order.remainingTenderAmount), attempt.requestedAmount)) {
+      throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Resolve the existing payment attempt before retrying");
+    }
+    await ensurePaidOrderInventoryReserved(tx, order);
+    return { attemptId: attempt.id, providerOrderId: attempt.providerOrderId, status: "created", replayed: true };
+  }
+
   async create(input: { tenantId: number; customerId: number; orderId: number; idempotencyKey: string; fundingSource?: "google_pay" }) {
     const outcome = await db.transaction(async tx => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${input.tenantId}, ${input.orderId})`);
@@ -43,12 +62,12 @@ export class PaymentService {
       const [existing] = await tx.select().from(paymentAttemptsTable).where(and(eq(paymentAttemptsTable.tenantId, input.tenantId), eq(paymentAttemptsTable.orderId, input.orderId), eq(paymentAttemptsTable.idempotencyKey, input.idempotencyKey))).limit(1);
       if (existing?.state === "failed") throw new PaymentServiceError(409, "PAYMENT_ATTEMPT_FAILED", "Start a new payment attempt with a new idempotency key");
       if (existing?.state === "reconciliation_required" || existing?.state === "creating") throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Resolve the existing payment attempt before retrying");
-      if (existing?.providerOrderId) return { attemptId: existing.id, providerOrderId: existing.providerOrderId, status: existing.state, replayed: true };
-      const [unresolved] = await tx.select({ id: paymentAttemptsTable.id }).from(paymentAttemptsTable).where(and(
+      if (existing?.providerOrderId) return this.resumeCreatedAttempt(tx, order, existing, input.fundingSource);
+      const [unresolved] = await tx.select().from(paymentAttemptsTable).where(and(
         eq(paymentAttemptsTable.tenantId, input.tenantId), eq(paymentAttemptsTable.orderId, input.orderId),
         inArray(paymentAttemptsTable.state, ["creating", "created", "approved", "capturing", "reconciliation_required"]),
-      )).limit(1);
-      if (unresolved) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Resolve the existing payment attempt before retrying");
+      )).orderBy(sql`${paymentAttemptsTable.createdAt} DESC`).limit(1);
+      if (unresolved) return this.resumeCreatedAttempt(tx, order, unresolved, input.fundingSource);
 
       try { await ensurePaidOrderInventoryReserved(tx, order); }
       catch (error) {
@@ -56,16 +75,9 @@ export class PaymentService {
         throw error;
       }
 
-      // A new browser session must resume an existing durable PayPal order,
-      // rather than create a second provider order for the same MyOrder
-      // checkout when a popup was dismissed, a page was refreshed, or a
-      // network response was lost.
-      const [activeAttempt] = await tx.select().from(paymentAttemptsTable).where(and(
-        eq(paymentAttemptsTable.tenantId, input.tenantId),
-        eq(paymentAttemptsTable.orderId, input.orderId),
-        inArray(paymentAttemptsTable.state, ["created", "capturing", "reconciliation_required"]),
-      )).orderBy(sql`${paymentAttemptsTable.createdAt} DESC`).limit(1);
-      if (activeAttempt?.providerOrderId) return { attemptId: activeAttempt.id, providerOrderId: activeAttempt.providerOrderId, status: activeAttempt.state, replayed: true };
+      // A new browser session must resume an existing durable PayPal order
+      // through the verified branch above. Never create a second provider order
+      // while an unresolved attempt exists.
 
       const storedTax = order.taxSnapshot as { schemaVersion?: unknown; locationId?: unknown; taxConfigurationId?: unknown; taxRate?: unknown; effectiveTaxRate?: unknown; jurisdiction?: unknown } | null;
       const locationId = Number(storedTax?.locationId);

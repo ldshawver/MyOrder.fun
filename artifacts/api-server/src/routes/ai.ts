@@ -1,3 +1,4 @@
+import { AiNotConfiguredError, postChatCompletion } from "../lib/zappyAiProvider";
 import { requireTenantContext } from "../lib/tenantContext";
 import { Router, type IRouter } from "express";
 import { z } from "zod";
@@ -150,44 +151,13 @@ function mapCatalogItem(i: typeof catalogItemsTable.$inferSelect) {
   };
 }
 
-// ── AI provider configuration ───────────────────────────────────────────────
-// The key is read server-side only, per call, and is never logged, returned to
-// clients, or included in error messages. When it is missing, Zappy skips the
-// provider call entirely and answers from the catalog fallback.
+// Provider configuration stays server-side and is shared by all Zappy calls.
 export const ZAPPY_SOURCE_HEADER = "X-Zappy-Source";
-export class AiNotConfiguredError extends Error {
-  constructor() { super("AI service not configured"); this.name = "AiNotConfiguredError"; }
-}
-let warnedMissingKey = false;
-export function openAiApiKey(): string {
-  const key = process.env.OPENAI_API_KEY?.trim();
-  if (!key) {
-    if (!warnedMissingKey) {
-      warnedMissingKey = true;
-      logger.warn("OPENAI_API_KEY is not configured; Zappy is using catalog fallback replies");
-    }
-    throw new AiNotConfiguredError();
-  }
-  return key;
-}
-
-// Provider errors carry only the HTTP status — never the response body, which
-// can echo part of the key (e.g. OpenAI 401 "Incorrect API key provided").
-export async function postChatCompletion(body: Record<string, unknown>): Promise<unknown> {
-  const apiKey = openAiApiKey();
-  const response = await fetch("https://api.openai.com/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify(body),
-  });
-  if (!response.ok) throw new Error(`AI API error: ${response.status}`);
-  return response.json();
-}
+export { AiNotConfiguredError, postChatCompletion } from "../lib/zappyAiProvider";
 
 // Plain text completion — used by upsell and fallback
 async function callAI(systemPrompt: string, messages: Array<{ role: string; content: string }>): Promise<string> {
   const data = (await postChatCompletion({
-    model: "gpt-4o-mini",
     messages: [{ role: "system", content: systemPrompt }, ...messages],
     max_tokens: 800,
     temperature: 0.7,
@@ -219,7 +189,6 @@ export async function callAIWithTools(
   tools: OpenAITool[],
 ): Promise<OpenAIMessage> {
   const data = (await postChatCompletion({
-    model: "gpt-4o-mini",
     messages: [{ role: "system", content: systemPrompt }, ...messages],
     tools,
     tool_choice: "auto",

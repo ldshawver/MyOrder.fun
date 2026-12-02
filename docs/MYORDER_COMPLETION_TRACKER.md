@@ -617,6 +617,67 @@ Evidence:
 - Added supervisor/admin operational editing directly on cards and order detail, including closed-order correction notes and open-order ready time. Edits require a reason and expected revision, tenant scope, advisory/row locks, and an atomic before/after audit record. Closed order state and financial snapshots remain intact.
 - Added supervisor access to the existing routing/ETA controls. Detail API contract accepts the operational in_progress state.
 - Quantity changes, adding/removing items, tender switching, reopening financial settlement, and the six historical cash recoveries are NOT completed by this editor. They require an audited correction/replacement workflow, provider reconciliation where applicable, and accountable cash handling without rewriting finalized shift totals or immutable tax records.
-- Deployed V2.2.12 to production on 2026-12-01 from production-preserving source `2b7ac5b2f00ba98563387b81e0c3e8ab7adbd2c2`. CI run `46750947944`, staging deployment `46751372326`, production preflight `46752448009`, and production deployment `46755548000` passed. Live `/api/healthz` reports this exact source. Release smoke checks passed for homepage, sign-in, POS shell, public catalog, authentication boundaries, ledger/Compose checks and log review. Physical printer operation was not tested.
-- Validation: release candidate API suite passed 192 files / 1,792 tests; main integration passed 192 files / 1,791 tests. Focused endpoint/editor suite: 57 tests. Type checks, lint, lint ratchet and inventory-write lockdown passed.
-- Orders #272, #274, #278, #281, #282 and #283 were confirmed still unpaid/open during release. #281 has an approved payment attempt and #282 has a created attempt. No historical cash conversion or closure was performed. Quantity/item/tender amendments remain pending as stated above.
+- Production was verified still on c9fd457c when this work began. These source changes are not yet deployed; do not describe them as live until verified after staged release.
+
+
+### Supervisor item, quantity and status corrections (V2.2.13 candidate)
+
+- Added local-pickup unpaid-order product search, add/remove, editable quantities, tender selection, pickup selection and server-priced review directly in the order editor. Saving creates an audited replacement and cancels the original in one transaction, preserving the original items, prices and tax snapshots. No payment is collected by an edit.
+- The canonical checkout conversion, quote, tax, catalog eligibility, employee pricing and inventory reservation pipeline remains authoritative. The original stock hold is released only inside the same transaction that reserves the replacement; a failure rolls back both. Original-order locks, expected revision checks, and persisted conversion-token replay prevent duplicate corrections and concurrent payment races.
+- Added supervisor/admin cancel, void, archive, paid completion and reconciliation status controls with reason and confirmation. Cancellation/voiding require an unpaid order without collection/provider records; completion requires verified settlement and courier completion. Paid orders use the existing item refund workflow, now accessible in the same editor, with stable retry keys. Additional paid items use a new sale. Provider-dispatched, shipping, Customer Credit and paid historical records are protected from direct rewriting.
+- These changes are not yet deployed. Database-backed rollback/concurrency checks and staged release verification are pending. No historical order was closed and no printer/drawer setting was changed by this feature work.
+
+
+### Product correction search follow-up (V2.2.14 candidate)
+
+- The production-schema read check found that option prices live on `catalog_items`, not `catalogue_options`. Corrected the query to use the catalog price while retaining the sellable option ID. Final checkout still recomputes sale/employee discounts and all totals.
+- Moved the exact search query into a shared helper and added a PostgreSQL-backed test for returned options, pricing, tenant isolation and literal search input. This prevents the simulated-browser API fixture from masking a real query error.
+- V2.2.13 source `6347bd6d` deployed successfully in run `46811851011`, but its product search needed this follow-up. Do not claim the add-products feature complete until this fix is verified and deployed.
+
+
+### Supervisor correction production verification (2026-12-01 Pacific)
+
+- V2.2.14 source `ad81a23ff019121d434b169a61e0f8f939c74baf`, tree `cc7b312f0ff2bc292a5f1662a9fdb40c79befe4f`, deployed successfully through workflow `46815013778` after staging `46813338655` and production preflight `46813954630` passed. This supersedes the candidate/pending deployment notes above for this feature.
+- Production public health returned that exact source; live served assets contained V2.2.14, Products and quantities, Save corrected order, and Apply order status. Production smoke checks passed health, homepage, sign-in, POS shell, public catalog, authorization gates, and tenant PayPal readiness, with no sanitized log errors. The controller used its verified post-migration resume path and existing completed snapshot/restore checkpoints; this release adds no migration.
+- Full API suite: 192 files and 1,823 tests passed; 159 tests skipped. PostgreSQL-backed correction tests exercise rollback, reservations, concurrency, tenant/customer isolation, and the exact catalog search helper. Browser tests using synthetic API fixtures passed product add/remove, quantity increase/decrease, option identity, review/save/navigation, status confirmation, mobile overflow, refund retry identity, and zero page errors. The search query was separately checked read-only against the production schema.
+- Unpaid local-pickup corrections create an audited replacement and cancel the original. Paid, unresolved-provider, credit, shipping and dispatched orders retain financial/provider safeguards. No historical orders were settled by this deployment, and no printer/drawer setting or physical drawer operation was changed or verified.
+
+
+### ADI-backed Zappy with live CSR assistance (requested 2026-12-01)
+
+- Prepared `docs/ZAPPY_ADI_CSR_HANDOFF.md`: copyable ADI system instructions, staff inbox at the top of Orders, human takeover/pause/return, verified knowledge review, secure integration contract, and release acceptance checks.
+- Not implemented or deployed by this documentation change. Inspected source still calls the existing AI provider; no ADI endpoint configuration or persisted customer/CSR messaging was found. Server inspection found an old `adi-handoff` directory and stopped `adi-myorder-validation-db`, not a confirmed running ADI API endpoint. Claude's actual service URL/protocol and branch remain integration dependencies. Do not invent a service port or mark this feature complete.
+
+
+### Payment incident closure and customer amounts owed (2026-12-02; V2.2.15 candidate)
+
+- At the owner's explicit direction, closed production ordering until further notice. The audited closure setting was saved with prior windows and verified through `/api/public/storefront-closure`. No orders, payments, cash totals or historical shifts were rewritten. Reopening requires the owner.
+- Implemented separate `amount_owed` tracking, signed balance display, reason-required audited adjustments and debt-first repayment allocation. Existing reserved funds stay backed; refunds credited to the account reduce debt first. New order placement is blocked for every tender/delegated customer while debt remains, including debt added after quoting.
+- Added migration 0091: default-zero nonnegative `customer_credit_accounts.amount_owed`; no existing balances are changed and no guessed debts are seeded. Added explicit customer/staff notices and stable retry identities.
+- Local focused account/order tests, API/platform typechecks and lint passed. Broader API run had 1,831 passing tests and one printing connection reset; all 50 affected printing tests passed on rerun. Disposable PostgreSQL and assembled-app gate tests are required in CI before release. Staging and production migration/deployment remain pending; do not describe this as live.
+- PayPal investigation is separate: some captured payments succeeded, some attempts remained CREATED/APPROVED, one provider capture was DECLINED, and multiple old provider references return NOT_FOUND. These do not prove absence of every real-world payment. Found that the unresolved-attempt rejection precedes the intended existing-session resume branch; recovery repair remains pending. Installing SDK v6 alone is not evidence of end-to-end correctness.
+
+
+### PayPal retry/recovery repair (V2.2.16 candidate; not deployed)
+
+- Reproduced the existing-session recovery bug with a behavioral test: a browser retry with a different local request key was rejected before the active-provider-order resume code could execute. The test fails on the prior source and passes on the repair.
+- Resume only a server-owned CREATED attempt whose live provider GET confirms matching ID, amount, currency, environment and no capture. Recheck inventory reservations; reuse the same attempt/provider identity and never issue a second provider-create or capture during recovery. APPROVED, capturing, ambiguous, completed, unavailable or mismatched references remain protected for reconciliation; a 404 never authorizes a new charge.
+- Browser storage failures no longer interrupt provider approval or hide an already-successful capture. Added a DOM approval-to-capture regression with storage blocked. Customer tracking no longer calls unpaid digital orders ready for pickup, even when historical fulfillment state says ready; paid, cash-on-pickup and cancellation behavior stays distinct.
+- These are verified local regression repairs, not a claim that every historical failure has one cause or that SDK v6 end-to-end live/sandbox validation is complete. Store remains closed. No historical payment was retried, charged, marked paid or entered as debt.
+
+
+### V2.2.15 production verification (2026-12-02)
+
+- Source `9c7383d6822ffc8b658c83a80b611da021511dcc` deployed successfully in production workflow `46869584903` after staging migration/deploy `46868580112` and production preflight `46868586125` passed. Owner explicitly authorized migration 0091 on both environments. This supersedes the pending-deployment notes above for customer amounts owed.
+- Fresh production snapshot, snapshot verification, isolated restore rehearsal, migration and physical schema checks passed. Direct read-only verification confirmed 66 journal rows, the non-null numeric amount_owed column defaulting to zero, 50 preserved credit accounts and no seeded debts. Public health returned the exact source. Served assets contained V2.2.15, Customer Credit & Amounts Owed, the server-balance-block code and Closed until further notice.
+- Browser checks using synthetic API data passed negative entry, repayment, stable retry key, indefinite closure wording, mobile width 375 and no page errors. Real PostgreSQL/assembled-app debt tests and the complete source CI passed before release.
+- Production remains closed until the owner authorizes reopening. No historical orders were settled, no PayPal payment was retried and no unsaved debt was invented. PayPal recovery repair remains a separate V2.2.16 candidate.
+
+
+### V2.2.16 PayPal recovery production verification (2026-12-02)
+
+- Source `97c221942b56032218fafffa41c9bd0867d6392a`, tree `e198e843d9b7090c8477ca62506d6b93ae1afd52`, deployed successfully in workflow `46878578031`. Source CI `46875201713`, staging deploy `46875585390`, immutable image build `46875297209`, and production preflight `46877353612` passed. This supersedes the V2.2.16 candidate/pending notes above for the scoped recovery repairs.
+- Owner confirmed a real PayPal sandbox checkout completed and the staging order became Paid before production promotion. Automated backend and browser tests passed, including the retry regression (which fails on prior code), storage-blocked approval/capture, and unpaid customer pickup messaging.
+- Production took a fresh snapshot, verified it, and completed an isolated restore rehearsal even though migration 0091 was already applied. Migration/physical schema validation and production smoke passed; no new migration was required. Public health returned the exact deployed source, with homepage/sign-in/POS shell/auth/ledger/log checks passing and tenant PayPal readiness verified.
+- Served production assets were checked for V2.2.16, unpaid pickup restrictions, and amounts-owed UI. The public closure remains active until further notice. Customer amounts owed and the order block from V2.2.15 are retained. No historical payment was charged/retried or automatically classified as paid/cash/debt by this work.
+- Historical missing provider references and delivered-but-unsettled orders still require matching against actual PayPal transactions or verified cash receipts. These specific application defects and a successful sandbox flow do not establish one cause for every historical checkout failure. Owner authorization is required to reopen the store.

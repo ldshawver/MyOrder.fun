@@ -9,7 +9,7 @@ const state = vi.hoisted(() => ({
 vi.mock("@workspace/db", async (importOriginal) => {
   const original = await importOriginal<typeof import("@workspace/db")>();
   const order = { id: 10, tenantId: 1, customerId: 2, status: "pending", paymentStatus: "unpaid", total: "10.00", subtotal: "10.00", remainingTenderAmount: "10.00", financialFinalizedAt: new Date(), customerCreditApplied: "0.00", checkoutConversionSnapshot: {}, legalDisclaimerAccepted: true, finalConfirmationAt: new Date() };
-  const attempt = { id: 20, state: "created", providerEnvironment: "sandbox", providerOrderId: "provider-20", requestedAmount: "10.00", requestedCurrency: "USD" };
+  const attempt = { id: 20, idempotencyKey: "eligibility-test", state: "created", providerEnvironment: "sandbox", providerOrderId: "provider-20", requestedAmount: "10.00", requestedCurrency: "USD" };
   const tx = {
     execute: vi.fn(),
     transaction: async (fn: (executor: typeof tx) => unknown): Promise<unknown> => fn(tx),
@@ -38,7 +38,7 @@ vi.mock("../../lib/auth", () => ({
   writeAuditLog: vi.fn(),
 }));
 vi.mock("../../lib/customerDisclaimerEnforcement", () => ({ requireCurrentCustomerDisclaimerAcceptance: () => (_req: unknown, _res: unknown, next: () => void) => next() }));
-vi.mock("../inventory", () => ({ deductPaidOrderInventory: vi.fn() }));
+vi.mock("../inventory", () => ({ deductPaidOrderInventory: vi.fn(), ensurePaidOrderInventoryReserved: vi.fn(async () => undefined) }));
 vi.mock("../customerCredit", () => ({
   reserveCustomerCredit: vi.fn(async () => ({ appliedCents: 1000, account: { balance: "10.00", reservedBalance: "10.00" } })),
   consumeCustomerCredit: vi.fn(async () => ({ account: { balance: "0.00" } })),
@@ -55,7 +55,7 @@ import paymentsRouter from "../../routes/payments";
 const app = express();
 app.use(express.json());
 app.use("/api", paymentsRouter);
-const provider = { createOrder: vi.fn(), captureOrder: vi.fn(async () => ({ orderId: "provider-20", captureId: "capture-20", status: "COMPLETED", amount: { value: "10.00", currency: "USD" } })) };
+const provider = { getOrder: vi.fn(async () => ({ id: "provider-20", status: "CREATED", amount: { value: "10.00", currency: "USD" } })), createOrder: vi.fn(), captureOrder: vi.fn(async () => ({ orderId: "provider-20", captureId: "capture-20", status: "COMPLETED", amount: { value: "10.00", currency: "USD" } })) };
 const service = new PaymentService({ environment: "sandbox" } as EnabledPaymentConfig, provider as unknown as PaymentProvider);
 const input = { tenantId: 1, customerId: 2, orderId: 10, idempotencyKey: "eligibility-test" };
 

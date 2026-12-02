@@ -1,3 +1,5 @@
+import { sendOrderStatusSmsEmailIfAllowed, shouldSendNotificationChannel } from "../lib/notificationPrefs";
+import { CorrectionContext, OrderCorrectionError, assertUnpaidCorrection, assertNoCollectionRecords, prepareOrderCorrection, finishOrderCorrection, searchOrderCorrectionProducts, type OrderCorrectionContext } from "../lib/orderCorrections";
 import { speedOrderGuestClerkId } from "../lib/speedOrderGuest";
 import { hasClockedInCsrShift, lockQueueOperatingMode } from "../lib/queueOperatingMode";
 import { Router, type IRouter, type NextFunction, type Request, type Response } from "express";
@@ -15,8 +17,8 @@ import {
   orderItemsTable,
   orderFulfillmentGroupsTable,
   orderNotesTable,
-  usersTable,
   notificationsTable,
+  usersTable,
   labTechShiftsTable,
   adminSettingsTable,
   inventoryLocationsTable,
@@ -40,9 +42,6 @@ import {
   CreateOrderBody,
   GetOrderParams,
   GetOrderResponse,
-  UpdateOrderStatusParams,
-  UpdateOrderStatusBody,
-  UpdateOrderStatusResponse,
   GetOrderSummaryResponse,
   GetRecentOrdersQueryParams,
   GetRecentOrdersResponse,
@@ -77,7 +76,7 @@ import {
 } from "../lib/inventoryReservations";
 import { z } from "zod";
 import { computeOrderFinancialSnapshot } from "../lib/orderFinancialSnapshots";
-import { consumeCustomerCredit, getCustomerCreditBalance, releaseCustomerCredit, reserveCustomerCredit, CustomerCreditError } from "../payments/customerCredit";
+import { assertCustomerCanOrder, consumeCustomerCredit, getCustomerCreditBalance, releaseCustomerCredit, reserveCustomerCredit, CustomerCreditError } from "../payments/customerCredit";
 import { deductPaidOrderInventory } from "../payments/inventory";
 import { loadTenantPaymentConfig } from "../payments/tenantConfig";
 import { checkoutPaymentMethods } from "../payments/checkoutMethods";
@@ -102,10 +101,6 @@ import { CartItemUnavailableError, requireCartLinesAvailable, WooAvailabilityPro
 import { groupSpecialReservationDemands, loadCheckoutSpecialComponents, specialComponentSnapshot, syncCatalogStockForInventoryItem } from "../lib/specialComponents";
 import { buildSafeMerchantPayloadLines } from "../lib/merchantPayloadValidator";
 import { buildOrderResponse } from "../lib/orderResponse";
-import {
-  sendOrderStatusSmsEmailIfAllowed,
-  shouldSendNotificationChannel,
-} from "../lib/notificationPrefs";
 import { decideRouting, reassignOrder, listActiveCsrs, isShiftOrderRoutable, inventoryLocationNameForBoxAssignment } from "../lib/orderRouting";
 import { staffSessionDeadline, type StaffSessionIdentity } from "../lib/staffSession";
 import { publishOrderEvent, subscribe, getRecentEventsForClient } from "../lib/orderEvents";
@@ -363,7 +358,8 @@ async function resolveSpeedOrderMember(req: Request, res: Response, next: NextFu
     eq(usersTable.tenantId, tenantId),
     eq(usersTable.status, "approved"),
     eq(usersTable.isActive, true),
-    sql`lower(${usersTable.role}) IN ('user', 'customer')`,
+    req.get("x-order-correction") && ["supervisor", "admin", "global_admin"].includes(normalizeRole(staff.role))
+      ? undefined : sql`lower(${usersTable.role}) IN ('user', 'customer')`,
   )).limit(1);
   if (!member) { res.status(404).json({ error: "Eligible member not found" }); return; }
   if (member.clerkId === speedOrderGuestClerkId(tenantId)) {
@@ -417,6 +413,84 @@ router.use((req, res, next) => {
   next();
 }, ...orderRouteGuard);
 
+const orderCorrectionContexts = new WeakMap<Request, OrderCorrectionContext>();
+router.use(async (req, res, next) => {
+  const raw = req.get("x-order-correction");
+  if (!raw) { next(); return; }
+  const staff = speedOrderStaffActors.get(req);
+  if (!staff || !["supervisor", "admin", "global_admin"].includes(normalizeRole(staff.role))) {
+    res.status(403).json({ error: "Supervisor or admin authorization is required for order corrections" }); return;
+  }
+  const correctionPath = (req.method === "POST" && ["/cart/convert", "/checkout/quote", "/orders"].includes(req.path))
+    || (req.method === "GET" && req.path === "/orders/pickup-availability");
+  if (!correctionPath) {
+    res.status(400).json({ error: "Order correction context is not valid for this endpoint" }); return;
+  }
+  let decoded: unknown;
+  try { if (raw.length > 6000) throw new Error("too long"); decoded = JSON.parse(decodeURIComponent(raw)); }
+  catch { res.status(422).json({ error: "Invalid order correction context" }); return; }
+  const parsed = CorrectionContext.safeParse(decoded);
+  if (!parsed.success) { res.status(422).json({ error: "A current order revision and correction reason are required" }); return; }
+  const [source] = await db.select({ id: ordersTable.id }).from(ordersTable).where(and(
+    eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, parsed.data.orderId),
+    eq(ordersTable.customerId, req.dbUser!.id),
+  )).limit(1);
+  if (!source) { res.status(404).json({ error: "Order not found for the selected customer" }); return; }
+  orderCorrectionContexts.set(req, parsed.data);
+  next();
+});
+
+router.get("/admin/orders/edit-catalog", requireRole("global_admin", "admin", "supervisor"), async (req, res): Promise<void> => {
+  if (Object.keys(req.query).some(key => key !== "q") || (req.query.q !== undefined && typeof req.query.q !== "string")) {
+    res.status(422).json({ error: "Invalid catalog search" }); return;
+  }
+  const query = String(req.query.q ?? "").trim();
+  if (query.length > 80) { res.status(422).json({ error: "Search must be at most 80 characters" }); return; }
+  const items = await searchOrderCorrectionProducts(db, req.authorizedTenantId!, query);
+  res.set("Cache-Control", "no-store");
+  res.json({ items });
+});
+
+router.get("/admin/orders/:id/correction-context", requireRole("global_admin", "admin", "supervisor"), async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) { res.status(422).json({ error: "Invalid order id" }); return; }
+  const tenantId = req.authorizedTenantId!;
+  const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, id))).limit(1);
+  if (!order) { res.status(404).json({ error: "Order not found" }); return; }
+  let blockedReason: string | null = null;
+  try {
+    assertUnpaidCorrection(order);
+    await db.transaction(tx => assertNoCollectionRecords(tx, tenantId, id));
+    const groups = await db.select().from(orderFulfillmentGroupsTable).where(and(eq(orderFulfillmentGroupsTable.tenantId, tenantId), eq(orderFulfillmentGroupsTable.orderId, id)));
+    if (groups.some(group => group.provider !== "alavont" || group.method !== "pickup")) {
+      blockedReason = "Supplier, carrier and courier corrections require their supported checkout workflow";
+    }
+  } catch (error) {
+    if (!(error instanceof OrderCorrectionError)) throw error;
+    blockedReason = error.message;
+  }
+  const [replaced] = await db.select({ metadata: auditLogsTable.metadata }).from(auditLogsTable).where(and(
+    eq(auditLogsTable.tenantId, tenantId), eq(auditLogsTable.action, "ORDER_REPLACED"), eq(auditLogsTable.resourceId, String(id)),
+  )).limit(1);
+  const [parent] = await db.select({ resourceId: auditLogsTable.resourceId }).from(auditLogsTable).where(and(
+    eq(auditLogsTable.tenantId, tenantId), eq(auditLogsTable.action, "ORDER_REPLACED"),
+    sql`${auditLogsTable.metadata}->>'replacementOrderId' = ${String(id)}`,
+  )).limit(1);
+  const childId = Number((replaced?.metadata as { replacementOrderId?: unknown } | null)?.replacementOrderId);
+  const parentId = Number(parent?.resourceId);
+  const items = await db.select({ catalogItemId: orderItemsTable.catalogItemId, optionId: orderItemsTable.optionId,
+    name: orderItemsTable.catalogItemName, quantity: orderItemsTable.quantity,
+  }).from(orderItemsTable).where(eq(orderItemsTable.orderId, order.id));
+  const snapshot = order.checkoutConversionSnapshot as { tip?: { amount?: unknown } } | null;
+  const tax = order.taxSnapshot as { coupon?: { code?: unknown } } | null;
+  const tip = Number(snapshot?.tip?.amount ?? 0);
+  res.set("Cache-Control", "no-store");
+  res.json({ updatedAt: order.updatedAt, blockedReason, items,
+    replacementOrderId: Number.isSafeInteger(childId) && childId > 0 ? childId : null,
+    replacesOrderId: Number.isSafeInteger(parentId) && parentId > 0 ? parentId : null, tipAmount: Number.isFinite(tip) && tip >= 0 ? tip : 0,
+    couponCode: typeof tax?.coupon?.code === "string" ? tax.coupon.code : "" });
+});
+
 function queryRows<T>(value: unknown): T[] {
   if (Array.isArray(value)) return value as T[];
   return ((value as { rows?: T[] } | undefined)?.rows ?? []);
@@ -453,6 +527,10 @@ router.use(async (req, res, next) => {
         AND ci.metadata->>'mergedIntoCatalogItemId' IS NULL LIMIT 1
     `))[0];
     if (!option) { res.status(404).json({ error: "Option not available" }); return; }
+    const previousOption = selectedOptionByCatalog.get(option.catalogItemId);
+    if (previousOption !== undefined && previousOption !== line.optionId) {
+      res.status(422).json({ error: "Conflicting options for the same catalog item must be corrected before checkout" }); return;
+    }
     selectedOptionByCatalog.set(option.catalogItemId, line.optionId);
     mapped.push({ catalogItemId: option.catalogItemId, quantity: line.quantity });
   }
@@ -905,6 +983,7 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
     const totalCents = merchandiseCents + taxCents + deliveryFeeCents + tipCents;
     const creditCents = dollarsToCents(parsed.data.customerCreditAmount ?? (tender === "customer_credit" ? centsToDollars(totalCents) : 0));
     const available = await db.transaction(tx => getCustomerCreditBalance(tx, tenantId, actor.id));
+    if (available.amountOwed > 0) throw new CustomerCreditError(402, "CUSTOMER_BALANCE_DUE", "Clear the outstanding balance before ordering");
     if (creditCents > totalCents || creditCents > available.available) { res.status(409).json({ error: "INSUFFICIENT_CUSTOMER_CREDIT" }); return; }
     const dueCents = totalCents - creditCents;
     if (tender === "customer_credit" && dueCents !== 0) { res.status(422).json({ error: "CUSTOMER_CREDIT_INCOMPLETE" }); return; }
@@ -1198,8 +1277,12 @@ async function requireSpeedOrderDisclaimer(req: Request, res: Response, next: Ne
 
 // POST /api/orders
 router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<void> => {
+  const StrictCreateOrderRequest = CreateOrderBody.extend({
+    checkoutConfirmation: CreateOrderBody.shape.checkoutConfirmation.unwrap().strict().optional(),
+  }).strict();
+
   const actor = req.dbUser!;
-  const body = CreateOrderBody.safeParse(req.body);
+  const body = StrictCreateOrderRequest.safeParse(req.body);
   if (!body.success) {
     res.status(400).json({ error: body.error.message });
     return;
@@ -1209,7 +1292,7 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
   // total, sku, merchantName, etc. Server is the single source of truth for
   // pricing — clients send only catalogItemId + quantity.
   const StrictItemsSchema = z.array(CartLineInput).min(1);
-  const strictItems = StrictItemsSchema.safeParse(body.data.items);
+  const strictItems = StrictItemsSchema.safeParse(req.body.items);
   if (!strictItems.success) {
     res.status(400).json({
       error: "Cart line items must contain only catalogItemId and quantity",
@@ -1224,7 +1307,10 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
     return;
   }
   const submittedConversionToken = (req.body as { checkoutConversionToken?: unknown }).checkoutConversionToken;
-  const checkoutRequestHash = createHash("sha256").update(JSON.stringify(req.body)).digest("hex");
+  const correction = orderCorrectionContexts.get(req);
+  const selectedOptions = [...((req as OptionCheckoutRequest).selectedOptionByCatalog ?? new Map<number, number>())].sort((a, b) => a[0] - b[0]);
+  const checkoutIntent = correction || selectedOptions.length ? { body: req.body, correction: correction ?? null, selectedOptions } : req.body;
+  const checkoutRequestHash = createHash("sha256").update(JSON.stringify(checkoutIntent)).digest("hex");
   const replayIntentMatches = (candidate: typeof ordersTable.$inferSelect): boolean =>
     (candidate.checkoutConversionSnapshot as { checkoutRequestHash?: string } | null)?.checkoutRequestHash === checkoutRequestHash;
   const findReplay = async (queryDb: Pick<typeof db, "select">) => {
@@ -1606,6 +1692,7 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
 
   let order: typeof ordersTable.$inferSelect;
   let replayed = false;
+  let correctedSource: typeof ordersTable.$inferSelect | undefined;
   try {
 
     order = await db.transaction(async (tx) => {
@@ -1617,11 +1704,16 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
         replayed = true;
         return concurrentOrder;
       }
+      const correctionSource = correction ? await prepareOrderCorrection(tx, houseTenantId, actor.id, correction) : null;
+      if (correction && (requestedDeliveryMethod !== "pickup" || normalizedLines.some(line => line.source_type === "woo"))) {
+        throw new OrderCorrectionError(409, "This editor supports local pickup corrections; use provider checkout for delivery or supplier items");
+      }
       await tx.execute(sql`SELECT pg_advisory_xact_lock_shared(${houseTenantId}, ${STOREFRONT_CLOSURE_LOCK})`);
       const { windows } = await loadStorefrontClosures(houseTenantId, tx);
       const activeClosure = activeStorefrontClosure(windows) ??
         (pickupSelection ? activeStorefrontClosure(windows, pickupSelection.pickupAt.getTime()) : null);
       if (activeClosure) throw new StorefrontClosedError(activeClosure);
+      await assertCustomerCanOrder(tx, houseTenantId, actor.id);
       if (pickupLocation && pickupSchedule) {
         // Hold the schedule row stable until the order and its immutable
         // snapshot commit. Admin edits wait for this transaction, and a
@@ -1782,6 +1874,8 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
       const checkoutSnapshotWithTip = {
         ...conversionSnapshotForOrder,
         checkoutRequestHash,
+        checkoutConversionToken: submittedConversionToken,
+        correction: correction ? { ...correction, actorUserId: speedOrderStaffActors.get(req)!.id } : null,
         tip: {
           amount: tipAmount,
           percent: checkoutConfirmation?.tipPercent ?? null,
@@ -2071,9 +2165,15 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
       await enqueueOrderCreated(tx, houseTenantId, createdOrder.id, createdOrder.createdAt,
         requestedDeliveryMethod === "pickup" && pickupSelection?.mode === "scheduled" ? pickupSelection.pickupAt : undefined);
 
+      if (correctionSource && correction) {
+        correctedSource = await finishOrderCorrection(tx, { tenantId: houseTenantId, context: correction,
+          actor: speedOrderStaffActors.get(req)!, ip: req.ip ?? null, source: correctionSource.source,
+          originalItems: correctionSource.items, replacement: currentOrder });
+      }
       return currentOrder;
     });
   } catch (err) {
+    if (err instanceof OrderCorrectionError) { res.status(err.status).json({ error: err.message }); return; }
     if (err instanceof StorefrontClosedError) { res.status(409).json({ code: "STOREFRONT_CLOSED", error: err.closure.message }); return; }
     if (err instanceof CheckoutReplayConflictError) { res.status(409).json({ error: err.message }); return; }
     if (err instanceof CheckoutQuoteConsumedError) { res.status(409).json({ error: "CHECKOUT_QUOTE_STALE" }); return; }
@@ -2091,6 +2191,7 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
     throw err;
   }
 
+  if (correctedSource) emitUpdated(correctedSource, "order_replaced");
   if (replayed) {
     res.status(200).json(await buildOrderResponse(order));
     return;
@@ -2216,6 +2317,19 @@ async function printAfterOrderCompletion(tenantId: number, order: typeof ordersT
   await import("../lib/autoReceiptPrint").then(({ printCompletedOrderReceipt }) =>
     printCompletedOrderReceipt(tenantId, order.id),
   ).catch(() => logger.warn({ tenantId, orderId: order.id }, "Completed order receipt enqueue failed"));
+}
+
+async function notifyCustomerOrderStatus(order: typeof ordersTable.$inferSelect): Promise<void> {
+  try {
+    const [customerPrefs] = await db.select({ notificationPreferences: usersTable.notificationPreferences }).from(usersTable)
+      .where(and(eq(usersTable.id, order.customerId), eq(usersTable.tenantId, order.tenantId))).limit(1);
+    if (customerPrefs && shouldSendNotificationChannel(customerPrefs.notificationPreferences, "in_app")) {
+      await db.insert(notificationsTable).values({ userId: order.customerId, type: "order_status",
+        title: `Order #${order.id} status updated`, message: `Your order status changed to ${order.status}.`,
+        resourceType: "order", resourceId: order.id });
+    }
+    if (customerPrefs) await sendOrderStatusSmsEmailIfAllowed(customerPrefs.notificationPreferences, {});
+  } catch { /* Notification delivery cannot undo a committed order action. */ }
 }
 
 function emitUpdated(o: typeof ordersTable.$inferSelect, reason: string) {
@@ -2504,6 +2618,93 @@ router.patch("/admin/orders/:id/details", requireRole("global_admin", "admin", "
   if (!("updated" in result) || !result.updated) { res.status(result.status).json({ error: result.error }); return; }
   emitUpdated(result.updated, "details_edited");
   res.json(await buildOrderResponse(result.updated));
+});
+
+const SupervisorStateBody = z.object({
+  status: z.enum(["cancelled", "voided", "archived", "completed", "reconciliation_required"]),
+  expectedUpdatedAt: z.string().datetime(), reason: z.string().trim().min(3).max(500),
+}).strict();
+router.patch("/admin/orders/:id/state", requireRole("global_admin", "admin", "supervisor"), async (req, res): Promise<void> => {
+  const orderId = Number(req.params.id);
+  const parsed = SupervisorStateBody.safeParse(req.body);
+  if (!Number.isSafeInteger(orderId) || orderId <= 0 || !parsed.success) {
+    res.status(422).json({ error: "Select a valid status, current order revision, and reason" }); return;
+  }
+  const tenantId = req.authorizedTenantId!;
+  const actor = req.dbUser!;
+  const body = parsed.data;
+  let updated: typeof ordersTable.$inferSelect;
+  let stateChanged = false;
+  try {
+    updated = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${orderId})`);
+      const [order] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).for("update").limit(1);
+      if (!order) throw new OrderCorrectionError(404, "Order not found");
+      if (order.status === body.status) return order;
+      if (order.updatedAt.getTime() !== new Date(body.expectedUpdatedAt).getTime()) {
+        throw new OrderCorrectionError(409, "This order changed. Refresh it before changing its status");
+      }
+      if (order.purgedAt) throw new OrderCorrectionError(409, "Purged orders cannot be changed");
+      const cancelling = ["cancelled", "voided", "archived"].includes(body.status);
+      const groups = await tx.select().from(orderFulfillmentGroupsTable).where(and(eq(orderFulfillmentGroupsTable.tenantId, tenantId), eq(orderFulfillmentGroupsTable.orderId, orderId)));
+      if (cancelling) {
+        if (order.paymentStatus !== "unpaid") throw new OrderCorrectionError(409, "Use the refund controls before cancelling or voiding a paid order");
+        await assertNoCollectionRecords(tx, tenantId, orderId);
+        if (groups.some(group => group.provider !== "alavont" && !["submitted", "pending", "unfulfilled", "cancelled"].includes(group.status))) {
+          throw new OrderCorrectionError(409, "Cancel provider fulfillment through its supported workflow first");
+        }
+      }
+      const prior = normalizeOrderLifecycleState(order.fulfillmentStatus, order.status);
+      if (body.status === "completed") {
+        nextStateForOrderAction(prior, "complete");
+        if (groups.some(group => group.status !== "completed" && !(group.provider === "alavont" && group.status === "ready"))) {
+          throw new OrderCorrectionError(409, "Every fulfillment group must be ready or completed; supplier progress cannot be overridden here");
+        }
+        if (!await paymentReadyForCompletion(tenantId, order) || !await uberDeliveryReadyForCompletion(tenantId, order)) {
+          throw new OrderCorrectionError(409, "Verified full payment and completed courier delivery are required before completion");
+        }
+      } else if (!cancelling) {
+        nextStateForOrderAction(prior, "reconcile");
+      }
+      if (cancelling) {
+        await releaseInventoryReservationsForOrder(tx, tenantId, orderId);
+        if (Number(order.customerCreditApplied) > 0) {
+          await releaseCustomerCredit(tx, { tenantId, customerId: order.customerId, actorUserId: actor.id, orderId,
+            amountCents: dollarsToCents(order.customerCreditApplied), idempotencyKey: `release:supervisor-state:${orderId}`, reason: body.reason });
+        }
+      }
+      const now = new Date();
+      const priorStatus = order.status;
+      stateChanged = true;
+      const [changed] = await tx.update(ordersTable).set({ status: body.status,
+        fulfillmentStatus: cancelling ? "cancelled" : body.status, updatedAt: now,
+        ...(cancelling ? { cancelledAt: now, cancelledByUserId: actor.id, routingStatus: "closed", customerCreditApplied: "0.00", remainingTenderAmount: order.total } : {}),
+        ...(body.status === "voided" ? { voidedAt: now, voidedByUserId: actor.id } : {}),
+        ...(body.status === "archived" ? { archivedAt: now, archivedByUserId: actor.id } : {}),
+        ...(body.status === "completed" ? { completedAt: now, completedByUserId: actor.id, routingStatus: "closed" } : {}),
+      }).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).returning();
+      if (!changed) throw new Error("Locked order disappeared during status edit");
+      if (cancelling) await tx.update(orderFulfillmentGroupsTable).set({ status: "cancelled", updatedAt: now })
+        .where(and(eq(orderFulfillmentGroupsTable.tenantId, tenantId), eq(orderFulfillmentGroupsTable.orderId, orderId)));
+      if (body.status === "completed") await tx.update(orderFulfillmentGroupsTable).set({ status: "completed", updatedAt: now })
+        .where(and(eq(orderFulfillmentGroupsTable.tenantId, tenantId), eq(orderFulfillmentGroupsTable.orderId, orderId), eq(orderFulfillmentGroupsTable.provider, "alavont"), eq(orderFulfillmentGroupsTable.status, "ready")));
+      await tx.insert(auditLogsTable).values({ tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role,
+        action: "ORDER_STATUS_CHANGED", resourceType: "order", resourceId: String(orderId),
+        metadata: { priorStatus, newStatus: body.status, reason: body.reason }, ipAddress: req.ip ?? null });
+      return changed;
+    });
+  } catch (error) {
+    if (error instanceof OrderCorrectionError || error instanceof IllegalOrderTransitionError || error instanceof CustomerCreditError) {
+      res.status(error instanceof OrderCorrectionError ? error.status : 409).json({ error: error.message }); return;
+    }
+    throw error;
+  }
+  if (stateChanged) {
+    emitUpdated(updated, "supervisor_status_changed");
+    await notifyCustomerOrderStatus(updated);
+    await printAfterOrderCompletion(tenantId, updated);
+  }
+  res.json(await buildOrderResponse(updated));
 });
 
 // PATCH /api/orders/:id/eta — supervisor adjusts the customer hourglass
@@ -3153,7 +3354,7 @@ async function transitionOrder(req: Request, res: Response, forcedStatus?: "comp
     return;
   }
   const role = normalizeRole(actor.role);
-  if (status === "voided" && !["admin", "global_admin"].includes(role)) {
+  if (status === "voided" && !["supervisor", "admin", "global_admin"].includes(role)) {
     res.status(403).json({ error: "Void requires admin permission" });
     return;
   }
@@ -3161,9 +3362,12 @@ async function transitionOrder(req: Request, res: Response, forcedStatus?: "comp
     res.status(403).json({ error: "Forbidden" });
     return;
   }
-  if (["cancelled", "archived", "voided"].includes(status) && order.paymentStatus === "paid") {
+  if (["cancelled", "archived", "voided"].includes(status) && order.paymentStatus !== "unpaid") {
     res.status(409).json({ error: "Paid orders require the supported refund workflow before cancellation or archival" });
     return;
+  }
+  if (status === "refunded" && order.paymentStatus !== "refunded") {
+    res.status(409).json({ error: "Use the supported refund workflow; a status change cannot create a refund" }); return;
   }
   const statusAction: OrderLifecycleAction =
     status === "completed" ? "complete" :
@@ -3186,8 +3390,10 @@ async function transitionOrder(req: Request, res: Response, forcedStatus?: "comp
   }
   if (!transition.changed) {
     if (normalizedTarget === "cancelled" && order.paymentStatus !== "paid") {
-      const released = await db.transaction(async tx => {
+      let released: number;
+      try { released = await db.transaction(async tx => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${id})`);
+        await assertNoCollectionRecords(tx, tenantId, id);
         const count = await releaseInventoryReservationsForOrder(tx, tenantId, id);
         const [current] = await tx.select().from(ordersTable).where(and(eq(ordersTable.id, id), eq(ordersTable.tenantId, tenantId))).limit(1);
         if (current && Number(current.customerCreditApplied) > 0) {
@@ -3195,7 +3401,10 @@ async function transitionOrder(req: Request, res: Response, forcedStatus?: "comp
           await tx.update(ordersTable).set({ customerCreditApplied: "0.00", remainingTenderAmount: current.total }).where(and(eq(ordersTable.id, id), eq(ordersTable.tenantId, tenantId)));
         }
         return count;
-      });
+      }); } catch (error) {
+        if (error instanceof OrderCorrectionError) { res.status(error.status).json({ error: error.message }); return; }
+        throw error;
+      }
       if (released > 0) {
         await writeAuditLog({
           actorId: actor.id, actorEmail: actor.email, actorRole: actor.role,
@@ -3227,11 +3436,21 @@ async function transitionOrder(req: Request, res: Response, forcedStatus?: "comp
     { voidedAt: now, voidedByUserId: actor.id };
   let updated: typeof ordersTable.$inferSelect;
   try { [updated] = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${id})`);
+    const [lockedOrder] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, id))).for("update").limit(1);
+    if (!lockedOrder) throw new OrderCorrectionError(404, "Order not found");
+    if (lockedOrder.updatedAt && order.updatedAt && new Date(lockedOrder.updatedAt).getTime() !== new Date(order.updatedAt).getTime()) {
+      throw new OrderCorrectionError(409, "This order changed. Refresh it before changing status");
+    }
+    if (status === "completed" && !await paymentReadyForCompletion(tenantId, lockedOrder)) {
+      throw new OrderCorrectionError(409, "Verified payment is required before completion");
+    }
     // A reservation is a temporary availability hold, never a final stock
     // movement. Cancelling an unpaid order must release it with the status
     // change so a failed payment cannot leave stock unavailable.
     if (normalizedTarget === "cancelled" && order.paymentStatus !== "paid") {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${id})`);
+      await assertNoCollectionRecords(tx, tenantId, id);
       await releaseInventoryReservationsForOrder(tx, tenantId, id);
       const [current] = await tx.select().from(ordersTable).where(and(eq(ordersTable.id, id), eq(ordersTable.tenantId, tenantId))).limit(1);
       if (!current || current.paymentStatus === "paid") throw new Error("Payment must be resolved before cancellation");
@@ -3242,10 +3461,14 @@ async function transitionOrder(req: Request, res: Response, forcedStatus?: "comp
       }
     }
     return tx.update(ordersTable)
-      .set({ status: normalizedTarget, updatedAt: now, ...stamps })
+      .set({ status, updatedAt: now, ...stamps,
+        ...(status === "voided" ? { voidedAt: now, voidedByUserId: actor.id } : {}),
+        ...(status === "archived" ? { archivedAt: now, archivedByUserId: actor.id } : {}),
+      })
       .where(and(eq(ordersTable.id, id), eq(ordersTable.tenantId, tenantId)))
       .returning();
   }); } catch (error) {
+    if (error instanceof OrderCorrectionError) { res.status(error.status).json({ error: error.message }); return; }
     if (normalizedTarget === "cancelled" && (error instanceof CustomerCreditError || (error instanceof Error && /Inventory cannot be released|Payment must be resolved/.test(error.message)))) {
       res.status(409).json({ error: "Payment or Customer Credit must be resolved before cancellation" }); return;
     }
@@ -3258,10 +3481,11 @@ async function transitionOrder(req: Request, res: Response, forcedStatus?: "comp
     action: "ORDER_STATUS_CHANGED",
     resourceType: "order",
     resourceId: String(id),
-    metadata: { priorStatus: prior, newStatus: normalizedTarget, reason: reason ?? null },
+    metadata: { priorStatus: prior, newStatus: status, reason: reason ?? null },
     ipAddress: req.ip,
   });
   emitUpdated(updated, status);
+  await notifyCustomerOrderStatus(updated);
   await printAfterOrderCompletion(tenantId, updated);
   res.json(await buildOrderResponse(updated));
 }
@@ -3314,76 +3538,14 @@ router.post("/orders/:id/cancel", (req, res) => { void transitionOrder(req, res,
 router.post("/orders/:id/archive", (req, res) => { void transitionOrder(req, res, "archived"); });
 router.post("/orders/:id/void", (req, res) => { void transitionOrder(req, res, "voided"); });
 
-// PATCH /api/orders/:id
-router.patch("/orders/:id", requireRole("global_admin", "admin", "csr"), async (req, res): Promise<void> => {
-  const actor = req.dbUser!;
-  const raw = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
-  const params = UpdateOrderStatusParams.safeParse({ id: Number(raw) });
-  if (!params.success) {
-    res.status(400).json({ error: params.error.message });
-    return;
-  }
-  const body = UpdateOrderStatusBody.safeParse(req.body);
-  if (!body.success) {
-    res.status(400).json({ error: body.error.message });
-    return;
-  }
-  const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, params.data.id))).limit(1);
-  if (!order) {
-    res.status(404).json({ error: "Not found" });
-    return;
-  }
-  const [updated] = await db.update(ordersTable)
-    .set({ status: body.data.status, notes: body.data.notes ?? order.notes })
-    .where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, params.data.id)))
-    .returning();
-
-  // Delivery is a fulfillment state, not a second inventory authority. Physical
-  // sale movements are posted exactly once when a reservation is confirmed.
-
-  // In-app notification to customer. Channel opt-outs are enforced server-side so clients cannot force sends.
-  try {
-    const [customerPrefs] = await db
-      .select({ notificationPreferences: usersTable.notificationPreferences })
-      .from(usersTable)
-      .where(and(
-        eq(usersTable.id, order.customerId),
-        eq(usersTable.tenantId, order.tenantId),
-      ))
-      .limit(1);
-
-    if (customerPrefs && shouldSendNotificationChannel(customerPrefs.notificationPreferences, "in_app")) {
-      await db.insert(notificationsTable).values({
-        userId: order.customerId,
-        type: "order_status",
-        title: `Order #${order.id} status updated`,
-        message: `Your order status changed to ${body.data.status}.`,
-        resourceType: "order",
-        resourceId: order.id,
-      });
-    }
-
-    if (customerPrefs) {
-      // No active order-status SMS/email sender is configured here today. Future senders must be
-      // registered in this helper so SMS/email opt-outs are checked immediately before each send.
-      await sendOrderStatusSmsEmailIfAllowed(customerPrefs.notificationPreferences, {});
-    }
-  } catch { /* non-critical */ }
-  await writeAuditLog({
-    actorId: actor.id,
-    actorEmail: actor.email,
-    actorRole: actor.role,
-    action: "UPDATE_ORDER_STATUS",
-    resourceType: "order",
-    resourceId: String(order.id),
-    metadata: { newStatus: body.data.status, previousStatus: order.status },
-    ipAddress: req.ip,
-  });
-
-  emitUpdated(updated, "status_changed");
-
-  const orderObj = await buildOrderResponse(updated);
-  res.json(UpdateOrderStatusResponse.parse(orderObj));
+// Legacy unrestricted status PATCH is retired. All supported actions use
+// the lifecycle endpoints or the revision-checked supervisor editor.
+router.patch("/orders/:id", requireRole("global_admin", "admin", "supervisor", "csr"), async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) { res.status(422).json({ error: "Invalid order id" }); return; }
+  const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, id))).limit(1);
+  if (!order || !await actorCanOperateOrder(req.dbUser!, order, "completed")) { res.status(404).json({ error: "Order not found" }); return; }
+  res.status(409).json({ code: "ORDER_STATUS_ACTION_REQUIRED", error: "Use the order card actions or supervisor status editor; a direct status overwrite is not permitted" });
 });
 
 // GET /api/orders/:id/notes
@@ -3483,10 +3645,15 @@ async function updateOrderFulfillment(req: Request, res: Response, forcedFulfill
     courier_arrived: "ready",
     ready_behind_gate: "ready",
   };
-  const VALID = ["draft", "submitted", "in_progress", "preparing", "ready", "completed", "cancelled", "refunded", "reconciliation_required"] as const;
+  const VALID = ["in_progress", "preparing", "ready", "completed", "cancelled", "refunded", "reconciliation_required"] as const;
   const fulfillmentStatus = rawFulfillment ? (LEGACY_MAP[rawFulfillment] ?? rawFulfillment) : undefined;
   if (!fulfillmentStatus || !(VALID as readonly string[]).includes(fulfillmentStatus)) {
     res.status(422).json({ error: `fulfillmentStatus must be one of: ${VALID.join(", ")}` }); return;
+  }
+
+  if (["completed", "cancelled", "refunded", "reconciliation_required"].includes(fulfillmentStatus)) {
+    req.body = { status: fulfillmentStatus, ...(typeof req.body?.reason === "string" ? { reason: req.body.reason } : {}) };
+    await transitionOrder(req, res); return;
   }
 
   const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId))).limit(1);
@@ -3587,9 +3754,9 @@ async function updateOrderFulfillment(req: Request, res: Response, forcedFulfill
   res.json({ id: updated.id, fulfillmentStatus: updated.fulfillmentStatus, status: updated.status });
 }
 
-router.post("/orders/:id/fulfillment", requireRole("global_admin", "admin", "csr"), (req, res) => { void updateOrderFulfillment(req, res); });
-router.post("/orders/:id/prepare", requireRole("global_admin", "admin", "csr"), (req, res) => { void updateOrderFulfillment(req, res, "preparing"); });
-router.post("/orders/:id/ready", requireRole("global_admin", "admin", "csr"), (req, res) => { void updateOrderFulfillment(req, res, "ready"); });
+router.post("/orders/:id/fulfillment", requireRole("global_admin", "admin", "supervisor", "csr"), (req, res) => { void updateOrderFulfillment(req, res); });
+router.post("/orders/:id/prepare", requireRole("global_admin", "admin", "supervisor", "csr"), (req, res) => { void updateOrderFulfillment(req, res, "preparing"); });
+router.post("/orders/:id/ready", requireRole("global_admin", "admin", "supervisor", "csr"), (req, res) => { void updateOrderFulfillment(req, res, "ready"); });
 
 const FulfillmentGroupStatusBody = z.object({
   status: z.enum(["in_progress", "preparing", "ready", "completed", "cancelled"]),
@@ -3598,7 +3765,7 @@ const FulfillmentGroupStatusBody = z.object({
   if (body.status === "cancelled" && !body.reason) ctx.addIssue({ code: "custom", path: ["reason"], message: "Cancellation reason is required" });
 });
 
-router.patch("/orders/:id/fulfillment-groups/:groupId/status", requireRole("global_admin", "admin", "csr"), async (req, res): Promise<void> => {
+router.patch("/orders/:id/fulfillment-groups/:groupId/status", requireRole("global_admin", "admin", "supervisor", "csr"), async (req, res): Promise<void> => {
   const orderId = Number(req.params.id);
   const groupId = Number(req.params.groupId);
   const parsed = FulfillmentGroupStatusBody.safeParse(req.body);

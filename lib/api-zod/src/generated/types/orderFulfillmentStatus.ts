@@ -17,4 +17,5 @@ export const OrderFulfillmentStatus = {
   ready: 'ready',
   completed: 'completed',
   cancelled: 'cancelled',
+  reconciliation_required: 'reconciliation_required',
 } as const;

@@ -3,6 +3,7 @@ import { useAuth } from "@clerk/react";
 import { Area, Bar, BarChart, CartesianGrid, ComposedChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { exportInventoryLocationCsv, renderInventoryLocationReport, type InventoryLocationReport } from "@/lib/inventoryLocationReport";
 import { Input } from "@/components/ui/input";
 
 type SalesRow = { date: string; orders: number; revenue: number };
@@ -26,7 +27,7 @@ type ReportsSummary = {
 const REPORTS = [
   { id: "sales", label: "Sales trends" },
   { id: "time", label: "Time of day" },
-  { id: "inventory", label: "Inventory" },
+  { id: "inventory", label: "Inventory on hand" },
   { id: "suggested", label: "Suggested order" },
   { id: "payments", label: "Payments" },
   { id: "workforce", label: "Workforce" },
@@ -115,7 +116,7 @@ export default function AdminReports() {
     }
   }
 
-  useEffect(() => { load().catch(err => { setError(err.message); setLoading(false); }); }, [load]);
+  useEffect(() => { if (report !== "inventory") load().catch(err => { setError(err.message); setLoading(false); }); }, [load, report]);
 
   const title = REPORTS.find((item) => item.id === report)?.label ?? "Report";
   const range = [dateFrom, dateTo].filter(Boolean).join(" to ") || "Latest orders";
@@ -150,12 +151,15 @@ export default function AdminReports() {
               </select>
             </label>
           )}
+          {report !== "inventory" && <>
           <Button onClick={() => window.print()} className="rounded-sm">Print</Button>
           <Button variant="outline" onClick={() => exportCsv().catch(err => setError(err.message))} className="rounded-sm">Export CSV</Button>
           <Button variant="outline" onClick={() => load().catch(err => setError(err.message))} className="rounded-sm">Refresh</Button>
+          </>}
         </div>
       </div>
 
+      {report === "inventory" ? <InventoryOnHandReport /> : <>
       <Card className="rounded-sm border-border/50">
         <CardContent className="pt-4 grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
           <div>
@@ -202,8 +206,90 @@ export default function AdminReports() {
           <ReportView report={report} salesView={salesView} data={data} onReprint={reprintReceipt} reprintingOrderId={reprintingOrderId} reprintMessage={reprintMessage} />
         </div>
       )}
+      </>}
     </div>
   );
+}
+
+function InventoryOnHandReport() {
+  const { getToken } = useAuth();
+  const [locations, setLocations] = useState<Array<{ id: number; name: string }> | null>(null);
+  const [locationId, setLocationId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const getReport = useCallback(async (location: string, signal?: AbortSignal) => {
+    const token = await getToken();
+    const query = location ? `?${new URLSearchParams({ locationId: location })}` : "";
+    const response = await fetch(`/api/admin/inventory/location-report${query}`, {
+      signal, headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!response.ok) throw new Error("Could not load the on-hand inventory report.");
+    return await response.json() as InventoryLocationReport;
+  }, [getToken]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void getReport("", controller.signal).then(result => {
+      if (!controller.signal.aborted) setLocations(result.locations.map(({ id, name }) => ({ id, name })));
+    }).catch(cause => {
+      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Could not load locations.");
+    });
+    return () => controller.abort();
+  }, [getReport]);
+
+  async function runReport(action: "print" | "export") {
+    const preview = action === "print" ? window.open("", "_blank") : null;
+    if (action === "print" && !preview) {
+      setError("Allow pop-ups to open the print preview.");
+      return;
+    }
+    if (preview) {
+      preview.opener = null;
+      preview.document.body.textContent = "Preparing inventory report…";
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      const report = await getReport(locationId);
+      if (preview) {
+        if (preview.closed) return;
+        preview.document.open();
+        preview.document.write(renderInventoryLocationReport(report, !locationId));
+        preview.document.close();
+        preview.focus();
+        preview.print();
+      } else {
+        const url = URL.createObjectURL(new Blob([exportInventoryLocationCsv(report)], { type: "text/csv;charset=utf-8" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = locationId ? `inventory-location-${locationId}.csv` : "inventory-all-locations.csv";
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    } catch (cause) {
+      preview?.close();
+      setError(cause instanceof Error ? cause.message : "Could not prepare the report.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section aria-label="Inventory on hand" className="space-y-3 rounded-lg border bg-card p-4">
+    <div className="flex flex-wrap items-end gap-3">
+      <label className="text-sm">Location
+        <select className="mt-1 block h-9 rounded-md border bg-background px-3" value={locationId}
+          onChange={event => setLocationId(event.target.value)} disabled={busy || locations === null}>
+          <option value="">All locations</option>
+          {locations?.map(location => <option key={location.id} value={location.id}>{location.name}</option>)}
+        </select>
+      </label>
+      <Button type="button" disabled={busy || locations === null} onClick={() => void runReport("print")}>Print</Button>
+      <Button type="button" variant="outline" disabled={busy || locations === null} onClick={() => void runReport("export")}>Export CSV</Button>
+    </div>
+    <p className="text-sm text-muted-foreground">{locationId ? "80 mm receipt layout" : "US Letter (8.5 × 11) layout"} · On-hand quantity and PAR</p>
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+  </section>;
 }
 
 function Numbers({ items }: { items: Array<[string, string | number]> }) {
@@ -276,27 +362,6 @@ function ReportView({ report, salesView, data, onReprint, reprintingOrderId, rep
             </BarChart>
           </ResponsiveContainer>
         </ChartBox>
-      </div>
-    );
-  }
-  if (report === "inventory") {
-    const short = data.inventoryLocations.filter((row) => Number(row.par) > 0 && Number(row.available) < Number(row.par)).length;
-    const chart = data.inventory.slice(0, 12).map((row) => ({ name: row.name.slice(0, 28), available: Number(row.available) }));
-    return (
-      <div className="space-y-4">
-        <Numbers items={[["Products", data.inventory.length], ["Below par", short], ["Top available", chart[0] ? qty(chart[0].available) : "0"], ["Locations listed", data.inventoryLocations.length]]} />
-        <ChartBox height="h-96">
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={chart} layout="vertical" margin={{ left: 24 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#334155" />
-              <XAxis type="number" tick={tick} />
-              <YAxis type="category" dataKey="name" width={140} tick={tick} />
-              <Tooltip contentStyle={tooltipStyle} />
-              <Bar dataKey="available" fill="#2dd4bf" name="Available" radius={[0, 3, 3, 0]} />
-            </BarChart>
-          </ResponsiveContainer>
-        </ChartBox>
-        <Table headers={["Product", "Location", "On hand", "Available", "Par"]} rows={data.inventoryLocations.slice(0, 200).map((row) => [row.product, row.location, qty(row.onHand), qty(row.available), qty(row.par)])} />
       </div>
     );
   }

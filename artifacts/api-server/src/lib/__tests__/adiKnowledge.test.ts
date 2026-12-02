@@ -25,7 +25,9 @@ describe("ADI knowledge registry", () => {
     expect(facts).toContain("does not add a PayPal fee");
     expect(facts).not.toMatch(/tracking numbers/i);
     expect(gaps).toMatch(/tracking numbers/i);
-    expect(gaps).toMatch(/Negative credit balances/);
+    expect(facts).toMatch(/negative customer balance means an amount is owed/i);
+    expect(facts).toMatch(/New orders are blocked while any debt remains/);
+    expect(gaps).not.toMatch(/Negative credit balances/);
     expect(gaps).toMatch(/other customer/);
     expect(facts).toContain("get_my_");
   });

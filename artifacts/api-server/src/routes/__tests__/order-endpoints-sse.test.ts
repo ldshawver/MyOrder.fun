@@ -37,7 +37,10 @@ const dbState: {
   fulfillmentGroups: Array<Record<string, unknown>>;
   disclaimerAcceptances: Array<Record<string, unknown>>;
   auditLogs: Array<Record<string, unknown>>;
-} = { orders: [], users: [], shifts: [], settings: [], tenants: [], catalog: [], inventoryLocations: [], pickupSchedules: [], inventoryBalances: [], taxSnapshots: [], uberQuotes: [], checkoutQuotes: [], fulfillmentGroups: [], disclaimerAcceptances: [], auditLogs: [] };
+  paymentAttempts: Array<Record<string, unknown>>;
+  cashLedger: Array<Record<string, unknown>>;
+  captures: Array<Record<string, unknown>>;
+} = { orders: [], users: [], shifts: [], settings: [], tenants: [], catalog: [], inventoryLocations: [], pickupSchedules: [], inventoryBalances: [], taxSnapshots: [], uberQuotes: [], checkoutQuotes: [], fulfillmentGroups: [], disclaimerAcceptances: [], auditLogs: [], paymentAttempts: [], cashLedger: [], captures: [] };
 
 let mockActor: Record<string, unknown> = {};
 const reservationMocks = vi.hoisted(() => ({
@@ -74,6 +77,7 @@ function normalizeTestRole(role: string | undefined) {
 
 vi.mock("../../lib/auth", () => ({
   normalizeRole: normalizeTestRole,
+  evaluateAccountApproval: (_req: unknown, user: { status?: string; isActive?: boolean }) => ({ allowed: user.status === "approved" && user.isActive !== false }),
   requireAuth: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
   loadDbUser: (req: express.Request, _res: express.Response, next: express.NextFunction) => {
     (req as unknown as { dbUser: Record<string, unknown> }).dbUser = mockActor;
@@ -98,7 +102,8 @@ vi.mock("../../payments/customerCredit", () => ({
   CustomerCreditError: class CustomerCreditError extends Error {
     constructor(public status: number, public code: string, message: string) { super(message); }
   },
-  getCustomerCreditBalance: vi.fn(async () => ({ balance: 0, reserved: 0, available: 0 })),
+  assertCustomerCanOrder: vi.fn(async () => undefined),
+  getCustomerCreditBalance: vi.fn(async () => ({ balance: 0, reserved: 0, available: 0, amountOwed: 0 })),
   reserveCustomerCredit: vi.fn(async () => ({ appliedCents: 0 })),
   consumeCustomerCredit: vi.fn(async () => undefined),
   releaseCustomerCredit: vi.fn(async () => undefined),
@@ -212,7 +217,7 @@ vi.mock("../../lib/checkoutConversionGate", async () => {
 
 vi.mock("@workspace/db", () => {
   type Pred = ((row: Record<string, unknown>) => boolean) | null;
-  const ordersTable = { __t: "orders", id: "id", tenantId: "tenantId", customerId: "customerId", assignedCsrUserId: "assignedCsrUserId", assignedShiftId: "assignedShiftId", routeSource: "routeSource", routedTo: "routedTo", routedAt: "routedAt", acceptedAt: "acceptedAt", estimatedReadyAt: "estimatedReadyAt", status: "status", fulfillmentStatus: "fulfillmentStatus" };
+  const ordersTable = { __t: "orders", id: "id", tenantId: "tenantId", customerId: "customerId", assignedCsrUserId: "assignedCsrUserId", assignedShiftId: "assignedShiftId", routeSource: "routeSource", routedTo: "routedTo", routedAt: "routedAt", acceptedAt: "acceptedAt", estimatedReadyAt: "estimatedReadyAt", status: "status", fulfillmentStatus: "fulfillmentStatus", paymentIntentId: "paymentIntentId" };
   const usersTable = { __t: "users", id: "id", role: "role", firstName: "firstName", lastName: "lastName", email: "email", contactPhone: "contactPhone", notificationPreferences: "notificationPreferences" };
   const labTechShiftsTable = { __t: "shifts", id: "id", tenantId: "tenantId", techId: "techId", status: "status", boxAssignmentId: "boxAssignmentId", clockedInAt: "clockedInAt" };
   const adminSettingsTable = { __t: "admin_settings", tenantId: "tenantId", enabledProcessors: "enabledProcessors", cashDiscountEnabled: "cashDiscountEnabled", cashDiscountType: "cashDiscountType", cashDiscountValue: "cashDiscountValue", shiftLocationOptions: "shiftLocationOptions" };
@@ -228,9 +233,12 @@ vi.mock("@workspace/db", () => {
   const orderTaxSnapshotsTable = { __t: "order_tax_snapshots", id: "id", tenantId: "tenantId", orderId: "orderId" };
   const uberDeliveryQuotesTable = { __t: "uber_quotes", id: "id", tenantId: "tenantId", customerId: "customerId", status: "status", expiresAt: "expiresAt" };
   const checkoutQuotesTable = { __t: "checkout_quotes", id: "id", tenantId: "tenantId", customerId: "customerId", status: "status", expiresAt: "expiresAt" };
-  const orderFulfillmentGroupsTable = { __t: "fulfillment_groups", id: "id", tenantId: "tenantId", orderId: "orderId", status: "status" };
+  const orderFulfillmentGroupsTable = { __t: "fulfillment_groups", id: "id", tenantId: "tenantId", orderId: "orderId", status: "status", provider: "provider" };
   const carrierQuotesTable = { __t: "carrier_quotes", id: "id", tenantId: "tenantId", customerId: "customerId", status: "status", expiresAt: "expiresAt" };
   const auditLogsTable = { __t: "audit_logs" };
+  const paymentAttemptsTable = { __t: "payment_attempts", id: "id", tenantId: "tenantId", orderId: "orderId", state: "state", failureClass: "failureClass", reconciliationState: "reconciliationState" };
+  const paymentCapturesTable = { __t: "payment_captures", id: "id", tenantId: "tenantId", paymentAttemptId: "paymentAttemptId" };
+  const cashLedgerEntriesTable = { __t: "cash_ledger", id: "id", tenantId: "tenantId", orderId: "orderId", idempotencyKey: "idempotencyKey" };
   const orderItems: Array<Record<string, unknown>> = [];
 
   function tableFor(t: { __t: string }): Array<Record<string, unknown>> {
@@ -252,13 +260,19 @@ vi.mock("@workspace/db", () => {
     if (t.__t === "checkout_quotes") return dbState.checkoutQuotes;
     if (t.__t === "fulfillment_groups") return dbState.fulfillmentGroups;
     if (t.__t === "audit_logs") return dbState.auditLogs;
+    if (t.__t === "payment_attempts") return dbState.paymentAttempts;
+    if (t.__t === "payment_captures") return dbState.captures;
+    if (t.__t === "cash_ledger") return dbState.cashLedger;
     return [];
   }
 
   function matchesPredicate(row: Record<string, unknown>, predicate: unknown): boolean {
     if (!predicate) return true;
     if (Array.isArray(predicate)) return predicate.every((p) => matchesPredicate(row, p));
-    const p = predicate as { col?: string; val?: unknown; vals?: unknown[]; op?: string };
+    const p = predicate as { col?: string; val?: unknown; vals?: unknown[]; op?: string; text?: string; values?: unknown[] };
+    if (p.text?.includes("checkoutConversionToken")) {
+      return (row.checkoutConversionSnapshot as { checkoutConversionToken?: unknown } | undefined)?.checkoutConversionToken === p.values?.at(-1);
+    }
     if (p.vals) return p.vals.includes(row[p.col ?? ""]);
     if (p.op === "gt" && p.col) return row[p.col] instanceof Date && p.val instanceof Date && row[p.col] > p.val;
     if (p.col) return row[p.col] === p.val;
@@ -355,7 +369,7 @@ vi.mock("@workspace/db", () => {
       pred = (row) => matchesPredicate(row, p);
       return chain;
     });
-    chain.returning = vi.fn(async () => {
+    const apply = () => {
       const out: Array<Record<string, unknown>> = [];
       for (const row of tableFor(t)) {
         if (pred && pred(row)) {
@@ -364,15 +378,16 @@ vi.mock("@workspace/db", () => {
         }
       }
       return out;
-    });
+    };
+    chain.returning = vi.fn(async () => apply());
+    chain.then = (resolve: (rows: Array<Record<string, unknown>>) => unknown) => Promise.resolve(apply()).then(resolve);
     return chain;
   });
 
   return {
     db: { execute: vi.fn(() => Promise.resolve()), select, insert, update, delete: vi.fn(), transaction: vi.fn(async (fn) => fn({ select, insert, update, execute: vi.fn(() => Promise.resolve({ rows: [{ id: "test-event", version: 1 }] })) })) },
-    ordersTable, usersTable, labTechShiftsTable, adminSettingsTable, tenantsTable, orderItemsTable, catalogItemsTable, inventoryLocationsTable, locationPickupSchedulesTable, inventoryBalancesTable, csrBoxesTable, generalQueueCashSessionsTable, customerDisclaimerAcceptancesTable, orderTaxSnapshotsTable, uberDeliveryQuotesTable, checkoutQuotesTable, orderFulfillmentGroupsTable, carrierQuotesTable, auditLogsTable,
+    ordersTable, usersTable, labTechShiftsTable, adminSettingsTable, tenantsTable, orderItemsTable, catalogItemsTable, inventoryLocationsTable, locationPickupSchedulesTable, inventoryBalancesTable, csrBoxesTable, generalQueueCashSessionsTable, customerDisclaimerAcceptancesTable, orderTaxSnapshotsTable, uberDeliveryQuotesTable, checkoutQuotesTable, orderFulfillmentGroupsTable, carrierQuotesTable, auditLogsTable, paymentAttemptsTable, paymentCapturesTable, cashLedgerEntriesTable,
     orderNotesTable: { __t: "order_notes" },
-    cashLedgerEntriesTable: { __t: "cash_ledger", tenantId: "tenantId", idempotencyKey: "idempotencyKey" },
   };
 });
 
@@ -384,7 +399,7 @@ vi.mock("drizzle-orm", () => ({
   inArray: vi.fn((col, vals) => ({ col, vals })),
   asc: vi.fn((c) => c),
   desc: vi.fn((c) => c),
-  sql: Object.assign(vi.fn((parts: TemplateStringsArray) => ({ text: parts.join("?") })), { raw: vi.fn() }),
+  sql: Object.assign(vi.fn((parts: TemplateStringsArray, ...values: unknown[]) => ({ text: parts.join("?"), values })), { raw: vi.fn() }),
 }));
 
 import ordersRouter from "../orders";
@@ -428,7 +443,7 @@ async function convertedCheckoutPayload(app = buildApp(), couponCode?: string, i
   const converted = await supertest(app)
     .post("/api/cart/convert")
     .send({ items, confirmation: checkoutConfirmation });
-  expect(converted.status).toBe(200);
+  expect(converted.status, converted.text).toBe(200);
   const quote = await supertest(app)
     .post("/api/checkout/quote")
     .send({ items, paymentMethod: "cash", couponCode });
@@ -470,6 +485,9 @@ beforeEach(() => {
   closureState.windows = [];
   dbState.orders = [];
   dbState.auditLogs = [];
+  dbState.paymentAttempts = [];
+  dbState.cashLedger = [];
+  dbState.captures = [];
   dbState.users = [
     { id: 5, clerkId: "cust", email: "c@x.com", firstName: "Cust", lastName: "A", contactPhone: "+15555550102", role: "user", status: "approved", tenantId: 1 },
     { id: 7, clerkId: "csr", email: "csr@x.com", firstName: "Cs", lastName: "R", role: "csr", status: "approved", isActive: true, tenantId: 1 },
@@ -613,7 +631,7 @@ describe("checkout conversion enforcement on order/provider API routes", () => {
       .post("/api/cart/convert")
       .send({ items: convertedItems, confirmation: checkoutConfirmation });
 
-    expect(converted.status).toBe(200);
+    expect(converted.status, converted.text).toBe(200);
     expect(converted.body.converted.paymentMethods).toEqual(expect.arrayContaining([
       expect.objectContaining({ id: "cash" }),
       expect.objectContaining({ id: "paypal", available: false }),
@@ -626,7 +644,7 @@ describe("checkout conversion enforcement on order/provider API routes", () => {
     const converted = await supertest(buildApp())
       .post("/api/cart/convert")
       .send({ items: convertedItems, confirmation: checkoutConfirmation });
-    expect(converted.status).toBe(200);
+    expect(converted.status, converted.text).toBe(200);
     expect(converted.body.converted.paymentMethods).not.toEqual(expect.arrayContaining([expect.objectContaining({ id: "cash" })]));
 
     const conversionToken = converted.body.conversionToken as string;
@@ -699,7 +717,7 @@ describe("checkout conversion enforcement on order/provider API routes", () => {
       .post("/api/cart/convert")
       .send({ items: convertedItems, confirmation: checkoutConfirmation });
 
-    expect(converted.status).toBe(200);
+    expect(converted.status, converted.text).toBe(200);
     expect(converted.body.conversionToken).toEqual(expect.any(String));
     const quote = await supertest(app).post("/api/checkout/quote").send({ items: convertedItems, paymentMethod: "cash" });
     expect(quote.status, quote.text).toBe(200);
@@ -736,7 +754,7 @@ describe("checkout conversion enforcement on order/provider API routes", () => {
       .post("/api/cart/convert")
       .send({ items: alavontShapedSkuRegressionItems, confirmation: checkoutConfirmation });
 
-    expect(converted.status).toBe(200);
+    expect(converted.status, converted.text).toBe(200);
     expect(converted.body.cartSnapshot[0].merchantSku).toBe("LC-440");
     expect(converted.body.cartSnapshot[0].merchantSku).not.toMatch(/ALV|ALAVONT/i);
     const quote = await supertest(app).post("/api/checkout/quote").send({ items: alavontShapedSkuRegressionItems, paymentMethod: "cash" });
@@ -935,9 +953,9 @@ describe("SSE event emission via the live route handlers", () => {
   });
 });
 
-it("accepts the in-progress order and fulfillment states returned after a staff claim", () => {
-  expect(GetOrderResponse.shape.status.parse("in_progress")).toBe("in_progress");
-  expect(GetOrderResponse.shape.fulfillmentStatus.parse("in_progress")).toBe("in_progress");
+it.each(["in_progress", "reconciliation_required"])("accepts the operational %s state in order and fulfillment responses", state => {
+  expect(GetOrderResponse.shape.status.parse(state)).toBe(state);
+  expect(GetOrderResponse.shape.fulfillmentStatus.parse(state)).toBe(state);
 });
 
 describe("order completion authorization", () => {
@@ -1134,5 +1152,189 @@ describe("supervisor order details editing", () => {
     mockActor = dbState.users[2]!; const order = existingOrder("completed");
     expect((await edit({ promisedMinutes: 5 })).status).toBe(409);
     expect(order.notes).toBe("Original note");
+  });
+});
+
+
+describe("supervisor order status corrections", () => {
+  const revision = "2026-12-01T20:00:00.000Z";
+  function original(tenantId = 1) {
+    const order = { id: 910, tenantId, customerId: 5, status: "ready", fulfillmentStatus: "ready", paymentStatus: "unpaid",
+      total: "20.00", subtotal: "20.00", tax: "0.00", customerCreditApplied: "0.00", paymentMethod: "cash",
+      createdAt: new Date(revision), updatedAt: new Date(revision) };
+    dbState.orders.push(order); return order;
+  }
+  const requestChange = (status: string, extra = {}) => supertest(buildApp()).patch("/api/admin/orders/910/state")
+    .send({ status, expectedUpdatedAt: revision, reason: "Customer requested change", ...extra });
+  it.each(["supervisor", "admin", "global_admin"])("lets %s cancel an unpaid order with an audit trail", async role => {
+    mockActor = { ...dbState.users[2], role }; const order = original();
+    const response = await requestChange("cancelled");
+    expect(response.status, response.text).toBe(200);
+    expect(order.status).toBe("cancelled");
+    expect(dbState.auditLogs[0]).toMatchObject({ action: "ORDER_STATUS_CHANGED", actorId: 9,
+      metadata: { newStatus: "cancelled", reason: "Customer requested change" } });
+  });
+  it.each(["voided", "archived"])("stores the requested %s status and stamps it", async status => {
+    mockActor = { ...dbState.users[2], role: "supervisor" }; original();
+    const response = await requestChange(status);
+    expect(response.status, response.text).toBe(200);
+    expect(response.body.status).toBe(status);
+    expect(dbState.orders[0]?.[status === "voided" ? "voidedByUserId" : "archivedByUserId"]).toBe(9);
+  });
+  it.each(["user", "csr"])("rejects %s", async role => {
+    mockActor = { ...dbState.users[1], role }; original();
+    expect((await requestChange("cancelled")).status).toBe(403);
+    expect(dbState.orders[0]?.status).toBe("ready");
+  });
+  it("blocks a cross-tenant order", async () => {
+    mockActor = dbState.users[2]!; original(2);
+    expect((await requestChange("voided")).status).toBe(404);
+  });
+  it("rejects stale edits", async () => {
+    mockActor = dbState.users[2]!; original();
+    expect((await requestChange("voided", { expectedUpdatedAt: "2026-11-30T20:00:00.000Z" })).status).toBe(409);
+    expect(dbState.auditLogs).toHaveLength(0);
+  });
+  it.each(["cancelled", "voided", "archived"])("blocks %s on a paid order", async status => {
+    mockActor = dbState.users[2]!; const order = original(); order.paymentStatus = "paid";
+    expect((await requestChange(status)).status).toBe(409);
+    expect(order.status).toBe("ready");
+  });
+  it("completes settled ready local groups together with the order", async () => {
+    mockActor = dbState.users[2]!; const order = original(); order.paymentStatus = "paid";
+    dbState.fulfillmentGroups.push({ id: 1, tenantId: 1, orderId: 910, provider: "alavont", status: "ready" });
+    const response = await requestChange("completed");
+    expect(response.status, response.text).toBe(200);
+    expect(order.status).toBe("completed");
+    expect(dbState.fulfillmentGroups[0]?.status).toBe("completed");
+  });
+  it("does not manually complete supplier progress", async () => {
+    mockActor = dbState.users[2]!; const order = original(); order.paymentStatus = "paid";
+    dbState.fulfillmentGroups.push({ id: 1, tenantId: 1, orderId: 910, provider: "cj", status: "ready" });
+    expect((await requestChange("completed")).status).toBe(409);
+    expect(order.status).toBe("ready");
+    expect(dbState.fulfillmentGroups[0]?.status).toBe("ready");
+  });
+  it("blocks status changes that would fake a refund or payment", async () => {
+    mockActor = dbState.users[2]!; original();
+    expect((await requestChange("refunded")).status).toBe(422);
+    expect((await requestChange("completed")).status).toBe(409);
+  });
+  it("requires reconciliation when any provider attempt exists", async () => {
+    mockActor = dbState.users[2]!; original();
+    dbState.paymentAttempts.push({ id: 1, tenantId: 1, orderId: 910, state: "approved" });
+    const response = await requestChange("cancelled");
+    expect(response.status, response.text).toBe(409);
+    expect(response.body.error).toContain("Reconcile");
+    expect(dbState.orders[0]?.status).toBe("ready");
+  });
+  it("allows cancellation after a provider-confirmed void with no capture or collection", async () => {
+    mockActor = dbState.users[2]!; const order = original();
+    dbState.paymentAttempts.push({ id: 1, tenantId: 1, orderId: 910, state: "failed", failureClass: "provider_voided", reconciliationState: "resolved" });
+    const response = await requestChange("voided");
+    expect(response.status, response.text).toBe(200);
+    expect(order.status).toBe("voided");
+  });
+  it("rejects a voided-attempt flag when a capture record still exists", async () => {
+    mockActor = dbState.users[2]!; const order = original();
+    dbState.paymentAttempts.push({ id: 1, tenantId: 1, orderId: 910, state: "failed", failureClass: "provider_voided", reconciliationState: "resolved" });
+    dbState.captures.push({ id: 1, tenantId: 1, paymentAttemptId: 1 });
+    expect((await requestChange("voided")).status).toBe(409);
+    expect(order.status).toBe("ready");
+  });
+  it("blocks cancellation when a legacy provider reference exists without an attempt row", async () => {
+    mockActor = dbState.users[2]!; original(); dbState.orders[0]!.paymentIntentId = "legacy-provider-reference";
+    expect((await requestChange("voided")).status).toBe(409);
+    expect(dbState.orders[0]?.status).toBe("ready");
+  });
+  it("rejects an inconsistent unpaid flag when a cash collection exists", async () => {
+    mockActor = dbState.users[2]!; original();
+    dbState.cashLedger.push({ id: 1, tenantId: 1, orderId: 910 });
+    expect((await requestChange("voided")).status).toBe(409);
+  });
+  it("does not duplicate the audit record when the requested status already matches", async () => {
+    mockActor = dbState.users[2]!; original();
+    expect((await requestChange("cancelled")).status).toBe(200);
+    expect((await requestChange("cancelled")).status).toBe(200);
+    expect(dbState.auditLogs).toHaveLength(1);
+  });
+  it("blocks the retired raw status overwrite from bypassing payment checks", async () => {
+    mockActor = dbState.users[2]!; const order = original();
+    const response = await supertest(buildApp()).patch("/api/orders/910").send({ status: "completed" });
+    expect(response.status).toBe(409);
+    expect(order.status).toBe("ready");
+  });
+  it("requires reconciliation on the legacy cancellation endpoint too", async () => {
+    mockActor = dbState.users[2]!; const order = original();
+    dbState.paymentAttempts.push({ id: 2, tenantId: 1, orderId: 910, state: "approved" });
+    const response = await supertest(buildApp()).post("/api/orders/910/cancel").send({ reason: "Customer cancelled" });
+    expect(response.status, response.text).toBe(409);
+    expect(order.status).toBe("ready");
+  });
+  it("cannot manufacture a refund through the legacy fulfillment endpoint", async () => {
+    mockActor = dbState.users[2]!; const order = original(); order.paymentStatus = "paid"; order.status = "completed";
+    const response = await supertest(buildApp()).post("/api/orders/910/fulfillment").send({ fulfillmentStatus: "refunded", reason: "Test correction" });
+    expect(response.status, response.text).toBe(409);
+    expect(order.status).toBe("completed");
+    expect(order.paymentStatus).toBe("paid");
+  });
+  it("rejects a correction header from a customer without delegating staff authority", async () => {
+    mockActor = dbState.users[0]!;
+    const response = await supertest(buildApp()).post("/api/cart/convert")
+      .set("X-Order-Correction", encodeURIComponent(JSON.stringify({ orderId: 910, expectedUpdatedAt: revision, reason: "change" })))
+      .send({ items: [{ catalogItemId: 1, quantity: 1 }] });
+    expect(response.status, response.text).toBe(403);
+  });
+});
+
+
+describe("supervisor item correction checkout", () => {
+  const revision = "2026-12-01T20:00:00.000Z";
+  const context = { orderId: 920, expectedUpdatedAt: revision, reason: "Correct customer quantities" };
+  function source(tenantId = 1, customerId = 5) {
+    dbState.users[0]!.isActive = true;
+    const order = { id: 920, tenantId, customerId, status: "ready", paymentStatus: "unpaid", deliveryMethod: "pickup",
+      total: "20.00", subtotal: "20.00", customerCreditApplied: "0.00", paymentMethod: "cash", taxSnapshot: { marker: "original" },
+      createdAt: new Date(revision), updatedAt: new Date(revision) };
+    dbState.orders.push(order); return order;
+  }
+  function delegated(body: unknown, raw = encodeURIComponent(JSON.stringify(context))) {
+    return supertest(buildApp()).post("/api/orders").set("X-Speed-Order-Member-Id", "5").set("X-Order-Correction", raw).send(body);
+  }
+  it("creates a server-priced replacement and replays the identical correction without duplicating it", async () => {
+    const original = source();
+    mockActor = dbState.users[0]!;
+    const payload = await convertedCheckoutPayload(buildApp(), undefined, [{ catalogItemId: 1, quantity: 3 }]);
+    mockActor = { ...dbState.users[2], role: "global_admin" };
+    const response = await delegated(payload);
+    expect(response.status, response.text).toBe(201);
+    expect(response.body.total).toBe(30);
+    expect(original.status).toBe("cancelled");
+    expect(original.total).toBe("20.00");
+    expect(original.taxSnapshot).toEqual({ marker: "original" });
+    const repeated = await delegated(payload);
+    expect(repeated.status, repeated.text).toBe(200);
+    expect(repeated.body.id).toBe(response.body.id);
+    expect(dbState.orders).toHaveLength(2);
+    expect(dbState.auditLogs.filter(row => row.action === "ORDER_REPLACED")).toHaveLength(1);
+  });
+  it("binds correction replay to the original order, reason and revision", async () => {
+    source(); mockActor = dbState.users[0]!;
+    const payload = await convertedCheckoutPayload();
+    mockActor = { ...dbState.users[2], role: "global_admin" };
+    expect((await delegated(payload)).status).toBe(201);
+    const changed = await delegated(payload, encodeURIComponent(JSON.stringify({ ...context, reason: "Different correction intent" })));
+    expect(changed.status, changed.text).toBe(409);
+    expect(dbState.orders).toHaveLength(2);
+  });
+  it.each([[2, 5], [1, 99]])("rejects wrong tenant/customer source %j", async (tenantId, customerId) => {
+    source(tenantId, customerId); mockActor = { ...dbState.users[2], role: "global_admin" };
+    expect((await delegated({})).status).toBe(404);
+    expect(dbState.orders[0]?.status).toBe("ready");
+  });
+  it("rejects malformed correction metadata before checkout", async () => {
+    source(); mockActor = { ...dbState.users[2], role: "global_admin" };
+    expect((await delegated({}, "%not-valid-json")).status).toBe(422);
+    expect((await delegated({}, encodeURIComponent(JSON.stringify({ ...context, total: 0 })))).status).toBe(422);
   });
 });

@@ -584,7 +584,7 @@ export default function NewOrder() {
         }),
       })).then(async response => {
         const data = await response.json();
-        if (!response.ok) throw new Error(data?.message ?? data?.error ?? "Checkout quote unavailable.");
+        if (!response.ok) throw new Error(data?.error === "CUSTOMER_BALANCE_DUE" ? "You have an outstanding balance. Contact the store to clear it before placing a new order." : data?.message ?? data?.error ?? "Checkout quote unavailable.");
         if (!cancelled) setCheckoutQuote(data as CheckoutQuote);
       }).catch(error => {
         if (!cancelled) setCheckoutQuoteError(error instanceof Error ? error.message : "Checkout quote unavailable.");

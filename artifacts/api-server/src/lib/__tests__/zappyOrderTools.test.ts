@@ -91,6 +91,11 @@ describe("Zappy account tools — data returned", () => {
     expect(await runOrderTool("get_my_customer_credit", {}, ME, none)).toEqual({ availableCredit: 0, reservedForOpenOrders: 0 });
   });
 
+  it("reports amounts owed without presenting debt or reserved funds as spendable credit", async () => {
+    const debt = { ...fakeDeps([]), loadCredit: async () => ({ balance: "10.00", reservedBalance: "10.00", amountOwed: "212.06" }) };
+    expect(await runOrderTool("get_my_customer_credit", {}, ME, debt)).toEqual({ availableCredit: 0, reservedForOpenOrders: 10, amountOwed: 212.06, orderingBlocked: true });
+  });
+
   it("customer-facing state comes only from recorded fields", () => {
     expect(describeOrderState(mine)).toBe("received, waiting to be accepted");
     expect(describeOrderState({ ...mine, acceptedAt: new Date() })).toBe("being prepared");

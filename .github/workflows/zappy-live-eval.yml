@@ -1,7 +1,7 @@
-name: Zappy live eval (staging key)
+name: Zappy live eval (staging provider)
 
 # Manually runs the Zappy evaluation against the real model using the
-# restricted STAGING OpenAI key and synthetic data only (no database, no
+# configured STAGING provider and synthetic data only (no database, no
 # customer records). Never runs on push or pull_request.
 
 on:
@@ -39,12 +39,22 @@ jobs:
       - name: Build workspace libraries
         run: pnpm run typecheck:libs
 
+      - name: Connect to private ADI over Tailscale
+        if: ${{ vars.ZAPPY_AI_USE_TAILSCALE == 'true' }}
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.STAGING_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.STAGING_TS_OAUTH_SECRET }}
+          tags: tag:github-actions-staging
+
       - name: Run live evaluation
         env:
           ZAPPY_LIVE_EVAL: "1"
+          ZAPPY_AI_BASE_URL: ${{ vars.ZAPPY_AI_BASE_URL }}
+          ZAPPY_AI_MODEL: ${{ vars.ZAPPY_AI_MODEL }}
+          ZAPPY_AI_API_KEY: ${{ secrets.ZAPPY_AI_API_KEY }}
           OPENAI_API_KEY: ${{ secrets.STAGING_OPENAI_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
-          [ -n "${OPENAI_API_KEY:-}" ] || { echo "::error::Missing staging environment secret STAGING_OPENAI_API_KEY"; exit 1; }
           pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/zappy.live-eval.test.ts

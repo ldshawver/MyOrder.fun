@@ -6,6 +6,7 @@
  * OpenAPI spec version: 0.1.0
  */
 import type { OrderItemInventoryDeductionsItem } from './orderItemInventoryDeductionsItem';
+import type { OrderItemSpecialComponentsItem } from './orderItemSpecialComponentsItem';
 
 export interface OrderItem {
   id: number;
@@ -15,5 +16,5 @@ export interface OrderItem {
   unitPrice: number;
   totalPrice: number;
   inventoryDeductions?: OrderItemInventoryDeductionsItem[];
-  specialComponents?: Array<{ name: string; quantity: string }>;
+  specialComponents?: OrderItemSpecialComponentsItem[];
 }

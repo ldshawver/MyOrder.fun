@@ -9,7 +9,7 @@ export type InventoryLocationReport = {
   generatedAt: string;
   locations: {
     name: string;
-    lastCsr: string | null;
+    id: number;
     inventory: InventoryReportRow[];
     operational: InventoryReportRow[];
   }[];
@@ -29,7 +29,7 @@ export function renderInventoryLocationReport(report: InventoryLocationReport, a
   const table = (title: string, items: InventoryReportRow[]) => items.length ? `
     <h3>${title}</h3><table><thead><tr><th>Item</th><th>On hand</th><th class="par">PAR</th></tr></thead><tbody>${rows(items)}</tbody></table>` : "";
   const content = report.locations.map(location => `
-    <section><h2>${escape(location.name)}</h2><p>Last CSR: ${escape(location.lastCsr ?? "No CSR shift recorded")}</p>
+    <section><h2>${escape(location.name)}</h2>
     ${table("Catalogue inventory", location.inventory)}${table("Operational supplies", location.operational)}
     ${location.inventory.length || location.operational.length ? "" : "<p>No inventory recorded.</p>"}</section>`).join("");
   const timestamp = new Intl.DateTimeFormat(undefined, {
@@ -52,4 +52,18 @@ export function renderInventoryLocationReport(report: InventoryLocationReport, a
     </style></head><body><h1>Inventory by location</h1>
     <p class="screen-only">Print destination: ${printer}</p><p>Run: ${escape(timestamp)}</p>
     ${content || "<p>No active inventory locations.</p>"}</body></html>`;
+}
+
+export function exportInventoryLocationCsv(report: InventoryLocationReport): string {
+  const cell = (value: string | number | null) => {
+    const text = String(value ?? "");
+    const safe = typeof value === "string" && /^(?:[\t\r\n]|\s*[=+@-])/.test(text) ? "'" + text : text;
+    return '"' + safe.replace(/"/g, '""') + '"';
+  };
+  const rows = report.locations.flatMap(location =>
+    [...location.inventory, ...location.operational].map(item =>
+      [location.name, item.number, item.name, item.quantity, item.par].map(cell).join(","),
+    ),
+  );
+  return ["Location,Item number,Item,On hand,PAR", ...rows].join("\r\n");
 }

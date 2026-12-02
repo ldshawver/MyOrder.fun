@@ -28,36 +28,36 @@ export const FROZEN_RELEASE = Object.freeze({
   tree: "e9beecdec7fae71b7416c2dbe57bac464204866f",
 });
 export const APPROVED_RELEASE = Object.freeze({
-  sha: "9c7383d6822ffc8b658c83a80b611da021511dcc",
-  tree: "d799c6e5c556f1a5865014b614fed85949c5872e",
+  sha: "97c221942b56032218fafffa41c9bd0867d6392a",
+  tree: "e198e843d9b7090c8477ca62506d6b93ae1afd52",
   // Production's containerd-backed Docker image store reports the immutable
   // manifest digest as image.Id. Keep registry manifests and their referenced
   // image-config digests separate so neither identity can stand in for the other.
   manifests: Object.freeze({
-    api: "sha256:20f122c7d5287e80e1f19c9a787dd4559f4dfe21b41ebc22707506ee1e914124",
-    platform: "sha256:5072657ff500c285b5695ffb7fb12fbebee193d52ab8469f1be19eb0c2dda10a",
-    migrate: "sha256:0537d86a4edfc1f43444617561b21cce7ab4de7d47d52f66cd75fecd6f8cb9d5",
+    api: "sha256:e8847ba7c7f247edf099e6f577e2d5c3ff9adee3e1db8795c2090b59f4145213",
+    platform: "sha256:6aa4bfcfb7c54e934acb1b39d95e6b6cd1db269f1815881d58c4021fc796e9a9",
+    migrate: "sha256:d1b6f8e24f34ee0352fd360f9ccbe64e92bb9bdd442809ef95791b3f289e8e10",
   }),
   configs: Object.freeze({
-    api: "sha256:b15585399d94af27c5d5ff726aea27d532e982117792e91a56b3840e447ff180",
-    platform: "sha256:46d12e32b8bf797692519a6597d9f73bfb1b72af9c5e218222649b7b30809cd6",
-    migrate: "sha256:2cb0a0674cb1dd0fd4ffe4cbc83d890dfe94787e6f62ff1f7b39fbb93b36699b",
+    api: "sha256:ced2a6b4b51267afd689c4228d55d4a1fb3c16dfa03a5e031155093893d1b51e",
+    platform: "sha256:0df9e87b1bf1c5ed91a539cafa6b8cd0a6eb54675a7dbf29c348f52d245bdc30",
+    migrate: "sha256:6c53ab098c52c0d28190f51481b357d48b563c0780f9b4a3661ef5f74b5834b3",
   }),
   revisions: Object.freeze({
-    api: "9c7383d6822ffc8b658c83a80b611da021511dcc",
-    platform: "9c7383d6822ffc8b658c83a80b611da021511dcc",
-    migrate: "9c7383d6822ffc8b658c83a80b611da021511dcc",
+    api: "97c221942b56032218fafffa41c9bd0867d6392a",
+    platform: "97c221942b56032218fafffa41c9bd0867d6392a",
+    migrate: "97c221942b56032218fafffa41c9bd0867d6392a",
   }),
   references: Object.freeze({
-    api: "ghcr.io/ldshawver/myorder-api@sha256:20f122c7d5287e80e1f19c9a787dd4559f4dfe21b41ebc22707506ee1e914124",
-    platform: "ghcr.io/ldshawver/myorder-platform@sha256:5072657ff500c285b5695ffb7fb12fbebee193d52ab8469f1be19eb0c2dda10a",
-    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:0537d86a4edfc1f43444617561b21cce7ab4de7d47d52f66cd75fecd6f8cb9d5",
+    api: "ghcr.io/ldshawver/myorder-api@sha256:e8847ba7c7f247edf099e6f577e2d5c3ff9adee3e1db8795c2090b59f4145213",
+    platform: "ghcr.io/ldshawver/myorder-platform@sha256:6aa4bfcfb7c54e934acb1b39d95e6b6cd1db269f1815881d58c4021fc796e9a9",
+    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:d1b6f8e24f34ee0352fd360f9ccbe64e92bb9bdd442809ef95791b3f289e8e10",
   }),
 });
 const APPROVED_PREDECESSOR = Object.freeze({
-  sha: "ad81a23ff019121d434b169a61e0f8f939c74baf",
-  api: "sha256:13956ec2da41c1aa3f9f9d1359d185301bb2fdbe4b0feba17dde6f18052c8995",
-  platform: "sha256:57be9704c0894c3f9e2ddd8fa87e4c9e42e8a1f3635ccd65f72b4ec77dbba89c",
+  sha: "9c7383d6822ffc8b658c83a80b611da021511dcc",
+  api: "sha256:20f122c7d5287e80e1f19c9a787dd4559f4dfe21b41ebc22707506ee1e914124",
+  platform: "sha256:5072657ff500c285b5695ffb7fb12fbebee193d52ab8469f1be19eb0c2dda10a",
 });
 export const PRODUCTION_BASELINE = Object.freeze({
   // Verified from the live Compose containers before preparing this release.
@@ -153,7 +153,7 @@ const staffSessionSchemaSql = `
 `;
 const PRODUCTION_PREDECESSOR_LEDGER_ROWS = 65;
 const PRODUCTION_TARGET_LEDGER_ROWS = 66;
-const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, PRODUCTION_PREDECESSOR_LEDGER_ROWS];
+const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS];
 const fulfillmentSchemaSql = [
   "checkout_quotes", "order_fulfillment_groups", "carrier_quotes", "cj_order_fulfillments", "cj_fulfillment_events",
 ].map(table => `to_regclass('public.${table}') IS NOT NULL`).join(" AND ");
@@ -327,7 +327,7 @@ export function migrationsForRestoredLedger(ledgerRows) {
     ...(ledgerRows <= 62 ? [[STOREFRONT_CLOSURE_MIGRATION, `${STOREFRONT_CLOSURE_MIGRATION.tag}.sql`]] : []),
     ...(ledgerRows <= 63 ? [[HOLIDAY_DECORATIONS_MIGRATION, `${HOLIDAY_DECORATIONS_MIGRATION.tag}.sql`]] : []),
     ...(ledgerRows <= 64 ? [[STAFF_SESSIONS_MIGRATION, `${STAFF_SESSIONS_MIGRATION.tag}.sql`]] : []),
-    [CUSTOMER_DEBT_MIGRATION, `${CUSTOMER_DEBT_MIGRATION.tag}.sql`],
+    ...(ledgerRows <= 65 ? [[CUSTOMER_DEBT_MIGRATION, `${CUSTOMER_DEBT_MIGRATION.tag}.sql`]] : []),
   ];
 }
 
@@ -1518,7 +1518,11 @@ function safePrintAssetsCopy(apiId, sharedRoot) {
   }
 }
 
-function createSnapshot(compose, backupRoot) {
+function createSnapshot(compose, backupRoot, baseline) {
+  const sourceApi = baseline?.get("api");
+  const sourcePlatform = baseline?.get("platform");
+  if (!sourceApi?.revision || !sourceApi?.imageId || !sourcePlatform?.revision || !sourcePlatform?.imageId)
+    throw new Error("Verified runtime identities are required for snapshot provenance");
   const releaseRoot = path.join(
     PRODUCTION.root,
     "releases",
@@ -1556,9 +1560,9 @@ function createSnapshot(compose, backupRoot) {
     compose,
     "SELECT id || '|' || hash || '|' || created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
-  if (ledger.split("\n").length !== PRODUCTION_PREDECESSOR_LEDGER_ROWS)
+  if (![PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS].includes(ledger.split("\n").length))
     throw new Error(
-      "Expected the recognized 65-row pre-0091 production ledger",
+      "Expected the recognized 65-row predecessor or 66-row applied production ledger",
     );
   const counts = query(
     compose,
@@ -1621,7 +1625,7 @@ function createSnapshot(compose, backupRoot) {
   });
   writeFileSync(
     `${archive}.metadata.json`,
-    `${JSON.stringify({ sourceApiRevision: PRODUCTION_BASELINE.apiRevision, sourceApiImage: PRODUCTION_BASELINE.apiImage, sourcePlatformRevision: PRODUCTION_BASELINE.platformRevision, sourcePlatformImage: PRODUCTION_BASELINE.platformImage, targetSha: releaseIdentity.sha, targetTree: releaseIdentity.tree, productionProject: PRODUCTION.project, database: PRODUCTION.database, databaseIdentity: identity, ledgerRows: PRODUCTION_PREDECESSOR_LEDGER_ROWS, ledger, representativeCounts: counts, archiveSha256: digest, capturedAt: new Date().toISOString() }, null, 2)}\n`,
+    `${JSON.stringify({ sourceApiRevision: sourceApi.revision, sourceApiImage: sourceApi.imageId, sourcePlatformRevision: sourcePlatform.revision, sourcePlatformImage: sourcePlatform.imageId, targetSha: releaseIdentity.sha, targetTree: releaseIdentity.tree, productionProject: PRODUCTION.project, database: PRODUCTION.database, databaseIdentity: identity, ledgerRows: ledger.split("\n").length, ledger, representativeCounts: counts, archiveSha256: digest, capturedAt: new Date().toISOString() }, null, 2)}\n`,
     { flag: "wx", mode: 0o600 },
   );
   chmodSync(partial, 0o600);
@@ -2518,17 +2522,9 @@ async function main() {
       safePrintAssetsCopy(containerBaseline.get("api").id, sharedRoot);
     },
     snapshot: async () => {
-      if (migrationState === "applied") {
-        console.log("production resume: snapshot already completed before the verified migration");
-        return;
-      }
-      snapshot.value = createSnapshot(compose, backupRoot);
+      snapshot.value = createSnapshot(compose, backupRoot, containerBaseline);
     },
     "verify-snapshot": async () => {
-      if (migrationState === "applied") {
-        console.log("production resume: snapshot verification already completed before the verified migration");
-        return;
-      }
       if (
         !snapshot.value?.archive ||
         (await sha256File(snapshot.value.archive)) !== snapshot.value.digest
@@ -2542,10 +2538,6 @@ async function main() {
         throw new Error("Snapshot archive inspection is incomplete");
     },
     "restore-rehearsal": async () => {
-      if (migrationState === "applied") {
-        console.log("production resume: isolated restore rehearsal already completed before the verified migration");
-        return;
-      }
       return restoreSnapshotInIsolation(snapshot.value);
     },
     migrate: async () => {

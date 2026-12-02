@@ -20,6 +20,7 @@ import supertest from "supertest";
 
 type Identity = { clerkId: string; email: string };
 const identities = vi.hoisted(() => ({
+  debtCustomer: { clerkId: "checkout_debt_customer", email: "debt-customer@checkout.invalid" },
   legacyCustomer: { clerkId: "checkout_legacy_customer", email: "legacy-customer@checkout.invalid" },
   pendingCustomer: { clerkId: "checkout_pending_customer", email: "pending-customer@checkout.invalid" },
   inactiveCustomer: { clerkId: "checkout_inactive_customer", email: "inactive-customer@checkout.invalid" },
@@ -126,6 +127,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     });
     const inserted = await db.insert(usersTable).values([
       customerRow("legacyCustomer"),
+      customerRow("debtCustomer"),
       customerRow("pendingCustomer", { status: "pending" }),
       customerRow("inactiveCustomer", { isActive: false }),
       customerRow("unverifiedCustomer", { identityStatus: "verification_pending" }),
@@ -209,6 +211,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
    */
   async function placeOrder(who: keyof typeof identities, options: {
     quantity?: number;
+    afterQuote?: () => Promise<void>;
     orderQuantity?: number;
     paymentMethod?: "cash" | "paypal";
     confirmation?: Record<string, unknown>;
@@ -223,6 +226,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
       items: [{ catalogItemId, quantity }], paymentMethod: "cash", deliveryMethod: "pickup", pickupLocationId, pickupAt,
     });
     expect(quote.status, quote.text).toBe(200);
+    await options.afterQuote?.();
     const confirmed = { ...confirmation(), paymentMethod: options.paymentMethod ?? "cash", checkoutTaxQuoteToken: quote.body.checkoutTaxQuoteToken, ...options.confirmation };
     return as(who).post("/api/orders").send({
       items: [{ catalogItemId, quantity: options.orderQuantity ?? quantity }],
@@ -244,6 +248,30 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, Number(id)));
     return order;
   }
+
+  it("blocks a debt added after quoting and keeps the block until full repayment", async () => {
+    const acceptance = await as("debtCustomer").post("/api/customer/disclaimer/accept").send({ version: 1 });
+    expect(acceptance.status, acceptance.text).toBe(201);
+    const { pool } = dbModule;
+    const { rows } = await pool.query("SELECT id FROM users WHERE tenant_id=$1 AND clerk_id=$2", [tenantId, identities.debtCustomer.clerkId]);
+    const customerId = rows[0].id;
+    const { adjustCustomerCredit } = await import("../../payments/customerCredit");
+    const adjust = (amountCents: number) => dbModule.db.transaction(tx => adjustCustomerCredit(tx, { tenantId, customerId, actorUserId: legacyCustomerId, amountCents, reason: "Verified fixture debt", idempotencyKey: `debt-route-${crypto.randomUUID()}` }));
+    const blocked = await placeOrder("debtCustomer", { afterQuote: async () => { await adjust(-100); } });
+    expect(blocked.status, blocked.text).toBe(402);
+    expect(blocked.body.error).toBe("CUSTOMER_BALANCE_DUE");
+    expect((await pool.query("SELECT count(*)::int AS count FROM orders WHERE tenant_id=$1 AND customer_id=$2", [tenantId, customerId])).rows[0].count).toBe(0);
+    await adjust(99);
+    // Choose a valid pickup time so pickup validation cannot mask the debt gate.
+    const now = new Date();
+    const pickupAt = new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()+1,12)).toISOString();
+    const blockedQuote = await as("debtCustomer").post("/api/checkout/quote").send({items:[{catalogItemId,quantity:1}],paymentMethod:"cash",deliveryMethod:"pickup",pickupLocationId,pickupAt});
+    expect(blockedQuote.status,blockedQuote.text).toBe(402);
+    expect(blockedQuote.body.error).toBe("CUSTOMER_BALANCE_DUE");
+    await adjust(1);
+    const allowed = await placeOrder("debtCustomer");
+    expect(allowed.status,allowed.text).toBe(201);
+  });
 
   it("lets a fully valid customer without approval provenance or Clerk org claims complete checkout", async () => {
     const disclaimer = await as("legacyCustomer").get("/api/customer/disclaimer");
@@ -376,6 +404,15 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     it("denies unauthenticated checkout", async () => {
       const res = await request.post("/api/orders").send(orderBody());
       expect(res.status, res.text).toBe(401);
+    });
+
+    it("cannot use customer delegation to bypass the staff approval gate", async () => {
+      const response = await as("staffWithoutProvenance").post("/api/cart/convert")
+        .set("X-Speed-Order-Member-Id", String(legacyCustomerId))
+        .set("X-Order-Correction", encodeURIComponent(JSON.stringify({ orderId: 1,
+          expectedUpdatedAt: new Date().toISOString(), reason: "Attempted delegation" })))
+        .send({ items: [{ catalogItemId, quantity: 1 }], confirmation: confirmation() });
+      expect(response.status, response.text).toBe(403);
     });
 
     it("keeps staff-only endpoints behind full approval provenance", async () => {

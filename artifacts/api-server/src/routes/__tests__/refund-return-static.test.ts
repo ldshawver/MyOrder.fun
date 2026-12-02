@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 const root = resolve(__dirname, "../../../../..");
 const route = readFileSync(resolve(root, "artifacts/api-server/src/routes/returns.ts"), "utf8");
 const migration = readFileSync(resolve(root, "lib/db/drizzle/0057_refund_return_lifecycle.sql"), "utf8");
+const refundPanel = readFileSync(resolve(root, "artifacts/platform/src/components/RefundReturnPanel.tsx"), "utf8");
+const editor = readFileSync(resolve(root, "artifacts/platform/src/components/SupervisorOrderEditor.tsx"), "utf8");
 const ui = readFileSync(resolve(root, "artifacts/platform/src/pages/order-detail.tsx"), "utf8");
 
 describe("unified refund/return boundary", () => {
@@ -33,8 +35,10 @@ describe("unified refund/return boundary", () => {
     expect(migration).toContain("DO_NOT_RESTOCK");
   });
   it("exposes an operator preview and confirmation workflow", () => {
-    expect(ui).toContain("refund-return-panel");
-    expect(ui).toContain("Calculate refund");
-    expect(ui).toContain("Confirm refund");
+    expect(ui).toContain("SupervisorOrderEditor");
+    expect(editor).toContain("RefundReturnPanel");
+    expect(refundPanel).toContain("refund-return-panel");
+    expect(refundPanel).toContain("Calculate refund");
+    expect(refundPanel).toContain("Confirm refund");
   });
 });

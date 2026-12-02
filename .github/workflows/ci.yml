@@ -103,11 +103,13 @@ jobs:
         env:
           MYORDER_CHECKOUT_DATABASE_URL: postgres://myorder_ci@localhost:5432/myorder_p0_owner_approval_checkout_ci
           DB_SSL: "false"
-        run: pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/customer-checkout-route-postgres.integration.test.ts
+        run: pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/customer-checkout-route-postgres.integration.test.ts src/routes/__tests__/order-corrections-postgres.integration.test.ts src/routes/__tests__/customer-amounts-owed-postgres.integration.test.ts --no-file-parallelism
       - run: pnpm lint
       - run: pnpm lint:ratchet
       - run: pnpm --filter @workspace/scripts inventory:lockdown
       - run: pnpm test
+      - name: Verify payment approval, storage recovery and unpaid customer messaging
+        run: pnpm --filter @workspace/platform exec vitest run src/components/__tests__/PayPalCheckoutButton.dom.test.tsx src/components/__tests__/PayPalCheckoutButton.test.tsx src/components/__tests__/CustomerOrderStage.payment.dom.test.tsx
       - name: Validate migration history, lineage, and schema fingerprints
         run: >-
           pnpm --filter @workspace/db exec tsx --test

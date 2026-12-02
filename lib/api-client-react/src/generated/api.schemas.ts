@@ -149,6 +149,12 @@ export const CatalogItemSellableProductOptionsItemInventoryStatus = {
   missing_balance: 'missing_balance',
 } as const;
 
+export type CatalogItemSellableProductOptionsItemComponentsItem = {
+  name: string;
+  label: string;
+  quantity: string;
+};
+
 export type CatalogItemSellableProductOptionsItem = {
   id: number;
   catalogItemId: number;
@@ -162,7 +168,7 @@ export type CatalogItemSellableProductOptionsItem = {
   reservedQuantity?: string | null;
   availableQuantity?: string | null;
   orderable: boolean;
-  components?: Array<{ name: string; label: string; quantity: string }>;
+  components?: CatalogItemSellableProductOptionsItemComponentsItem[];
 };
 
 export type CatalogItemSellableProduct = {
@@ -415,6 +421,11 @@ export interface CatalogCategoriesResponse {
 
 export type OrderItemInventoryDeductionsItem = { [key: string]: unknown };
 
+export type OrderItemSpecialComponentsItem = {
+  name: string;
+  quantity: string;
+};
+
 export interface OrderItem {
   id: number;
   catalogItemId: number;
@@ -423,7 +434,7 @@ export interface OrderItem {
   unitPrice: number;
   totalPrice: number;
   inventoryDeductions?: OrderItemInventoryDeductionsItem[];
-  specialComponents?: Array<{ name: string; quantity: string }>;
+  specialComponents?: OrderItemSpecialComponentsItem[];
 }
 
 export type OrderStatus = typeof OrderStatus[keyof typeof OrderStatus];
@@ -445,6 +456,7 @@ export const OrderStatus = {
   voided: 'voided',
   archived: 'archived',
   refunded: 'refunded',
+  reconciliation_required: 'reconciliation_required',
 } as const;
 
 export type OrderPaymentStatus = typeof OrderPaymentStatus[keyof typeof OrderPaymentStatus];
@@ -501,6 +513,7 @@ export const OrderFulfillmentStatus = {
   ready: 'ready',
   completed: 'completed',
   cancelled: 'cancelled',
+  reconciliation_required: 'reconciliation_required',
 } as const;
 
 export type DeliveryQuoteSelectionProvider = typeof DeliveryQuoteSelectionProvider[keyof typeof DeliveryQuoteSelectionProvider];
@@ -757,6 +770,7 @@ export const UpdateOrderStatusBodyStatus = {
   voided: 'voided',
   archived: 'archived',
   refunded: 'refunded',
+  reconciliation_required: 'reconciliation_required',
 } as const;
 
 export interface UpdateOrderStatusBody {
@@ -1315,6 +1329,7 @@ export const ListOrdersStatus = {
   voided: 'voided',
   archived: 'archived',
   refunded: 'refunded',
+  reconciliation_required: 'reconciliation_required',
 } as const;
 
 export type AdjustOrderEtaBody = {
