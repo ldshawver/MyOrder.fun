@@ -54,13 +54,22 @@ export function isUnavailableCountBlocker(
       legacyIds.has(blocker.shiftInventoryItemId));
 }
 
+export function isDeferrableInventoryBlocker(
+  blocker: ShiftInventoryAccountability["blockers"][number],
+  legacyIds: ReadonlySet<number>,
+): boolean {
+  return blocker.code === "NEGATIVE_EXPECTED_INVENTORY" ||
+    (blocker.code === "INVALID_QUANTITY" && blocker.message.startsWith("countedQuantity ")) ||
+    isUnavailableCountBlocker(blocker, legacyIds);
+}
+
 export function inventoryExceptionMatches(
   blockers: ShiftInventoryAccountability["blockers"],
   unavailableIds: ReadonlySet<number>,
   legacyIds: ReadonlySet<number>,
 ): boolean {
   return blockers.length === unavailableIds.size && blockers.every(blocker =>
-    unavailableIds.has(blocker.shiftInventoryItemId) && isUnavailableCountBlocker(blocker, legacyIds),
+    unavailableIds.has(blocker.shiftInventoryItemId) && isDeferrableInventoryBlocker(blocker, legacyIds),
   );
 }
 

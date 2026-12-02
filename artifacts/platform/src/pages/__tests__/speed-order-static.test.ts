@@ -30,7 +30,20 @@ describe("Speed Order staff screen", () => {
     expect(page).toContain("/closeout`");
     expect(page).toContain('paymentMethod: "cash"');
     expect(page).toContain('deliveryMethod: "pickup"');
-    expect(page).not.toContain("guest");
+    expect(page).toContain('"/api/speed-order/guest", { method: "POST" }');
+  });
+
+  it("hands digital payment to the member's existing order and waits for verified payment", () => {
+    expect(page).toContain('const [paymentMethod, setPaymentMethod] = useState<"cash" | "paypal">');
+    expect(page).toContain('selectedPaymentMethod: paymentMethod');
+    const handoff = page.indexOf('if (paymentMethod === "paypal")');
+    expect(handoff).toBeGreaterThan(-1);
+    expect(handoff).toBeLessThan(page.indexOf("/closeout`"));
+    expect(page).toContain('qrcode.toDataURL(digitalOrder.url');
+    expect(app).toContain('path="/pay/:id/*?"');
+    expect(app).toContain('<SignInPage orderId={id} />');
+    expect(page).toContain('digitalPayment.data?.paymentStatus === "paid"');
+    expect(page).toContain('disabled={!selectedMember || !!selectedMember.terms}');
   });
 
   it("is routed and linked only inside the staff surfaces", () => {

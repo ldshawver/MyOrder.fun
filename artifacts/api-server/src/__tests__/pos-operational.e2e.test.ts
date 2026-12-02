@@ -429,15 +429,17 @@ operationalDescribe("POS opening-manager operational flow", () => {
     expect(login.status, login.text).toBe(200);
     expect(login.body).toMatchObject({ email: identities.customer.email, role: "user", status: "pending" });
 
-    const template = await as("csr").get("/api/shifts/inventory-template");
+    const template = await as("csr").get("/api/shifts/inventory-template?box=sales-box-1");
     expect(template.status, template.text).toBe(200);
     const templateRow = template.body.template.find((row: { catalogItemId?: number }) => row.catalogItemId === catalogItemId);
     expect(templateRow).toBeTruthy();
 
     const clockIn = await as("csr").post("/api/shifts/clock-in").send({
       boxAssignmentId: "sales-box-1",
-      cashBankStart: 999,
-      inventorySnapshot: [{ templateItemId: templateRow.id, quantityStart: 10 }],
+      cashBankStart: 100.25,
+      inventorySnapshot: template.body.template
+        .filter((row: { rowType: string }) => row.rowType === "item" || row.rowType === "cash")
+        .map((row: { id: number; startingQuantityDefault: number }) => ({ templateItemId: row.id, quantityStart: row.startingQuantityDefault })),
       setup: {
         wifiReady: true,
         printerReady: true,
@@ -449,7 +451,7 @@ operationalDescribe("POS opening-manager operational flow", () => {
       },
     });
     expect(clockIn.status, clockIn.text).toBe(201);
-    expect(Number(clockIn.body.shift.cashBankStart)).toBe(100);
+    expect(Number(clockIn.body.shift.cashBankStart)).toBe(100.25);
     const tenantId = Number(clockIn.body.shift.tenantId);
     const csrId = Number(clockIn.body.shift.techId);
     const duplicateBoxCheckout = await as("csr2").post("/api/shifts/clock-in").send({
@@ -638,7 +640,7 @@ operationalDescribe("POS opening-manager operational flow", () => {
       }));
     const shiftClose = await as("csr").post("/api/shifts/clock-out").send({
       endingInventory,
-      cashBankEnd: 120.00,
+      cashBankEnd: 120.25,
     });
     expect(shiftClose.status, shiftClose.text).toBe(200);
     expect(shiftClose.body.shift.status).toBe("supervisor_pending");

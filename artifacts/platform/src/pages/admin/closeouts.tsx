@@ -13,6 +13,7 @@ type PendingShift = {
   cashBankEndReported: number;
   totalRevenue: number;
   commissionBasis?: string;
+  deferrableInventoryItemIds?: number[];
   inventoryCorrections?: Array<{ itemId: number; itemName: string; openingRequired: boolean }>;
   inventoryAccountability: {
     total: string;
@@ -146,7 +147,7 @@ export default function AdminCloseouts() {
           supervisorReason: reasonById[shiftId]?.trim() || undefined,
           confirmInventoryAccountability: confirmedById[shiftId] ?? false,
           unavailableInventory: shift.inventoryAccountability.blockers.length && unverifiedReason
-            ? { itemIds: (shift.inventoryCorrections ?? []).map(item => item.itemId), reason: unverifiedReason }
+            ? { itemIds: shift.deferrableInventoryItemIds ?? [], reason: unverifiedReason }
             : undefined,
           remainderPolicy: "carry_forward_to_future_shift_payout",
         }),
@@ -246,7 +247,7 @@ export default function AdminCloseouts() {
             const cashDelta = s.cashBankEndReported - s.cashBankStart;
             const hasShortage = s.inventoryAccountability.lines.length > 0;
             const hasBlockers = s.inventoryAccountability.blockers.length > 0;
-            const canDefer = hasBlockers && s.inventoryCorrections?.length === s.inventoryAccountability.blockers.length;
+            const canDefer = hasBlockers && s.deferrableInventoryItemIds?.length === s.inventoryAccountability.blockers.length;
             const deferReady = canDefer && (unavailableReasons[s.shiftId]?.trim().length ?? 0) >= 10;
             const reasonReady = (reasonById[s.shiftId]?.trim().length ?? 0) >= 10;
             return (
@@ -307,7 +308,7 @@ export default function AdminCloseouts() {
                     </fieldset>
                   )}
                   {canDefer && (
-                    <label className="block text-xs">Why the original inventory counts cannot be recovered
+                    <label className="block text-xs">Why these inventory rows need later review
                       <textarea className="mt-1 w-full rounded border bg-background px-2 py-1"
                         value={unavailableReasons[s.shiftId] ?? ""} maxLength={500}
                         onChange={event => setUnavailableReasons(previous => ({ ...previous, [s.shiftId]: event.target.value }))} />

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { catalogueItemsAtLocation, loadInventoryWorkspace } from "@/lib/inventoryWorkspace";
+import { renderInventoryLocationReport, type InventoryLocationReport } from "@/lib/inventoryLocationReport";
 import { InventoryFloorLaunch } from "@/pages/admin/inventoryFloor";
 
 // ─── Stock Levels Types ───────────────────────────────────────────────────────
@@ -1836,6 +1837,39 @@ function CombinedInventoryTab({ getToken }: { getToken: () => Promise<string | n
       await load();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save operational item"); }
   };
+  const [printing, setPrinting] = useState(false);
+  const [printError, setPrintError] = useState<string | null>(null);
+  const printInventory = async () => {
+    const preview = window.open("", "_blank");
+    if (!preview) {
+      setPrintError("Allow pop-ups to open the inventory print preview.");
+      return;
+    }
+    preview.opener = null;
+    preview.document.body.textContent = "Preparing inventory report…";
+    setPrintError(null);
+    setPrinting(true);
+    try {
+      const token = await getToken();
+      const query = locationId ? `?${new URLSearchParams({ locationId })}` : "";
+      const response = await fetch(`/api/admin/inventory/location-report${query}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!response.ok) throw new Error("Could not prepare the location inventory report.");
+      const report: InventoryLocationReport = await response.json();
+      if (preview.closed) return;
+      preview.document.open();
+      preview.document.write(renderInventoryLocationReport(report, !locationId));
+      preview.document.close();
+      preview.focus();
+      preview.print();
+    } catch (cause) {
+      preview.close();
+      setPrintError(cause instanceof Error ? cause.message : "Could not print inventory.");
+    } finally {
+      setPrinting(false);
+    }
+  };
   const exportInventory = async () => {
     try {
       const token = await getToken();
@@ -1862,9 +1896,13 @@ function CombinedInventoryTab({ getToken }: { getToken: () => Promise<string | n
         <label className="min-w-56 flex-1 text-xs text-muted-foreground"><span className="mb-1 flex items-center gap-1"><Search size={12} /> Search inventory</span><Input value={search} onChange={event => setSearch(event.target.value)} placeholder="Product, customer-safe name, SKU, category, section" /></label>
         <label className="text-xs text-muted-foreground"><span className="mb-1 block">Inventory type</span><select className="h-9 rounded-md border bg-background px-2" value={typeFilter} onChange={event => setTypeFilter(event.target.value as typeof typeFilter)}><option value="all">All</option><option value="catalog">Catalogue</option><option value="non_catalog">Non-Catalogue</option></select></label>
         <label className="text-xs text-muted-foreground"><span className="mb-1 block">Location</span><select className="h-9 rounded-md border bg-background px-2" value={locationId} onChange={event => setLocationId(event.target.value)}><option value="">All Locations</option>{locations.map(location => <option key={location.id} value={location.id}>{location.name}</option>)}</select></label>
+        <Button size="sm" variant="outline" disabled={printing} onClick={() => void printInventory()}>
+          {printing ? "Preparing report…" : locationId ? "Print POS80 report" : "Print Brother Letter report"}
+        </Button>
         <Button size="sm" variant="outline" onClick={() => void exportInventory()}>Export CSV</Button>
         <Button size="sm" variant="outline" onClick={() => void load()}><RefreshCw size={13} /> Refresh</Button>
       </div>
+      {printError && <p className="mt-3 text-sm text-destructive" role="alert">{printError}</p>}
       <p className="mt-3 text-xs text-muted-foreground">Totals and location balances are server projections. Receive, transfer, loss, and adjustment open canonical ledger commands; costs remain server-authoritative.</p>
     </div>
     {error && <div role="alert" className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-400">{error}</div>}

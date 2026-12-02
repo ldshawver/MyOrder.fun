@@ -13,6 +13,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import express from "express";
 import supertest from "supertest";
+import { GetOrderResponse } from "@workspace/api-zod";
 
 const closureState = vi.hoisted(() => ({ windows: [] as Array<{ startsAt: string; endsAt: string; message: string }> }));
 vi.mock("../../lib/storefrontClosures", async importOriginal => {
@@ -934,6 +935,11 @@ describe("SSE event emission via the live route handlers", () => {
   });
 });
 
+it("accepts the in-progress order and fulfillment states returned after a staff claim", () => {
+  expect(GetOrderResponse.shape.status.parse("in_progress")).toBe("in_progress");
+  expect(GetOrderResponse.shape.fulfillmentStatus.parse("in_progress")).toBe("in_progress");
+});
+
 describe("order completion authorization", () => {
   it("completes a paid, ready pickup once and treats a duplicate close as idempotent", async () => {
     dbState.orders.push({ id: 48, tenantId: 1, customerId: 5, status: "ready", fulfillmentStatus: "ready", paymentStatus: "paid", paymentMethod: "cash", total: "1.09", customerCreditApplied: "0.00", deliveryMethod: "pickup" });
@@ -1066,5 +1072,67 @@ describe("cash closeout rechecks current catalog eligibility", () => {
       : "One or more order items are no longer available for purchase");
     expect(db.update).not.toHaveBeenCalled();
     expect(dbState.orders[0]!.paymentStatus).toBe("unpaid");
+  });
+});
+
+
+describe("supervisor order details editing", () => {
+  const revision = "2026-11-30T20:00:00.000Z";
+  function existingOrder(status = "submitted", tenantId = 1) {
+    const row = { id: 900, tenantId, customerId: 5, status, paymentStatus: "unpaid",
+      paymentMethod: "paypal", selectedPaymentMethod: "paypal", subtotal: "20.00", tax: "1.50",
+      total: "21.50", customerCreditApplied: "0.00", discountTotal: "0.00", nonTaxableSubtotal: "0.00",
+      notes: "Original note", promisedMinutes: 30, estimatedReadyAt: null,
+      createdAt: new Date(revision), updatedAt: new Date(revision) };
+    dbState.orders.push(row); return row;
+  }
+  function edit(body: Record<string, unknown> = {}) {
+    return supertest(buildApp()).patch("/api/admin/orders/900/details")
+      .send({ expectedUpdatedAt: revision, reason: "Customer called", notes: "Updated note", ...body });
+  }
+  it.each(["admin", "supervisor", "global_admin"])("allows %s to edit operational details with an audit trail", async role => {
+    mockActor = { ...dbState.users[2], role };
+    const order = existingOrder();
+    const result = await edit({ promisedMinutes: 45 });
+    expect(result.status, result.text).toBe(200);
+    expect(order.notes).toBe("Updated note");
+    expect(order.promisedMinutes).toBe(45);
+    expect([order.total, order.subtotal, order.tax, order.paymentMethod]).toEqual(["21.50", "20.00", "1.50", "paypal"]);
+    expect(dbState.auditLogs).toHaveLength(1);
+    expect(dbState.auditLogs[0]).toMatchObject({ tenantId: 1, actorId: 9, action: "ORDER_DETAILS_EDITED",
+      metadata: { reason: "Customer called", before: { notes: "Original note" }, after: { notes: "Updated note" } } });
+  });
+  it.each(["user", "csr"])("rejects %s", async role => {
+    mockActor = { ...dbState.users[1], role }; existingOrder();
+    expect((await edit()).status).toBe(403);
+    expect(dbState.auditLogs).toHaveLength(0);
+  });
+  it("cannot edit a different tenant's order", async () => {
+    mockActor = dbState.users[2]!; const order = existingOrder("submitted", 2);
+    expect((await edit()).status).toBe(404);
+    expect(order.notes).toBe("Original note");
+  });
+  it("rejects stale edits without overwriting another operator", async () => {
+    mockActor = dbState.users[2]!; const order = existingOrder();
+    expect((await edit({ expectedUpdatedAt: "2026-11-30T19:00:00.000Z" })).status).toBe(409);
+    expect(order.notes).toBe("Original note");
+    expect(dbState.auditLogs).toHaveLength(0);
+  });
+  it.each([{ total: 1 }, { paymentMethod: "cash" }, { status: "completed" }, { items: [] },
+    { promisedMinutes: 0 }, { promisedMinutes: 1.5 }, { promisedMinutes: 1441 }, { reason: " " }])(
+    "rejects unsafe or invalid fields %j", async fields => {
+      mockActor = dbState.users[2]!; const order = existingOrder();
+      expect((await edit(fields)).status).toBe(422);
+      expect(order.notes).toBe("Original note");
+    });
+  it("allows a correction note on a closed order while preserving the closed state", async () => {
+    mockActor = dbState.users[2]!; const order = existingOrder("completed");
+    expect((await edit()).status).toBe(200);
+    expect(order.status).toBe("completed");
+  });
+  it("rejects changing the ready time of a closed order", async () => {
+    mockActor = dbState.users[2]!; const order = existingOrder("completed");
+    expect((await edit({ promisedMinutes: 5 })).status).toBe(409);
+    expect(order.notes).toBe("Original note");
   });
 });

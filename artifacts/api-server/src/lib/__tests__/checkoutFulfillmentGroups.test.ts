@@ -20,7 +20,7 @@ describe("server-created checkout fulfillment groups", () => {
   it("partitions a mixed cart from trusted source and brand fields", () => {
     const groups = planCheckoutFulfillmentGroups([
       line({ catalog_item_id: 10 }),
-      line({ catalog_item_id: 20, merchant_brand: "lucifer_cruz" }),
+      line({ catalog_item_id: 20, merchant_brand: "lucifer_cruz", is_local_alavont: false }),
       line({ catalog_item_id: 30, source_type: "woo", merchant_brand: "lucifer_cruz", woo_product_id: "cj-30" }),
     ], "pickup");
     expect(groups).toEqual([
@@ -31,13 +31,23 @@ describe("server-created checkout fulfillment groups", () => {
     expect(checkoutGroupsAllowCash(groups)).toBe(false);
   });
 
+  it.each(["pickup", "uber_direct"] as const)("keeps Safe-branded local items in one Alavont %s group", method => {
+    const lines = [
+      line({ catalog_item_id: 10, is_local_alavont: true }),
+      line({ catalog_item_id: 20, merchant_brand: "lucifer_cruz", is_local_alavont: true }),
+    ];
+    expect(planCheckoutFulfillmentGroups(lines, method)).toEqual([
+      { key: `alavont:${method}`, provider: "alavont", method, lineIndexes: [0, 1] },
+    ]);
+  });
+
   it("preserves Alavont pickup cash eligibility and rejects courier cash", () => {
     expect(checkoutGroupsAllowCash(planCheckoutFulfillmentGroups([line({})], "pickup"))).toBe(true);
     expect(checkoutGroupsAllowCash(planCheckoutFulfillmentGroups([line({})], "uber_direct"))).toBe(false);
   });
 
   it("selects carrier-rated lines only from the trusted Lucifer Direct group", () => {
-    const lucifer = line({ catalog_item_id: 20, merchant_brand: "lucifer_cruz" });
+    const lucifer = line({ catalog_item_id: 20, merchant_brand: "lucifer_cruz", is_local_alavont: false });
     const lines = [line({ catalog_item_id: 10 }), lucifer, line({ catalog_item_id: 30, source_type: "woo" })];
     expect(luciferDirectCarrierLines(lines)).toEqual([lucifer]);
     expect(() => luciferDirectCarrierLines([lines[0]!])).toThrow("CARRIER_GROUP_UNAVAILABLE");
@@ -46,7 +56,7 @@ describe("server-created checkout fulfillment groups", () => {
   it("assigns carrier only to Lucifer Direct while preserving Alavont pickup", () => {
     expect(planCheckoutFulfillmentGroups([
       line({ catalog_item_id: 10 }),
-      line({ catalog_item_id: 20, merchant_brand: "lucifer_cruz" }),
+      line({ catalog_item_id: 20, merchant_brand: "lucifer_cruz", is_local_alavont: false }),
       line({ catalog_item_id: 30, source_type: "woo" }),
     ], "pickup", "carrier")).toEqual([
       { key: "alavont:pickup", provider: "alavont", method: "pickup", lineIndexes: [0] },

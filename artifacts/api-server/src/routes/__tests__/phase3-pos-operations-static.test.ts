@@ -143,8 +143,9 @@ describe("Phase 3 POS operations Product Master integration", () => {
       expect(imports).toContain('"Box 1 Inventory"');
       expect(imports).toContain("inventoryBalancesTable");
       expect(catalog).toContain('router.get("/admin/product-master"');
-      expect(shifts).toContain("balanceByProductId.set(b.productId");
-      expect(shifts).toContain("quantityStart: String(");
+      expect(shifts).toContain("balanceByKey.get(`${box.id}:${itemId}`)");
+      expect(shifts).toContain("entityType: \"catalog\", itemId, sourceLocationId: source, destinationLocationId: destination");
+      expect(shifts).toContain("quantityStart: String(counts.get(row.id) ?? 0)");
       expect(orders).toContain("reserveCheckoutInventoryByOrderType(tx, houseTenantId, createdOrder.id,");
       expect(orders).toContain("inventoryCatalogItemId, physicalQuantity, orderType, orderItem.id,");
       expect(shifts).toContain("expectedEnding: i.quantityEnd ?? i.quantityStart - i.quantitySold");

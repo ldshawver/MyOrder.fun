@@ -403,14 +403,14 @@ export async function recomputeCatalogInventoryTotals(tenantId: number, productI
     .where(and(eq(catalogItemsTable.tenantId, tenantId), eq(catalogItemsTable.id, productId)));
 }
 
-export async function getCatalogInventorySnapshot(tenantId: number): Promise<{
+export async function getCatalogInventorySnapshot(tenantId: number, { provisionLocations = true } = {}): Promise<{
   items: CatalogInventorySnapshotItem[];
   locations: Array<{ id: number; name: string; type: string; csrBoxId: number | null; displayOrder: number | null }>;
 }> {
   // Inventory/PAR lists every locally-managed sellable catalogue identity.
   // Missing balances remain explicit; they are never materialized or treated
   // as zero by this read path.
-  await ensureStandardLocations(tenantId);
+  if (provisionLocations) await ensureStandardLocations(tenantId);
   const [products, locations, balances] = await Promise.all([
     db.select({
       id: catalogItemsTable.id,
