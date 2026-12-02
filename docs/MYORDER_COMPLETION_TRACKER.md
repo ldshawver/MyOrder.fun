@@ -647,3 +647,12 @@ Evidence:
 
 - Prepared `docs/ZAPPY_ADI_CSR_HANDOFF.md`: copyable ADI system instructions, staff inbox at the top of Orders, human takeover/pause/return, verified knowledge review, secure integration contract, and release acceptance checks.
 - Not implemented or deployed by this documentation change. Inspected source still calls the existing AI provider; no ADI endpoint configuration or persisted customer/CSR messaging was found. Server inspection found an old `adi-handoff` directory and stopped `adi-myorder-validation-db`, not a confirmed running ADI API endpoint. Claude's actual service URL/protocol and branch remain integration dependencies. Do not invent a service port or mark this feature complete.
+
+
+### Configurable Zappy ADI provider (2026-12-01; not activated)
+
+- Implemented server-only ZAPPY_AI_BASE_URL, ZAPPY_AI_MODEL and optional ZAPPY_AI_API_KEY for every completion path. Kept Zappy branding and canonical account/cart tools. Updated API-only Compose settings, env example, private-network live-eval workflow and setup instructions.
+- Existing OpenAI configuration remains backward compatible only when every new setting is blank. Partial ADI configuration fails closed; no OpenAI key is forwarded to ADI and no outage switches providers automatically. Provider redirects are forbidden; requests time out after 30 seconds; response bytes/structure are bounded and validated; provider/network errors are sanitized.
+- Verification: full API suite 192 files / 1,849 tests passed, 159 skipped; deployment-configuration suites 28 passed; library build, API typecheck, API lint and diff checks passed. Focused tests cover key separation, configuration validation, timeouts, errors, tool-call preservation and response bounds. Live-model tests were intentionally skipped; these are not connectivity/model-capability results.
+- Blocker: myorder-server lists adi-core (100.100.41.116, adi-core.tail79d567.ts.net) and ADI (100.67.151.92) as offline. The candidate Ollama port 11434 timed out. Actual endpoint/authentication and installed tool-capable model require verification once the machine is online. No production/staging env or running service changed.
+- CSR live messaging, takeover, escalation persistence and reviewed knowledge learning remain pending application work under ZAPPY_ADI_CSR_HANDOFF.md; this provider adapter alone does not implement them.
