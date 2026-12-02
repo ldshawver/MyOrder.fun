@@ -87,6 +87,7 @@ test("49-row staging permits only the ordered 0077 through 0091 continuation", (
   assert.equal(local[61].tag, "0087_cj_fulfillment_events");
   assert.equal(local[63].tag, "0089_holiday_decorations");
   assert.equal(local[64].tag, "0090_staff_active_sessions");
+  assert.equal(local[65].tag, "0091_customer_amounts_owed");
   assert.deepEqual(historicalStagingInventory.forwardIndices.slice(before.length - 40), pending);
 
   const reconciliation = { id: 50, hash: local[51].hash, created_at: String(local[51].when) };
@@ -96,9 +97,9 @@ test("49-row staging permits only the ordered 0077 through 0091 continuation", (
   assert.deepEqual(
     local.map((_: unknown, index: number) => index)
       .filter((index: number) => !reconciliationVerified.appliedJournalIndices.has(index)),
-    [52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64],
+    [52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65],
   );
-  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterReconciliation.length - 40), [52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]);
+  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterReconciliation.length - 40), [52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65]);
 
   const repair = { id: 51, hash: local[52].hash, created_at: String(local[52].when) };
   const afterRepair = [...afterReconciliation, repair];
@@ -106,34 +107,34 @@ test("49-row staging permits only the ordered 0077 through 0091 continuation", (
   assert.deepEqual(
     local.map((_: unknown, index: number) => index)
       .filter((index: number) => !validateAppliedLineage(local, afterRepair).appliedJournalIndices.has(index)),
-    [53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64],
+    [53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65],
   );
-  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterRepair.length - 40), [53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]);
+  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterRepair.length - 40), [53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65]);
 
   const zeroOpening = { id: 52, hash: local[53].hash, created_at: String(local[53].when) };
   const afterZeroOpening = [...afterRepair, zeroOpening];
-  assert.deepEqual(local.map((_: unknown, index: number) => index).filter((index: number) => !validateAppliedLineage(local, afterZeroOpening).appliedJournalIndices.has(index)), [54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]);
-  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterZeroOpening.length - 40), [54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]);
+  assert.deepEqual(local.map((_: unknown, index: number) => index).filter((index: number) => !validateAppliedLineage(local, afterZeroOpening).appliedJournalIndices.has(index)), [54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65]);
+  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterZeroOpening.length - 40), [54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65]);
 
   const accounting = { id: 53, hash: local[54].hash, created_at: String(local[54].when) };
   const afterAccounting = [...afterZeroOpening, accounting];
-  assert.deepEqual(local.map((_: unknown, index: number) => index).filter((index: number) => !validateAppliedLineage(local, afterAccounting).appliedJournalIndices.has(index)), [55, 56, 57, 58, 59, 60, 61, 62, 63, 64]);
-  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterAccounting.length - 40), [55, 56, 57, 58, 59, 60, 61, 62, 63, 64]);
+  assert.deepEqual(local.map((_: unknown, index: number) => index).filter((index: number) => !validateAppliedLineage(local, afterAccounting).appliedJournalIndices.has(index)), [55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65]);
+  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterAccounting.length - 40), [55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65]);
 
   const accountability = { id: 54, hash: local[55].hash, created_at: String(local[55].when) };
   const afterAccountability = [...afterAccounting, accountability];
-  assert.deepEqual(local.map((_: unknown, index: number) => index).filter((index: number) => !validateAppliedLineage(local, afterAccountability).appliedJournalIndices.has(index)), [56, 57, 58, 59, 60, 61, 62, 63, 64]);
-  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterAccountability.length - 40), [56, 57, 58, 59, 60, 61, 62, 63, 64]);
+  assert.deepEqual(local.map((_: unknown, index: number) => index).filter((index: number) => !validateAppliedLineage(local, afterAccountability).appliedJournalIndices.has(index)), [56, 57, 58, 59, 60, 61, 62, 63, 64, 65]);
+  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterAccountability.length - 40), [56, 57, 58, 59, 60, 61, 62, 63, 64, 65]);
 
   const pickupScheduling = { id: 55, hash: local[56].hash, created_at: String(local[56].when) };
   const afterPickupScheduling = [...afterAccountability, pickupScheduling];
-  assert.deepEqual(local.map((_: unknown, index: number) => index).filter((index: number) => !validateAppliedLineage(local, afterPickupScheduling).appliedJournalIndices.has(index)), [57, 58, 59, 60, 61, 62, 63, 64]);
-  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterPickupScheduling.length - 40), [57, 58, 59, 60, 61, 62, 63, 64]);
+  assert.deepEqual(local.map((_: unknown, index: number) => index).filter((index: number) => !validateAppliedLineage(local, afterPickupScheduling).appliedJournalIndices.has(index)), [57, 58, 59, 60, 61, 62, 63, 64, 65]);
+  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterPickupScheduling.length - 40), [57, 58, 59, 60, 61, 62, 63, 64, 65]);
 
   const uberQuoteSettings = { id: 56, hash: local[57].hash, created_at: String(local[57].when) };
   const afterUberQuoteSettings = [...afterPickupScheduling, uberQuoteSettings];
-  assert.deepEqual(local.map((_: unknown, index: number) => index).filter((index: number) => !validateAppliedLineage(local, afterUberQuoteSettings).appliedJournalIndices.has(index)), [58, 59, 60, 61, 62, 63, 64]);
-  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterUberQuoteSettings.length - 40), [58, 59, 60, 61, 62, 63, 64]);
+  assert.deepEqual(local.map((_: unknown, index: number) => index).filter((index: number) => !validateAppliedLineage(local, afterUberQuoteSettings).appliedJournalIndices.has(index)), [58, 59, 60, 61, 62, 63, 64, 65]);
+  assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterUberQuoteSettings.length - 40), [58, 59, 60, 61, 62, 63, 64, 65]);
 
   const durableQuotes = { id: 57, hash: local[58].hash, created_at: String(local[58].when) };
   const fulfillmentGroups = { id: 58, hash: local[59].hash, created_at: String(local[59].when) };
@@ -145,7 +146,10 @@ test("49-row staging permits only the ordered 0077 through 0091 continuation", (
   const afterDecorations = [...afterUberQuoteSettings, durableQuotes, fulfillmentGroups, carrierQuotes, cjEvents, closures, decorations];
   assert.equal(validateAppliedLineage(local, afterDecorations).appliedJournalIndices.has(64), false);
   assert.throws(() => validateAppliedLineage(local, [...afterDecorations, { ...staffSessions, hash: "0".repeat(64) }]));
-  const afterCurrent = [...afterDecorations, staffSessions];
+  const afterStaffSessions = [...afterDecorations, staffSessions];
+  assert.equal(validateAppliedLineage(local, afterStaffSessions).appliedJournalIndices.size, local.length - 1);
+  const customerDebt = { id: afterStaffSessions.length + 1, hash: local[65].hash, created_at: String(local[65].when) };
+  const afterCurrent = [...afterStaffSessions, customerDebt];
   assert.equal(validateAppliedLineage(local, afterCurrent).appliedJournalIndices.size, local.length);
   assert.deepEqual(historicalStagingInventory.forwardIndices.slice(afterCurrent.length - 40), []);
 
