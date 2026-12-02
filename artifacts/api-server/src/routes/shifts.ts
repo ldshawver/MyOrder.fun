@@ -1857,7 +1857,7 @@ router.get(
 
 const ShiftReassignmentBody = z.object({ targetShiftId: z.number().int().positive(), reason: z.string().trim().min(3).max(240) }).strict();
 const ShiftTerminationBody = z.object({ cashBankEnd: z.number().finite().nonnegative(), reason: z.string().trim().min(3).max(240) }).strict();
-const TERMINAL_ORDER_STATUSES = ["cancelled", "refunded", "voided", "archived", "completed"] as const;
+const TERMINAL_ORDER_STATUSES = ["cancelled", "refunded", "voided", "archived", "completed", "closed_for_payment_review"] as const;
 
 // Supervisor/admin controls for recovering a CSR shift whose operator is no
 // longer available. Orders move first, then the shift may be terminated.

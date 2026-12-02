@@ -1,10 +1,11 @@
+import { CloseForPaymentReview, PaymentReviewStatus } from "./CloseForPaymentReview";
 import { OrderItemsCorrection } from "./OrderItemsCorrection";
 import { RefundReturnPanel } from "./RefundReturnPanel";
 import { useState } from "react";
 import { Link } from "wouter";
 import type { Order } from "@workspace/api-client-react";
 
-const terminal = new Set(["completed", "cancelled", "canceled", "refunded", "voided", "archived", "closed", "delivered"]);
+const terminal = new Set(["completed", "cancelled", "canceled", "refunded", "voided", "archived", "closed", "delivered", "closed_for_payment_review"]);
 
 export function SupervisorOrderEditor({ order, getToken, onSaved }: {
   order: Order; getToken: () => Promise<string | null>; onSaved: () => Promise<void>;
@@ -80,7 +81,10 @@ export function SupervisorOrderEditor({ order, getToken, onSaved }: {
         className="rounded-lg bg-primary px-3 py-2 text-sm text-primary-foreground disabled:opacity-50">
         {busy ? "Saving…" : "Save note / ready time"}
       </button>
-      <fieldset disabled={busy} className="space-y-2 border-t pt-3">
+      {order.status === "closed_for_payment_review" && <p role="status" className="text-sm text-amber-300">Closed for payment review. Payment and stock allocations remain unresolved. Review the payment evidence before any settlement.</p>}
+      {order.status === "closed_for_payment_review" && (order.selectedPaymentMethod ?? order.paymentMethod)?.startsWith("paypal") && <PaymentReviewStatus order={order} getToken={getToken} />}
+      {!closed && order.paymentStatus === "unpaid" && <CloseForPaymentReview key={`${order.id}:${order.updatedAt}`} order={order} getToken={getToken} onSaved={onSaved} />}
+      <fieldset disabled={busy || order.status === "closed_for_payment_review"} className="space-y-2 border-t pt-3">
         <legend className="text-sm font-semibold">Order status</legend>
         <label className="block text-sm">New status
           <select className="mt-1 w-full rounded border bg-background p-2" value={targetStatus}
@@ -96,7 +100,7 @@ export function SupervisorOrderEditor({ order, getToken, onSaved }: {
           disabled={busy || !targetStatus || !statusConfirmed || reason.trim().length < 3}>Apply order status</button>
         <p className="text-xs text-muted-foreground">Paid orders require refunds; pending digital payments require reconciliation. Record any cash already collected before cancelling. Status changes never invent a payment or refund.</p>
       </fieldset>
-      {!busy && <OrderItemsCorrection key={`${order.id}:${order.updatedAt}`} order={order} reason={reason} notes={notes} getToken={getToken} onSaved={onSaved} />}
+      {!busy && order.status !== "closed_for_payment_review" && <OrderItemsCorrection key={`${order.id}:${order.updatedAt}`} order={order} reason={reason} notes={notes} getToken={getToken} onSaved={onSaved} />}
       {order.paymentStatus !== "unpaid" && <><RefundReturnPanel order={order} getToken={getToken} onDone={() => { void onSaved(); }} />
         <Link className="block text-sm underline" href="/orders/new">Add additional items as a new sale</Link></>}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

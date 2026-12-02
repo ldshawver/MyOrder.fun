@@ -49,3 +49,10 @@ describe("canonical order state machine", () => {
     expect(nextStateForOrderAction(from, action)).toEqual({ from, to, changed: false });
   });
 });
+
+it("review closure overrides stale ready fulfillment and cannot be reopened by operational actions", () => {
+  expect(normalizeOrderLifecycleState("ready", "closed_for_payment_review")).toBe("closed_for_payment_review");
+  for (const action of ["claim", "prepare", "ready", "complete", "cancel"] as const) {
+    expect(() => nextStateForOrderAction("closed_for_payment_review", action)).toThrow(IllegalOrderTransitionError);
+  }
+});

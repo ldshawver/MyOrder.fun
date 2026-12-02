@@ -8,6 +8,7 @@ export const ORDER_LIFECYCLE_STATES = [
   "cancelled",
   "refunded",
   "reconciliation_required",
+  "closed_for_payment_review",
 ] as const;
 
 export type OrderLifecycleState = typeof ORDER_LIFECYCLE_STATES[number];
@@ -61,9 +62,11 @@ const LEGAL_TRANSITIONS: Record<OrderLifecycleState, readonly OrderLifecycleStat
   cancelled: ["reconciliation_required"],
   refunded: ["reconciliation_required"],
   reconciliation_required: [],
+  closed_for_payment_review: [],
 };
 
 export function normalizeOrderLifecycleState(...candidates: Array<unknown>): OrderLifecycleState {
+  if (candidates.some(candidate => candidate === "closed_for_payment_review")) return "closed_for_payment_review";
   for (const candidate of candidates) {
     if (typeof candidate !== "string") continue;
     const normalized = candidate.trim().toLowerCase();
@@ -78,7 +81,7 @@ export function targetStateForAction(action: OrderLifecycleAction): OrderLifecyc
 }
 
 export function isTerminalOrderLifecycleState(state: OrderLifecycleState): boolean {
-  return state === "completed" || state === "cancelled" || state === "refunded" || state === "reconciliation_required";
+  return state === "closed_for_payment_review" || state === "completed" || state === "cancelled" || state === "refunded" || state === "reconciliation_required";
 }
 
 export function assertLegalOrderTransition(

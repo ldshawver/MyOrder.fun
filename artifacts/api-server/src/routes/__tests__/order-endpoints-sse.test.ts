@@ -274,6 +274,7 @@ vi.mock("@workspace/db", () => {
       return (row.checkoutConversionSnapshot as { checkoutConversionToken?: unknown } | undefined)?.checkoutConversionToken === p.values?.at(-1);
     }
     if (p.vals) return p.vals.includes(row[p.col ?? ""]);
+    if (p.op === "lt" && p.col) return Number(row[p.col]) < Number(p.val);
     if (p.op === "gt" && p.col) return row[p.col] instanceof Date && p.val instanceof Date && row[p.col] > p.val;
     if (p.col) return row[p.col] === p.val;
     return true;
@@ -320,7 +321,7 @@ vi.mock("@workspace/db", () => {
     chain.orderBy = vi.fn(() => {
       // orderBy is chainable (e.g. .orderBy().limit()) but also awaitable
       const p = Promise.resolve(resolveRows()) as unknown as Record<string, unknown>;
-      p.limit = vi.fn(() => Promise.resolve(resolveRows()));
+      p.limit = vi.fn((n: number) => Promise.resolve(resolveRows().slice(0, n)));
       p.for = vi.fn(() => Promise.resolve(resolveRows()));
       return p;
     });
@@ -394,6 +395,7 @@ vi.mock("@workspace/db", () => {
 vi.mock("drizzle-orm", () => ({
   eq: vi.fn((col, val) => ({ col, val })),
   gt: vi.fn((col, val) => ({ col, val, op: "gt" })),
+  lt: vi.fn((col, val) => ({ col, val, op: "lt" })),
   and: vi.fn((...a) => a),
   isNull: vi.fn((col) => ({ col, val: null })),
   inArray: vi.fn((col, vals) => ({ col, vals })),
@@ -1337,4 +1339,99 @@ describe("supervisor item correction checkout", () => {
     expect((await delegated({}, "%not-valid-json")).status).toBe(422);
     expect((await delegated({}, encodeURIComponent(JSON.stringify({ ...context, total: 0 })))).status).toBe(422);
   });
+});
+
+
+describe("supervisor operational closure for payment review", () => {
+  const revision = "2026-12-01T20:00:00.000Z";
+  function order(overrides: Record<string, unknown> = {}) {
+    const row = { id: 920, tenantId: 1, customerId: 5, status: "ready", fulfillmentStatus: "ready", paymentStatus: "unpaid",
+      paymentMethod: "paypal", selectedPaymentMethod: "paypal", total: "21.50", subtotal: "20.00", tax: "1.50",
+      customerCreditApplied: "4.00", remainingTenderAmount: "17.50", assignedCsrUserId: 7, assignedShiftId: 37,
+      deliveryMethod: "pickup", createdAt: new Date(revision), updatedAt: new Date(revision), ...overrides };
+    dbState.orders.push(row); return row;
+  }
+  const close = (extra = {}) => supertest(buildApp()).post("/api/admin/orders/920/close-payment-review")
+    .send({ expectedUpdatedAt: revision, reason: "Close active work while reviewing payment evidence", acknowledgeUnresolvedPayment: true, ...extra });
+  it.each(["supervisor", "admin", "global_admin"])("allows %s without changing a payment, amount, stock or fulfillment record", async role => {
+    mockActor = { ...dbState.users[2], role }; const row = order(); const before = structuredClone(row);
+    dbState.paymentAttempts.push({ id: 5, tenantId: 1, orderId: 920, state: "capturing" });
+    dbState.captures.push({ id: 8, tenantId: 1, paymentAttemptId: 5, state: "completed" });
+    const groups = { id: 11, tenantId: 1, orderId: 920, provider: "alavont", method: "pickup", status: "ready" };
+    dbState.fulfillmentGroups.push(groups);
+    const result = await close();
+    expect(result.status, result.text).toBe(200);
+    expect(result.body.status).toBe("closed_for_payment_review");
+    expect(row).toMatchObject({ ...before, status: "closed_for_payment_review", updatedAt: expect.any(Date) });
+    expect(row.paymentStatus).toBe("unpaid"); expect(row.total).toBe("21.50");
+    expect(dbState.paymentAttempts[0]?.state).toBe("capturing"); expect(dbState.captures[0]?.state).toBe("completed");
+    expect(groups.status).toBe("ready"); expect(dbState.cashLedger).toHaveLength(0);
+    expect(dbState.auditLogs).toHaveLength(1);
+    expect(dbState.auditLogs[0]).toMatchObject({ tenantId: 1, actorId: 9, action: "ORDER_CLOSED_FOR_PAYMENT_REVIEW", metadata: { priorStatus: "ready", paymentUnresolved: true, total: "21.50", remainingTenderAmount: "17.50", inventoryReservationsRetained: true } });
+  });
+  it.each(["user", "csr"])("denies %s", async role => {
+    mockActor = { ...dbState.users[2], role }; const row = order();
+    expect((await close()).status).toBe(403); expect(row.status).toBe("ready"); expect(dbState.auditLogs).toHaveLength(0);
+  });
+  it("does not expose another tenant's order", async () => {
+    mockActor = dbState.users[2]!; order({ tenantId: 2 });
+    expect((await close()).status).toBe(404); expect(dbState.auditLogs).toHaveLength(0);
+  });
+  it.each([{ reason: " " }, { acknowledgeUnresolvedPayment: false }, { paymentStatus: "paid" }, { total: 0 }])("rejects missing confirmation and mass assignment: %s", async extra => {
+    mockActor = dbState.users[2]!; const row = order();
+    expect((await close(extra)).status).toBe(422); expect(row.status).toBe("ready"); expect(dbState.auditLogs).toHaveLength(0);
+  });
+  it("rejects stale changes", async () => {
+    mockActor = dbState.users[2]!; order();
+    expect((await close({ expectedUpdatedAt: "2025-01-01T00:00:00.000Z" })).status).toBe(409);
+    expect(dbState.auditLogs).toHaveLength(0);
+  });
+  it.each([{ paymentStatus: "paid" }, { status: "cancelled" }, { deliveryMethod: "uber_direct" }])("preserves settled, terminal and courier workflows: %s", async state => {
+    mockActor = dbState.users[2]!; order(state);
+    expect((await close()).status).toBe(409); expect(dbState.auditLogs).toHaveLength(0);
+  });
+  it("does not hide supplier work", async () => {
+    mockActor = dbState.users[2]!; order(); dbState.fulfillmentGroups.push({ tenantId: 1, orderId: 920, provider: "cj", method: "shipping", status: "submitted" });
+    expect((await close()).status).toBe(409); expect(dbState.auditLogs).toHaveLength(0);
+  });
+  it("replays without a second audit or monetary change", async () => {
+    mockActor = dbState.users[2]!; order();
+    expect((await close()).status).toBe(200); expect((await close()).status).toBe(200);
+    expect(dbState.auditLogs).toHaveLength(1);
+  });
+  it("rejects reopening by the supervisor status editor or the legacy ready endpoint", async () => {
+    mockActor = dbState.users[2]!; order({ status: "closed_for_payment_review" });
+    expect((await supertest(buildApp()).patch("/api/admin/orders/920/state").send({ status: "cancelled", expectedUpdatedAt: revision, reason: "Change status" })).status).toBe(409);
+    expect((await supertest(buildApp()).post("/api/orders/920/mark-ready").send({})).status).toBe(409);
+    expect(dbState.orders[0]?.status).toBe("closed_for_payment_review");
+  });
+  it("lists only the tenant's review closures with a bounded continuation cursor", async () => {
+    mockActor = dbState.users[2]!;
+    order({ id: 925, status: "closed_for_payment_review" });
+    order({ id: 924, status: "closed_for_payment_review" });
+    order({ id: 923, status: "closed_for_payment_review", tenantId: 2 });
+    order({ id: 922, status: "ready" });
+    order({ id: 921, status: "closed_for_payment_review" });
+    const first = await supertest(buildApp()).get("/api/admin/orders/payment-review?limit=1");
+    expect(first.status, first.text).toBe(200);
+    expect(first.body.orders.map((row: { id: number }) => row.id)).toEqual([925]);
+    expect(first.body.nextBeforeId).toBe(925);
+    const next = await supertest(buildApp()).get("/api/admin/orders/payment-review?limit=10&beforeId=925");
+    expect(next.status, next.text).toBe(200);
+    expect(next.body.orders.map((row: { id: number }) => row.id)).toEqual([924, 921]);
+    expect(next.body.nextBeforeId).toBeNull();
+    expect((await supertest(buildApp()).get("/api/admin/orders/payment-review?limit=101")).status).toBe(422);
+    mockActor = { ...dbState.users[2], role: "csr" };
+    expect((await supertest(buildApp()).get("/api/admin/orders/payment-review")).status).toBe(403);
+  });
+
+  it("retains review evidence when an administrator requests purge", async () => {
+    mockActor = { ...dbState.users[2], role: "global_admin" };
+    const row = order({ status: "closed_for_payment_review" });
+    const response = await supertest(buildApp()).post("/api/orders/920/purge").send({ mode: "immediate" });
+    expect(response.status, response.text).toBe(409);
+    expect(row.status).toBe("closed_for_payment_review");
+    expect(row).not.toHaveProperty("purgedAt");
+  });
+
 });

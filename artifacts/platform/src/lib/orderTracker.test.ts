@@ -21,3 +21,8 @@ describe("customer order tracker", () => {
     expect(customerTracker({ ...order, fulfillmentStatus: "ready" }, Date.parse("2026-10-06T12:21:00Z")).phase).toBe("ready");
   });
 });
+
+it("suppresses ready and ETA messages after review closure", () => {
+  const result = customerTracker({ ...order, status: "closed_for_payment_review", fulfillmentStatus: "ready", readyAt: eta }, Date.parse(eta));
+  expect(result.phase).toBe("payment_review"); expect(result.remainingMs).toBeNull(); expect(result.label).toBe("Closed for payment review");
+});

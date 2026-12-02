@@ -457,6 +457,7 @@ export const OrderStatus = {
   archived: 'archived',
   refunded: 'refunded',
   reconciliation_required: 'reconciliation_required',
+  closed_for_payment_review: 'closed_for_payment_review',
 } as const;
 
 export type OrderPaymentStatus = typeof OrderPaymentStatus[keyof typeof OrderPaymentStatus];
@@ -1303,6 +1304,33 @@ limit?: number;
 mode?: string;
 };
 
+export type CloseOrderForPaymentReviewBody = {
+  expectedUpdatedAt: string;
+  /**
+     * @minLength 3
+     * @maxLength 500
+     */
+  reason: string;
+  acknowledgeUnresolvedPayment: true;
+};
+
+export type ListPaymentReviewOrdersParams = {
+/**
+ * @minimum 1
+ */
+beforeId?: number;
+/**
+ * @minimum 1
+ * @maximum 100
+ */
+limit?: number;
+};
+
+export type ListPaymentReviewOrders200 = {
+  orders: Order[];
+  nextBeforeId: number | null;
+};
+
 export type ListOrdersParams = {
 status?: ListOrdersStatus;
 customerId?: number;
@@ -1330,6 +1358,7 @@ export const ListOrdersStatus = {
   archived: 'archived',
   refunded: 'refunded',
   reconciliation_required: 'reconciliation_required',
+  closed_for_payment_review: 'closed_for_payment_review',
 } as const;
 
 export type AdjustOrderEtaBody = {

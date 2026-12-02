@@ -36,6 +36,7 @@ router.post("/payments/:orderId/apply-credit", requireCurrentCustomerDisclaimerA
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${actor.tenantId!}, ${orderId})`);
       const [order] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, actor.tenantId!), eq(ordersTable.id, orderId), eq(ordersTable.customerId, actor.id))).limit(1);
       if (!order) throw new CustomerCreditError(404, "ORDER_NOT_FOUND", "Order not found");
+      if (order.status === "closed_for_payment_review") throw new CustomerCreditError(409, "ORDER_CLOSED_FOR_REVIEW", "This order is closed for payment review");
       if (order.paymentStatus === "paid") throw new CustomerCreditError(409, "ORDER_ALREADY_PAID", "Order is already paid");
       const [attempt] = await tx.select({ id: paymentAttemptsTable.id }).from(paymentAttemptsTable).where(and(eq(paymentAttemptsTable.tenantId, actor.tenantId!), eq(paymentAttemptsTable.orderId, orderId))).limit(1);
       if (attempt) throw new CustomerCreditError(409, "PAYMENT_ATTEMPT_EXISTS", "Customer Credit cannot change after a provider payment attempt");

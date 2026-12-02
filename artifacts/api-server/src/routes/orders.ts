@@ -1,3 +1,5 @@
+import { closeOrderForPaymentReview } from "../lib/closeOrderForPaymentReview";
+import { PAYMENT_REVIEW_CLOSED, isClosedForPaymentReview } from "../lib/paymentReviewClosure";
 import { sendOrderStatusSmsEmailIfAllowed, shouldSendNotificationChannel } from "../lib/notificationPrefs";
 import { CorrectionContext, OrderCorrectionError, assertUnpaidCorrection, assertNoCollectionRecords, prepareOrderCorrection, finishOrderCorrection, searchOrderCorrectionProducts, type OrderCorrectionContext } from "../lib/orderCorrections";
 import { speedOrderGuestClerkId } from "../lib/speedOrderGuest";
@@ -292,7 +294,7 @@ router.get(
     // previous in-memory filter.
     const now = new Date();
     const TERMINAL_FULFILLMENT = ["ready", "completed", "cancelled"];
-    const TERMINAL_STATUS = ["completed", "cancelled", "ready", "delivered", "refunded"];
+    const TERMINAL_STATUS = ["completed", "cancelled", "ready", "delivered", "refunded", PAYMENT_REVIEW_CLOSED];
     const delayed = await db.select().from(ordersTable).where(
       and(
         eq(ordersTable.tenantId, req.authorizedTenantId!),
@@ -2535,7 +2537,7 @@ router.post("/orders/:id/release", requireRole("csr", "supervisor", "admin", "gl
   const ownership = role === "csr" ? eq(ordersTable.assignedCsrUserId, actor.id) : sql`true`;
   const [updated] = await db.update(ordersTable).set({ assignedCsrUserId: null, assignedShiftId: null, acceptedAt: null, status: "submitted", fulfillmentStatus: "submitted", routeSource: "general_account", routedTo: "default_queue" }).where(and(
     eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId), ownership,
-    sql`${ordersTable.paymentStatus} <> 'paid'`, sql`${ordersTable.status} NOT IN ('cancelled','refunded','voided','archived','completed')`,
+    sql`${ordersTable.paymentStatus} <> 'paid'`, sql`${ordersTable.status} NOT IN ('cancelled','refunded','voided','archived','completed','closed_for_payment_review')`,
   )).returning();
   if (!updated) { res.status(403).json({ error: "Order cannot be released by this user" }); return; }
   await writeAuditLog({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, tenantId, action: "ORDER_RELEASED", resourceType: "order", resourceId: String(orderId), metadata: { queueContext: "general_queue", reason: parsed.data.reason ?? null }, ipAddress: req.ip });
@@ -2554,7 +2556,7 @@ router.post("/orders/:id/assign", requireRole("supervisor", "admin", "global_adm
   const [shift] = await db.select().from(labTechShiftsTable).where(and(eq(labTechShiftsTable.tenantId, tenantId), eq(labTechShiftsTable.techId, assignee.id), eq(labTechShiftsTable.status, "active"))).limit(1);
   const [updated] = await db.update(ordersTable).set({ assignedCsrUserId: assignee.id, assignedShiftId: shift?.id ?? null, acceptedAt: new Date(), status: "in_progress", fulfillmentStatus: "in_progress", routeSource: "supervisor_override" }).where(and(
     eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId), sql`${ordersTable.paymentStatus} <> 'paid'`,
-    sql`${ordersTable.status} NOT IN ('cancelled','refunded','voided','archived','completed')`,
+    sql`${ordersTable.status} NOT IN ('cancelled','refunded','voided','archived','completed','closed_for_payment_review')`,
   )).returning();
   if (!updated) { res.status(409).json({ error: "Order is not assignable" }); return; }
   await writeAuditLog({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, tenantId, action: "ORDER_ASSIGNED", resourceType: "order", resourceId: String(orderId), metadata: { assigneeUserId: assignee.id, assignedShiftId: shift?.id ?? null, queueContext: shift ? "active_csr" : "general_queue", reason: parsed.data.reason }, ipAddress: req.ip });
@@ -2590,7 +2592,7 @@ router.patch("/admin/orders/:id/details", requireRole("global_admin", "admin", "
       return { status: 409, error: "This order changed. Refresh it before saving your edit." } as const;
     }
     if (order.purgedAt) return { status: 409, error: "Purged orders cannot be edited" } as const;
-    const closed = ["completed", "cancelled", "canceled", "refunded", "voided", "archived", "closed", "delivered"];
+    const closed = ["completed", "cancelled", "canceled", "refunded", "voided", "archived", "closed", "delivered", PAYMENT_REVIEW_CLOSED];
     if (body.promisedMinutes !== undefined && (closed.includes(order.status) || closed.includes(order.fulfillmentStatus ?? ""))) {
       return { status: 409, error: "Closed orders can receive a note, but their ready time cannot change" } as const;
     }
@@ -2620,6 +2622,38 @@ router.patch("/admin/orders/:id/details", requireRole("global_admin", "admin", "
   res.json(await buildOrderResponse(result.updated));
 });
 
+const ClosePaymentReviewBody = z.object({
+  expectedUpdatedAt: z.string().datetime(), reason: z.string().trim().min(3).max(500),
+  acknowledgeUnresolvedPayment: z.literal(true),
+}).strict();
+
+router.get("/admin/orders/payment-review", requireRole("global_admin", "admin", "supervisor"), async (req, res): Promise<void> => {
+  const query = z.object({ beforeId: z.coerce.number().int().positive().optional(), limit: z.coerce.number().int().min(1).max(100).default(50) }).strict().safeParse(req.query);
+  if (!query.success) { res.status(422).json({ error: "Invalid payment-review pagination" }); return; }
+  const rows = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!),
+    eq(ordersTable.status, PAYMENT_REVIEW_CLOSED), query.data.beforeId ? lt(ordersTable.id, query.data.beforeId) : undefined))
+    .orderBy(desc(ordersTable.id)).limit(query.data.limit + 1);
+  const page = rows.slice(0, query.data.limit);
+  res.json({ orders: await Promise.all(page.map(buildOrderResponse)),
+    nextBeforeId: rows.length > query.data.limit ? page[page.length - 1]!.id : null });
+});
+
+router.post("/admin/orders/:id/close-payment-review", requireRole("global_admin", "admin", "supervisor"), async (req, res): Promise<void> => {
+  const id = Number(req.params.id); const body = ClosePaymentReviewBody.safeParse(req.body);
+  if (!Number.isSafeInteger(id) || id <= 0 || !body.success) { res.status(422).json({ error: "Refresh the order, enter a reason and acknowledge unresolved payment" }); return; }
+  const tenantId = req.authorizedTenantId!; const actor = req.dbUser!;
+  try {
+    const result = await db.transaction(tx => closeOrderForPaymentReview(tx, { tenantId, id, actor,
+      expectedUpdatedAt: body.data.expectedUpdatedAt, reason: body.data.reason, ip: req.ip ?? null }));
+    if (result.changed) emitUpdated(result.order, "closed_for_payment_review");
+    // No provider calls, notification, fulfillment, receipt or cash drawer event.
+    res.json(await buildOrderResponse(result.order));
+  } catch (error) {
+    if (error instanceof OrderCorrectionError) { res.status(error.status).json({ error: error.message }); return; }
+    throw error;
+  }
+});
+
 const SupervisorStateBody = z.object({
   status: z.enum(["cancelled", "voided", "archived", "completed", "reconciliation_required"]),
   expectedUpdatedAt: z.string().datetime(), reason: z.string().trim().min(3).max(500),
@@ -2640,6 +2674,7 @@ router.patch("/admin/orders/:id/state", requireRole("global_admin", "admin", "su
       await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${orderId})`);
       const [order] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).for("update").limit(1);
       if (!order) throw new OrderCorrectionError(404, "Order not found");
+      if (isClosedForPaymentReview(order)) throw new OrderCorrectionError(409, "This order is closed for payment review");
       if (order.status === body.status) return order;
       if (order.updatedAt.getTime() !== new Date(body.expectedUpdatedAt).getTime()) {
         throw new OrderCorrectionError(409, "This order changed. Refresh it before changing its status");
@@ -2782,7 +2817,7 @@ router.post("/orders/:id/closeout", requireRole("global_admin", "admin", "superv
       }
       return { status: 200, updated: order, ledger: existingLedger, idempotent: true } as const;
     }
-    const terminal = ["completed", "refunded", "cancelled", "archived", "voided", "closed"].includes(order.status);
+    const terminal = ["completed", "refunded", "cancelled", "archived", "voided", "closed", PAYMENT_REVIEW_CLOSED].includes(order.status);
     if (terminal || order.paymentStatus === "paid") return { status: 409, error: "Order is already paid or is not eligible for cash closeout" } as const;
     if ((order.selectedPaymentMethod ?? order.paymentMethod) !== "cash") {
       return { status: 409, error: "Order was not confirmed for Cash tender" } as const;
@@ -2924,10 +2959,12 @@ router.post("/orders/:id/mark-ready", requireRole("global_admin", "admin", "supe
   if (!Number.isSafeInteger(orderId) || orderId <= 0) { res.status(400).json({ error: "Invalid order id" }); return; }
   const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId))).limit(1);
   if (!order) { res.status(404).json({ error: "Not found" }); return; }
+  if (isClosedForPaymentReview(order)) { res.status(409).json({ error: "This order is closed for payment review" }); return; }
   const now = new Date();
   const [updated] = await db.update(ordersTable)
-    .set({ readyAt: now, status: "ready", fulfillmentStatus: "ready" })
-    .where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId))).returning();
+    .set({ readyAt: now, status: "ready", fulfillmentStatus: "ready", updatedAt: now })
+    .where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId), sql`${ordersTable.status} <> ${PAYMENT_REVIEW_CLOSED}`)).returning();
+  if (!updated) { res.status(409).json({ error: "Order closed while updating readiness" }); return; }
   publishOrderEvent({
     type: "order.ready",
     orderId,
@@ -3353,6 +3390,7 @@ async function transitionOrder(req: Request, res: Response, forcedStatus?: "comp
     res.status(404).json({ error: "This order could not be found or you do not have access to it." });
     return;
   }
+  if (isClosedForPaymentReview(order)) { res.status(409).json({ error: "This order is closed for payment review" }); return; }
   const role = normalizeRole(actor.role);
   if (status === "voided" && !["supervisor", "admin", "global_admin"].includes(role)) {
     res.status(403).json({ error: "Void requires admin permission" });
@@ -3439,6 +3477,7 @@ async function transitionOrder(req: Request, res: Response, forcedStatus?: "comp
     await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${id})`);
     const [lockedOrder] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, id))).for("update").limit(1);
     if (!lockedOrder) throw new OrderCorrectionError(404, "Order not found");
+    if (isClosedForPaymentReview(lockedOrder)) throw new OrderCorrectionError(409, "This order is closed for payment review");
     if (lockedOrder.updatedAt && order.updatedAt && new Date(lockedOrder.updatedAt).getTime() !== new Date(order.updatedAt).getTime()) {
       throw new OrderCorrectionError(409, "This order changed. Refresh it before changing status");
     }
@@ -3518,7 +3557,10 @@ router.post("/admin/orders/stale-submitted/archive", requireRole("global_admin",
   const archived = await db.transaction(async (tx) => {
     const candidates = await tx.select().from(ordersTable).where(and(...conditions));
     const result = [];
-    for (const order of candidates) {
+    for (const candidate of candidates.sort((a, b) => a.id - b.id)) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${candidate.id})`);
+      const [order] = await tx.select().from(ordersTable).where(and(...conditions, eq(ordersTable.id, candidate.id))).for("update").limit(1);
+      if (!order) continue;
       await releaseInventoryReservationsForOrder(tx, tenantId, order.id);
       const [updated] = await tx.update(ordersTable).set({
         status: "archived", fulfillmentStatus: "cancelled", archivedAt: now, archivedByUserId: actor.id, updatedAt: now,
@@ -3798,6 +3840,8 @@ router.patch("/orders/:id/fulfillment-groups/:groupId/status", requireRole("glob
   try {
     const result = await db.transaction(async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(${tenantId}, ${orderId})`);
+      const [lockedParent] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).for("update").limit(1);
+      if (!lockedParent || isClosedForPaymentReview(lockedParent)) throw new IllegalOrderTransitionError("closed_for_payment_review", "in_progress", "claim");
       const [group] = await tx.select().from(orderFulfillmentGroupsTable).where(and(
         eq(orderFulfillmentGroupsTable.tenantId, tenantId),
         eq(orderFulfillmentGroupsTable.orderId, orderId),
@@ -3845,37 +3889,45 @@ router.post("/orders/:id/purge", requireRole("global_admin", "admin"), async (re
   const orderId = Number(req.params.id);
   if (!Number.isSafeInteger(orderId) || orderId <= 0) { res.status(400).json({ error: "Invalid order id" }); return; }
 
-  const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId))).limit(1);
-  if (!order) { res.status(404).json({ error: "Not found" }); return; }
+  const result = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${req.authorizedTenantId!}, ${orderId})`);
+    const [order] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId))).for("update").limit(1);
+    if (!order) return { status: 404, error: "Not found" } as const;
+    if (isClosedForPaymentReview(order)) return { status: 409, error: "Payment-review evidence cannot be purged through this action" } as const;
 
-  const { mode } = req.body as { mode?: string };
-  const purgeMode = mode || "partial";
+    const { mode } = req.body as { mode?: string };
+    const purgeMode = mode || "partial";
 
-  const { randomBytes } = await import("crypto");
-  const auditToken = order.auditToken || randomBytes(16).toString("hex");
+    const { randomBytes } = await import("crypto");
+    const auditToken = order.auditToken || randomBytes(16).toString("hex");
 
-  if (purgeMode === "immediate") {
-    // Hard delete everything except a stub with the audit token
-    await db.delete(orderNotesTable).where(eq(orderNotesTable.orderId, orderId));
-    await db.delete(orderItemsTable).where(eq(orderItemsTable.orderId, orderId));
-    await db.update(ordersTable).set({
-      notes: null, shippingAddress: null, alavontCartSnapshot: null,
-      luciferCheckoutSnapshot: null, purgedAt: new Date(), auditToken,
-      status: "purged",
-    }).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId)));
-  } else if (purgeMode === "partial") {
-    // Remove PII only, keep anonymous financial record
-    await db.delete(orderNotesTable).where(eq(orderNotesTable.orderId, orderId));
-    await db.update(ordersTable).set({
-      notes: null, shippingAddress: null, alavontCartSnapshot: null,
-      luciferCheckoutSnapshot: null, purgedAt: new Date(), auditToken,
-      status: "purged",
-    }).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId)));
-  } else {
-    // delayed — just mark for purge, background job handles it
-    await db.update(ordersTable).set({ purgedAt: new Date(), auditToken, status: "pending_purge" })
-      .where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId)));
-  }
+    if (purgeMode === "immediate") {
+      // Hard delete everything except a stub with the audit token
+      await tx.delete(orderNotesTable).where(eq(orderNotesTable.orderId, orderId));
+      await tx.delete(orderItemsTable).where(eq(orderItemsTable.orderId, orderId));
+      await tx.update(ordersTable).set({
+        notes: null, shippingAddress: null, alavontCartSnapshot: null,
+        luciferCheckoutSnapshot: null, purgedAt: new Date(), auditToken,
+        status: "purged",
+      }).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId)));
+    } else if (purgeMode === "partial") {
+      // Remove PII only, keep anonymous financial record
+      await tx.delete(orderNotesTable).where(eq(orderNotesTable.orderId, orderId));
+      await tx.update(ordersTable).set({
+        notes: null, shippingAddress: null, alavontCartSnapshot: null,
+        luciferCheckoutSnapshot: null, purgedAt: new Date(), auditToken,
+        status: "purged",
+      }).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId)));
+    } else {
+      // delayed — just mark for purge, background job handles it
+      await tx.update(ordersTable).set({ purgedAt: new Date(), auditToken, status: "pending_purge" })
+        .where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId)));
+    }
+
+    return { status: 200, purgeMode, auditToken } as const;
+  });
+  if ("error" in result) { res.status(result.status).json({ error: result.error }); return; }
+  const { purgeMode, auditToken } = result;
 
   await writeAuditLog({
     actorId: actor.id, actorEmail: actor.email, actorRole: actor.role,
@@ -3992,12 +4044,14 @@ router.patch("/orders/:id/delivery/handoff-checklist", requireRole("global_admin
   if (!body.success) { res.status(400).json({ error: body.error.issues[0]?.message ?? "Invalid body" }); return; }
   const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId))).limit(1);
   if (!order) { res.status(404).json({ error: "Order not found" }); return; }
+  if (isClosedForPaymentReview(order)) { res.status(409).json({ error: "This order is closed for payment review" }); return; }
   const existing = (order.handoffChecklist as Record<string, boolean> | null) ?? {};
   const merged = { ...existing, ...body.data };
   const [updated] = await db.update(ordersTable)
     .set({ handoffChecklist: merged })
-    .where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId)))
+    .where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId), sql`${ordersTable.status} <> ${PAYMENT_REVIEW_CLOSED}`))
     .returning();
+  if (!updated) { res.status(409).json({ error: "Order closed while updating handoff" }); return; }
   await writeAuditLog({
     actorId: actor.id, actorEmail: actor.email, actorRole: actor.role,
     action: "DELIVERY_HANDOFF_CHECKLIST_UPDATED",
@@ -4014,12 +4068,14 @@ router.post("/orders/:id/delivery/handoff-complete", requireRole("global_admin",
   if (!Number.isSafeInteger(orderId) || orderId <= 0) { res.status(400).json({ error: "Invalid order id" }); return; }
   const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId))).limit(1);
   if (!order) { res.status(404).json({ error: "Order not found" }); return; }
+  if (isClosedForPaymentReview(order)) { res.status(409).json({ error: "This order is closed for payment review" }); return; }
   if (order.handoffCompletedAt) { res.status(409).json({ error: "Handoff already completed" }); return; }
   const now = new Date();
   const [updated] = await db.update(ordersTable)
     .set({ handoffCompletedAt: now, handoffCompletedByUserId: actor.id })
-    .where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId)))
+    .where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, orderId), sql`${ordersTable.status} <> ${PAYMENT_REVIEW_CLOSED}`))
     .returning();
+  if (!updated) { res.status(409).json({ error: "Order closed while updating handoff" }); return; }
   await writeAuditLog({
     actorId: actor.id, actorEmail: actor.email, actorRole: actor.role,
     action: "DELIVERY_HANDOFF_COMPLETE",

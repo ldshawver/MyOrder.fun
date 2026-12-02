@@ -34,6 +34,7 @@ import type {
   CatalogCategoriesResponse,
   CatalogItem,
   CatalogItemListResponse,
+  CloseOrderForPaymentReviewBody,
   CompleteDeliveryHandoff200,
   ConfirmPaymentBody,
   CreateCatalogItemBody,
@@ -54,6 +55,8 @@ import type {
   ListNotificationsParams,
   ListOnboardingRequestsParams,
   ListOrdersParams,
+  ListPaymentReviewOrders200,
+  ListPaymentReviewOrdersParams,
   ListUsersParams,
   MfaSetupResponse,
   MfaVerifyBody,
@@ -1230,6 +1233,162 @@ export function useListCatalogCategories<TData = Awaited<ReturnType<typeof listC
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
   const queryOptions = getListCatalogCategoriesQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return { ...query, queryKey: queryOptions.queryKey };
+}
+
+
+
+
+
+
+
+/**
+ * @summary Close active work while retaining unresolved payment and stock records
+ */
+export const getCloseOrderForPaymentReviewUrl = (id: number,) => {
+
+
+
+
+  return `/api/admin/orders/${id}/close-payment-review`
+}
+
+export const closeOrderForPaymentReview = async (id: number,
+    closeOrderForPaymentReviewBody: CloseOrderForPaymentReviewBody, options?: RequestInit): Promise<Order> => {
+
+  return customFetch<Order>(getCloseOrderForPaymentReviewUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      closeOrderForPaymentReviewBody,)
+  }
+);}
+
+
+
+
+export const getCloseOrderForPaymentReviewMutationOptions = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof closeOrderForPaymentReview>>, TError,{id: number;data: BodyType<CloseOrderForPaymentReviewBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof closeOrderForPaymentReview>>, TError,{id: number;data: BodyType<CloseOrderForPaymentReviewBody>}, TContext> => {
+
+const mutationKey = ['closeOrderForPaymentReview'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof closeOrderForPaymentReview>>, {id: number;data: BodyType<CloseOrderForPaymentReviewBody>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  closeOrderForPaymentReview(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CloseOrderForPaymentReviewMutationResult = NonNullable<Awaited<ReturnType<typeof closeOrderForPaymentReview>>>
+    export type CloseOrderForPaymentReviewMutationBody = BodyType<CloseOrderForPaymentReviewBody>
+    export type CloseOrderForPaymentReviewMutationError = ErrorType<void>
+
+    /**
+ * @summary Close active work while retaining unresolved payment and stock records
+ */
+export const useCloseOrderForPaymentReview = <TError = ErrorType<void>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof closeOrderForPaymentReview>>, TError,{id: number;data: BodyType<CloseOrderForPaymentReviewBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof closeOrderForPaymentReview>>,
+        TError,
+        {id: number;data: BodyType<CloseOrderForPaymentReviewBody>},
+        TContext
+      > => {
+      return useMutation(getCloseOrderForPaymentReviewMutationOptions(options));
+    }
+
+/**
+ * @summary Tenant-scoped supervisor archive of payment-review closures
+ */
+export const getListPaymentReviewOrdersUrl = (params?: ListPaymentReviewOrdersParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : value.toString())
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/admin/orders/payment-review?${stringifiedParams}` : `/api/admin/orders/payment-review`
+}
+
+export const listPaymentReviewOrders = async (params?: ListPaymentReviewOrdersParams, options?: RequestInit): Promise<ListPaymentReviewOrders200> => {
+
+  return customFetch<ListPaymentReviewOrders200>(getListPaymentReviewOrdersUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListPaymentReviewOrdersQueryKey = (params?: ListPaymentReviewOrdersParams,) => {
+    return [
+    `/api/admin/orders/payment-review`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getListPaymentReviewOrdersQueryOptions = <TData = Awaited<ReturnType<typeof listPaymentReviewOrders>>, TError = ErrorType<void>>(params?: ListPaymentReviewOrdersParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listPaymentReviewOrders>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListPaymentReviewOrdersQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listPaymentReviewOrders>>> = ({ signal }) => listPaymentReviewOrders(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listPaymentReviewOrders>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListPaymentReviewOrdersQueryResult = NonNullable<Awaited<ReturnType<typeof listPaymentReviewOrders>>>
+export type ListPaymentReviewOrdersQueryError = ErrorType<void>
+
+
+/**
+ * @summary Tenant-scoped supervisor archive of payment-review closures
+ */
+
+export function useListPaymentReviewOrders<TData = Awaited<ReturnType<typeof listPaymentReviewOrders>>, TError = ErrorType<void>>(
+ params?: ListPaymentReviewOrdersParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listPaymentReviewOrders>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListPaymentReviewOrdersQueryOptions(params,options)
 
   const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
 

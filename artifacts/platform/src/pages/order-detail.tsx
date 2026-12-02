@@ -309,7 +309,7 @@ export default function OrderDetail() {
     ? order.paymentMethod ?? order.selectedPaymentMethod
     : order?.selectedPaymentMethod ?? order?.paymentMethod;
   const isStaffCloseout = ["csr", "supervisor", "admin", "global_admin"].includes(userRole);
-  const canSettleCash = isStaffCloseout && recordedTender === "cash" && order?.paymentStatus === OrderPaymentStatus.unpaid;
+  const canSettleCash = order?.status !== "closed_for_payment_review" && isStaffCloseout && recordedTender === "cash" && order?.paymentStatus === OrderPaymentStatus.unpaid;
 
   useEffect(() => {
     if (!order || !canSettleCash || new URLSearchParams(window.location.search).get("cashCloseout") !== "1") return;
@@ -451,7 +451,7 @@ export default function OrderDetail() {
     }
   };
 
-  const isActiveFulfillment = !!order && !["cancelled", "voided", "refunded", "archived"].includes(order.fulfillmentStatus ?? order.status);
+  const isActiveFulfillment = !!order && order.status !== "closed_for_payment_review" && !["cancelled", "voided", "refunded", "archived"].includes(order.fulfillmentStatus ?? order.status);
   const isReady = order?.status === "ready";
   const isDelivered = order?.status === "delivered";
 
@@ -523,12 +523,13 @@ export default function OrderDetail() {
 
 
 
+      {order.status === "closed_for_payment_review" && <div role="status" className="rounded-xl border border-amber-500/40 p-4">Closed for payment review. The payment remains unresolved. Please contact the store about this order. Its original payment and order history have been retained.</div>}
       {/* ── Customer waiting view: Hourglass with ETA countdown ────── */}
       {isCustomer && isActiveFulfillment && (
         <CustomerOrderStage order={order as OrderWithTracking} />
       )}
 
-      {canManageRouting && (
+      {canManageRouting && order.status !== "closed_for_payment_review" && (
         <SupervisorRoutingPanel order={order as OrderWithTracking} getToken={getToken} onMutated={() => queryClient.invalidateQueries({ queryKey: getGetOrderQueryKey(id) })} />
       )}
 
@@ -885,7 +886,7 @@ export default function OrderDetail() {
                   } as Record<string, string>)[recordedTender ?? ""] ?? recordedTender ?? "Unconfirmed"}
                 </p>
               )}
-              {order.paymentStatus === OrderPaymentStatus.unpaid && (
+              {order.status !== "closed_for_payment_review" && order.paymentStatus === OrderPaymentStatus.unpaid && (
                 <div className="space-y-3">
                   {(!isStaffCloseout || recordedTender === "customer_credit") && (creditBalance ?? 0) > 0 && (
                     <div className="rounded-xl border border-primary/20 bg-primary/5 p-3 space-y-2">
