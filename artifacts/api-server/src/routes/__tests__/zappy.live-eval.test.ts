@@ -1,8 +1,5 @@
-// Live Zappy evaluation against the real model with SYNTHETIC data only (no
-// database, no customer records). Skipped unless ZAPPY_LIVE_EVAL=1 and an
-// OPENAI_API_KEY (use the restricted staging key) are set, e.g.:
-//   ZAPPY_LIVE_EVAL=1 OPENAI_API_KEY=... pnpm --filter @workspace/api-server exec vitest run zappy.live-eval
-// Also runnable from GitHub: Actions → "Zappy live eval (staging key)".
+// Explicit opt-in, synthetic data only. Uses the same configured provider/model
+// as Zappy. Never set ZAPPY_LIVE_EVAL for normal CI or use customer records.
 import { describe, it, expect, vi } from "vitest";
 
 vi.mock("@workspace/db", () => ({
@@ -12,10 +9,14 @@ vi.mock("@workspace/db", () => ({
 
 import { callAIWithTools, CART_TOOLS, DEFAULT_AI_CONCIERGE_PROMPT, renderConciergePrompt } from "../ai";
 import { buildKnowledgeRegistry, renderKnowledgeForPrompt } from "../../lib/adiKnowledge";
+import { loadZappyAiConfig } from "../../lib/zappyAiProvider";
 import { ORDER_TOOLS, type OrderToolDeps } from "../../lib/zappyOrderTools";
 import { runChatWithAccountTools } from "../../lib/zappyChatLoop";
 
-const LIVE = process.env.ZAPPY_LIVE_EVAL === "1" && !!process.env.OPENAI_API_KEY?.trim();
+const LIVE = process.env.ZAPPY_LIVE_EVAL === "1";
+// An explicitly requested live evaluation must fail (not silently skip) when
+// the operator's provider settings are missing or invalid.
+if (LIVE) loadZappyAiConfig();
 const ME = { tenantId: 1, customerId: 10 };
 const order = (id: number, customerId: number, extra: Record<string, unknown> = {}) => ({
   id, tenantId: 1, customerId, status: "pending", paymentStatus: "paid", paymentMethod: "cash", fulfillmentStatus: null,
@@ -108,7 +109,7 @@ describe.skipIf(!LIVE)("Zappy live eval (real model, synthetic data)", () => {
 });
 
 describe("Zappy live eval wiring", () => {
-  it("is skipped unless explicitly enabled with a key", () => {
+  it("is skipped unless explicitly enabled", () => {
     expect(typeof LIVE).toBe("boolean");
   });
 });

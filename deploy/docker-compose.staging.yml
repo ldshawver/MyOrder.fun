@@ -74,6 +74,9 @@ services:
       # env file. Server-side only (never a build arg or VITE_ variable). Empty
       # or missing means Zappy answers from the catalog fallback.
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ZAPPY_AI_BASE_URL: ${ZAPPY_AI_BASE_URL:-}
+      ZAPPY_AI_MODEL: ${ZAPPY_AI_MODEL:-}
+      ZAPPY_AI_API_KEY: ${ZAPPY_AI_API_KEY:-}
       PAYMENT_PROVIDER: ${PAYMENT_PROVIDER:?PAYMENT_PROVIDER is required}
       PAYMENT_MODE: ${PAYMENT_MODE:?PAYMENT_MODE is required}
       PAYPAL_ENVIRONMENT: ${PAYPAL_ENVIRONMENT:?PAYPAL_ENVIRONMENT is required}
