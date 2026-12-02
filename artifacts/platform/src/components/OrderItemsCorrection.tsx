@@ -136,7 +136,7 @@ export function OrderItemsCorrection({ order, reason, notes, getToken, onSaved }
         onClick={() => setLines(current => {
           const index = current.findIndex(line => line.optionId === product.optionId || (!line.optionId && line.catalogItemId === product.id));
           return index < 0 ? [...current, { catalogItemId: product.id, optionId: product.optionId, name: product.name, quantity: 1 }]
-            : current.map((line, i) => i === index ? { ...line, quantity: line.quantity + 1 } : line);
+            : current.map((line, i) => i === index ? { ...line, optionId: product.optionId, name: product.name, quantity: line.quantity + 1 } : line);
         })}>Add {product.name} · ${product.price.toFixed(2)}</button></li>)}
     </ul>
     <label className="block text-sm">Payment selection

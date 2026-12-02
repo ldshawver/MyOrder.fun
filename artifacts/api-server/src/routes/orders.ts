@@ -50,7 +50,7 @@ import {
   AddOrderNoteParams,
   AddOrderNoteBody,
 } from "@workspace/api-zod";
-import { requireAuth, loadDbUser, requireDbUser, requireRole, requireApproved, requireCustomerCheckoutAccess, writeAuditLog, normalizeRole } from "../lib/auth";
+import { requireAuth, loadDbUser, requireDbUser, requireRole, requireApproved, evaluateAccountApproval, requireCustomerCheckoutAccess, writeAuditLog, normalizeRole } from "../lib/auth";
 import { hasPermission, requirePermission } from "../lib/roles";
 import { requireTenantContext } from "../lib/tenantContext";
 import { quantityText, quantityUnits } from "../lib/exactQuantity";
@@ -347,7 +347,7 @@ async function resolveSpeedOrderMember(req: Request, res: Response, next: NextFu
   if (!/^\d+$/.test(raw)) { res.status(400).json({ error: "Invalid Speed Order member" }); return; }
   const staff = req.dbUser!;
   const tenantId = staff.tenantId;
-  if (!tenantId || !(await hasPermission(staff, "speed_order.use", tenantId))
+  if (!tenantId || !evaluateAccountApproval(req, staff).allowed || !(await hasPermission(staff, "speed_order.use", tenantId))
     || !(await hasPermission(staff, "customers.view", tenantId))) {
     res.status(403).json({ error: "Speed Order access is required" });
     return;

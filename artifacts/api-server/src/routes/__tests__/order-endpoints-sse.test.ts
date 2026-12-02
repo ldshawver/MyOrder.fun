@@ -76,6 +76,7 @@ function normalizeTestRole(role: string | undefined) {
 
 vi.mock("../../lib/auth", () => ({
   normalizeRole: normalizeTestRole,
+  evaluateAccountApproval: (_req: unknown, user: { status?: string; isActive?: boolean }) => ({ allowed: user.status === "approved" && user.isActive !== false }),
   requireAuth: (_req: express.Request, _res: express.Response, next: express.NextFunction) => next(),
   loadDbUser: (req: express.Request, _res: express.Response, next: express.NextFunction) => {
     (req as unknown as { dbUser: Record<string, unknown> }).dbUser = mockActor;

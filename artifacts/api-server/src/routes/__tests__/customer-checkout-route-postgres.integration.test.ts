@@ -378,6 +378,15 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
       expect(res.status, res.text).toBe(401);
     });
 
+    it("cannot use customer delegation to bypass the staff approval gate", async () => {
+      const response = await as("staffWithoutProvenance").post("/api/cart/convert")
+        .set("X-Speed-Order-Member-Id", String(legacyCustomerId))
+        .set("X-Order-Correction", encodeURIComponent(JSON.stringify({ orderId: 1,
+          expectedUpdatedAt: new Date().toISOString(), reason: "Attempted delegation" })))
+        .send({ items: [{ catalogItemId, quantity: 1 }], confirmation: confirmation() });
+      expect(response.status, response.text).toBe(403);
+    });
+
     it("keeps staff-only endpoints behind full approval provenance", async () => {
       const res = await as("legacyCustomer").post(`/api/admin/catalogue/products/1/inventory-reconciliation/preview`).send({});
       expect(res.status, res.text).toBe(403);
