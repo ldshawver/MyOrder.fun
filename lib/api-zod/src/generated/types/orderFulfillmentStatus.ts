@@ -12,6 +12,7 @@ export type OrderFulfillmentStatus = typeof OrderFulfillmentStatus[keyof typeof 
 export const OrderFulfillmentStatus = {
   submitted: 'submitted',
   accepted: 'accepted',
+  in_progress: 'in_progress',
   preparing: 'preparing',
   ready: 'ready',
   completed: 'completed',

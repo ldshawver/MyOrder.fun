@@ -24,6 +24,10 @@ import https from "https";
 import { URL } from "url";
 
 const CLERK_FAPI = "https://frontend-api.clerk.dev";
+// The production network provides IPv4 egress to Clerk. Scope address selection
+// to Clerk so payment and other outbound connections keep their own defaults.
+const clerkAgent = new https.Agent({ family: 4 });
+const clerkTimeoutMs = 12_000;
 export const CLERK_PROXY_PATH = "/api/__clerk";
 
 /**
@@ -55,6 +59,8 @@ function oauthCallbackHandler(secretKey: string): RequestHandler {
     const options: https.RequestOptions = {
       hostname: target.hostname,
       port: 443,
+      agent: clerkAgent,
+      timeout: clerkTimeoutMs,
       path: req.url,
       method: req.method,
       headers: {
@@ -80,6 +86,7 @@ function oauthCallbackHandler(secretKey: string): RequestHandler {
       proxyRes.pipe(res, { end: true });
     });
 
+    proxyReq.on("timeout", () => proxyReq.destroy(new Error("Clerk upstream timed out")));
     proxyReq.on("error", (err) => {
       console.error("[clerkProxy] oauth_callback upstream error:", err.message);
       if (!res.headersSent) {
@@ -111,6 +118,8 @@ export function clerkProxyMiddleware(): RequestHandler {
 
   const generalProxy = createProxyMiddleware({
     target: CLERK_FAPI,
+    agent: clerkAgent,
+    proxyTimeout: clerkTimeoutMs,
     changeOrigin: true,
     pathRewrite: (path: string) =>
       path.replace(new RegExp(`^${CLERK_PROXY_PATH}`), ""),
