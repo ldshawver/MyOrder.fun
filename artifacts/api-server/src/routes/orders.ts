@@ -3,7 +3,7 @@ import { CorrectionContext, OrderCorrectionError, assertUnpaidCorrection, assert
 import { publicCatalogEligibility } from "../lib/catalogEligibility";
 import { hasClockedInCsrShift, lockQueueOperatingMode } from "../lib/queueOperatingMode";
 import { Router, type IRouter, type NextFunction, type Request, type Response } from "express";
-import { eq, and, desc, lt, gt, isNotNull, isNull, notInArray, or, sql, inArray, ilike, asc } from "drizzle-orm";
+import { eq, and, desc, lt, gt, isNotNull, isNull, notInArray, or, sql, inArray } from "drizzle-orm";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { isFinanciallyClosedForFulfillment } from "../lib/orderCloseEligibility";
@@ -427,14 +427,24 @@ router.get("/admin/orders/edit-catalog", requireRole("global_admin", "admin", "s
   const query = String(req.query.q ?? "").trim();
   if (query.length > 80) { res.status(422).json({ error: "Search must be at most 80 characters" }); return; }
   const pattern = `%${query.replace(/[\\%_]/g, "")}%`;
-  const items = await db.select({ id: catalogItemsTable.id, name: catalogItemsTable.name,
-    vendorName: catalogItemsTable.alavontName, price: catalogItemsTable.price,
-  }).from(catalogItemsTable).where(and(eq(catalogItemsTable.tenantId, req.authorizedTenantId!),
-    eq(catalogItemsTable.isAvailable, true), eq(catalogItemsTable.isWooManaged, false), publicCatalogEligibility(),
-    query ? or(ilike(catalogItemsTable.name, pattern), ilike(catalogItemsTable.alavontName, pattern), ilike(catalogItemsTable.displayName, pattern)) : undefined,
-  )).orderBy(asc(catalogItemsTable.name)).limit(20);
+  const items = queryRows<{ id: number; optionId: number; name: string; price: string }>(await db.execute(sql`
+    SELECT catalog_items.id, co.id AS "optionId",
+      coalesce(nullif(catalog_items.alavont_name, ''), catalog_items.name)
+        || CASE WHEN co.label NOT IN ('', 'Default', 'default') THEN ' — ' || co.label ELSE '' END AS name,
+      co.price::text AS price
+    FROM catalogue_options co
+    JOIN catalogue_products cp ON cp.tenant_id = co.tenant_id AND cp.id = co.product_id
+    JOIN catalog_items ON catalog_items.tenant_id = co.tenant_id AND catalog_items.id = co.catalog_item_id
+    WHERE catalog_items.tenant_id = ${req.authorizedTenantId!} AND co.active = true AND cp.active = true
+      AND catalog_items.is_available = true AND catalog_items.is_woo_managed = false
+      AND coalesce(catalog_items.metadata->>'isVisible', 'true') <> 'false'
+      AND ${publicCatalogEligibility()}
+      AND (${query === ""} OR catalog_items.name ILIKE ${pattern} OR catalog_items.alavont_name ILIKE ${pattern}
+        OR catalog_items.display_name ILIKE ${pattern} OR co.label ILIKE ${pattern})
+    ORDER BY catalog_items.name, co.label, co.id LIMIT 20
+  `));
   res.set("Cache-Control", "no-store");
-  res.json({ items: items.map(item => ({ id: item.id, name: item.vendorName || item.name, price: Number(item.price) })) });
+  res.json({ items: items.map(item => ({ ...item, price: Number(item.price) })) });
 });
 
 router.get("/admin/orders/:id/correction-context", requireRole("global_admin", "admin", "supervisor"), async (req, res): Promise<void> => {
@@ -464,11 +474,14 @@ router.get("/admin/orders/:id/correction-context", requireRole("global_admin", "
   )).limit(1);
   const childId = Number((replaced?.metadata as { replacementOrderId?: unknown } | null)?.replacementOrderId);
   const parentId = Number(parent?.resourceId);
+  const items = await db.select({ catalogItemId: orderItemsTable.catalogItemId, optionId: orderItemsTable.optionId,
+    name: orderItemsTable.catalogItemName, quantity: orderItemsTable.quantity,
+  }).from(orderItemsTable).where(eq(orderItemsTable.orderId, order.id));
   const snapshot = order.checkoutConversionSnapshot as { tip?: { amount?: unknown } } | null;
   const tax = order.taxSnapshot as { coupon?: { code?: unknown } } | null;
   const tip = Number(snapshot?.tip?.amount ?? 0);
   res.set("Cache-Control", "no-store");
-  res.json({ updatedAt: order.updatedAt, blockedReason,
+  res.json({ updatedAt: order.updatedAt, blockedReason, items,
     replacementOrderId: Number.isSafeInteger(childId) && childId > 0 ? childId : null,
     replacesOrderId: Number.isSafeInteger(parentId) && parentId > 0 ? parentId : null, tipAmount: Number.isFinite(tip) && tip >= 0 ? tip : 0,
     couponCode: typeof tax?.coupon?.code === "string" ? tax.coupon.code : "" });
@@ -510,6 +523,10 @@ router.use(async (req, res, next) => {
         AND ci.metadata->>'mergedIntoCatalogItemId' IS NULL LIMIT 1
     `))[0];
     if (!option) { res.status(404).json({ error: "Option not available" }); return; }
+    const previousOption = selectedOptionByCatalog.get(option.catalogItemId);
+    if (previousOption !== undefined && previousOption !== line.optionId) {
+      res.status(422).json({ error: "Conflicting options for the same catalog item must be corrected before checkout" }); return;
+    }
     selectedOptionByCatalog.set(option.catalogItemId, line.optionId);
     mapped.push({ catalogItemId: option.catalogItemId, quantity: line.quantity });
   }
@@ -1270,7 +1287,9 @@ router.post("/orders", requireCurrentCustomerDisclaimerAcceptance("orders.create
   }
   const submittedConversionToken = (req.body as { checkoutConversionToken?: unknown }).checkoutConversionToken;
   const correction = orderCorrectionContexts.get(req);
-  const checkoutRequestHash = createHash("sha256").update(JSON.stringify(correction ? { body: req.body, correction } : req.body)).digest("hex");
+  const selectedOptions = [...((req as OptionCheckoutRequest).selectedOptionByCatalog ?? new Map<number, number>())].sort((a, b) => a[0] - b[0]);
+  const checkoutIntent = correction || selectedOptions.length ? { body: req.body, correction: correction ?? null, selectedOptions } : req.body;
+  const checkoutRequestHash = createHash("sha256").update(JSON.stringify(checkoutIntent)).digest("hex");
   const replayIntentMatches = (candidate: typeof ordersTable.$inferSelect): boolean =>
     (candidate.checkoutConversionSnapshot as { checkoutRequestHash?: string } | null)?.checkoutRequestHash === checkoutRequestHash;
   const findReplay = async (queryDb: Pick<typeof db, "select">) => {

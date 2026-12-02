@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useLocation } from "wouter";
 import type { Order } from "@workspace/api-client-react";
 
-type Product = { id: number; name: string; price: number };
-type Line = { catalogItemId: number; name: string; quantity: number };
+type Product = { id: number; optionId: number; name: string; price: number };
+type Line = { catalogItemId: number; optionId?: number | null; name: string; quantity: number };
 type Pickup = { locationId: number; locationName: string; configured: boolean; immediateAvailable: boolean; slots: { at: string; label: string }[] };
-type Context = { replacesOrderId: number | null; replacementOrderId: number | null; updatedAt: string; blockedReason: string | null; tipAmount: number; couponCode: string };
+type Context = { items: Line[]; replacesOrderId: number | null; replacementOrderId: number | null; updatedAt: string; blockedReason: string | null; tipAmount: number; couponCode: string };
 type Conversion = { checkoutConversionToken?: string; conversionToken: string; confirmation: { acceptedAllSalesFinal: true; confirmedAt: string; legalDisclaimerText: string } };
 type Review = { conversion: Conversion; quote: { finalAmountDue: number; tenderDue: number; customerTax: number; checkoutTaxQuoteToken: string } };
 
@@ -41,7 +41,7 @@ export function OrderItemsCorrection({ order, reason, notes, getToken, onSaved }
   useEffect(() => {
     const controller = new AbortController();
     void request<Context>(`/api/admin/orders/${order.id}/correction-context`, { signal: controller.signal })
-      .then(value => { if (!controller.signal.aborted) { setContext(value); setTip(value.tipAmount.toFixed(2)); setCoupon(value.couponCode); } })
+      .then(value => { if (!controller.signal.aborted) { setContext(value); setLines(value.items); setTip(value.tipAmount.toFixed(2)); setCoupon(value.couponCode); } })
       .catch(cause => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Could not load correction controls."); });
     return () => controller.abort();
   }, [order.id, request]);
@@ -77,13 +77,13 @@ export function OrderItemsCorrection({ order, reason, notes, getToken, onSaved }
   const validPickup = !!selected && (pickupAt === "immediate" ? selected.immediateAvailable : selected.slots.some(slot => slot.at === pickupAt));
   const validLines = lines.length > 0 && lines.length <= 100 && lines.every(line => Number.isSafeInteger(line.quantity) && line.quantity > 0 && line.quantity <= 10000);
   const validTip = /^\d{1,4}(\.\d{1,2})?$/.test(tip) && Number(tip) <= 1000;
-  const changed = JSON.stringify(lines.map(({ catalogItemId, quantity }) => ({ catalogItemId, quantity }))) !== JSON.stringify(order.items.map(({ catalogItemId, quantity }) => ({ catalogItemId, quantity })))
+  const changed = JSON.stringify(lines.map(({ catalogItemId, optionId, quantity }) => ({ catalogItemId, optionId: optionId ?? null, quantity }))) !== JSON.stringify((context?.items ?? order.items).map(item => ({ catalogItemId: item.catalogItemId, optionId: "optionId" in item ? item.optionId ?? null : null, quantity: item.quantity })))
     || method !== (order.selectedPaymentMethod ?? order.paymentMethod)
     || Number(tip) !== context?.tipAmount || coupon.trim().toUpperCase() !== (context?.couponCode ?? "").toUpperCase()
     || locationId !== order.pickupLocationId || pickupAt !== (order.pickupAt ?? "immediate");
   const revisionMatches = context?.updatedAt === order.updatedAt;
   const correctionHeaders = () => ({ "X-Order-Correction": encodeURIComponent(JSON.stringify({ orderId: order.id, expectedUpdatedAt: order.updatedAt, reason: reason.trim() })) });
-  const cart = () => lines.map(({ catalogItemId, quantity }) => ({ catalogItemId, quantity }));
+  const cart = () => lines.map(({ catalogItemId, optionId, quantity }) => optionId ? { optionId, quantity } : { catalogItemId, quantity });
 
   async function prepare() {
     setBusy(true); setError(null); setReview(null);
@@ -132,10 +132,10 @@ export function OrderItemsCorrection({ order, reason, notes, getToken, onSaved }
       <input className={input} maxLength={80} value={query} onChange={event => setQuery(event.target.value)} />
     </label>
     <ul className="max-h-48 space-y-1 overflow-auto" aria-label="Products to add">
-      {products.map(product => <li key={product.id}><button type="button" className="w-full rounded border px-2 py-1 text-left text-sm" disabled={lines.length >= 100}
+      {products.map(product => <li key={product.optionId}><button type="button" className="w-full rounded border px-2 py-1 text-left text-sm" disabled={lines.length >= 100}
         onClick={() => setLines(current => {
-          const index = current.findIndex(line => line.catalogItemId === product.id);
-          return index < 0 ? [...current, { catalogItemId: product.id, name: product.name, quantity: 1 }]
+          const index = current.findIndex(line => line.optionId === product.optionId || (!line.optionId && line.catalogItemId === product.id));
+          return index < 0 ? [...current, { catalogItemId: product.id, optionId: product.optionId, name: product.name, quantity: 1 }]
             : current.map((line, i) => i === index ? { ...line, quantity: line.quantity + 1 } : line);
         })}>Add {product.name} · ${product.price.toFixed(2)}</button></li>)}
     </ul>
