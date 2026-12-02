@@ -32,8 +32,13 @@ it("shares one decoration request across catalog, product and checkout without r
       await vi.waitFor(() => expect(client.getQueryData(["holiday-decorations", "customer", null])).toBeDefined());
     });
     expect(container.querySelector("[data-holiday]")?.getAttribute("data-holiday")).toBe("christmas");
-    expect(container.querySelectorAll(".holiday-particle")).toHaveLength(14);
+    expect(container.querySelectorAll(".holiday-particle")).toHaveLength(28);
     expect(container.querySelector(".holiday-layer")?.textContent).toContain("🎄");
+    expect(container.querySelector(".holiday-garland")).not.toBeNull();
+    expect(container.querySelectorAll(".holiday-side")).toHaveLength(2);
+    const positions = [...container.querySelectorAll<HTMLElement>(".holiday-particle")]
+      .map(particle => Number.parseFloat(particle.style.getPropertyValue("--holiday-x")));
+    expect(positions.some(position => position > 40 && position < 60)).toBe(true);
     for (const path of ["/catalog/12", "/cart", "/checkout"]) {
       await act(async () => location.navigate(path));
       expect(container.querySelector("[data-products]")).toBe(grid);
@@ -57,6 +62,7 @@ it("keeps static motifs and omits all animation elements when effects are disabl
     await act(async () => root.render(<HolidayDecorationLayer theme="christmas" animated={false} />));
     expect(container.querySelector(".holiday-layer")?.getAttribute("aria-hidden")).toBe("true");
     expect(container.querySelectorAll(".holiday-corner")).toHaveLength(2);
+    expect(container.querySelectorAll(".holiday-side")).toHaveLength(2);
     expect(container.querySelectorAll(".holiday-particle")).toHaveLength(0);
   } finally {
     await act(async () => root.unmount());

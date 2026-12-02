@@ -126,15 +126,15 @@ function AuthBrandWrapper({ children, registration = false }: { children: ReactN
   );
 }
 
-function SignInPage() {
+function SignInPage({ orderId }: { orderId?: string }) {
   return (
     <AuthBrandWrapper>
       <SignIn
         appearance={luciferAuthAppearance}
         routing="path"
-        path={`${basePath}/sign-in`}
+        path={orderId ? `${basePath}/pay/${orderId}` : `${basePath}/sign-in`}
         signUpUrl={`${basePath}/sign-up`}
-        forceRedirectUrl={`${basePath}/catalog`}
+        forceRedirectUrl={orderId ? `${basePath}/orders/${orderId}` : `${basePath}/catalog`}
       />
     </AuthBrandWrapper>
   );
@@ -627,7 +627,11 @@ function Router() {
       <Route path="/" component={HomeRedirect} />
       <Route path="/terms-of-service" component={Terms} />
       <Route path="/privacy" component={Privacy} />
-      <Route path="/sign-in/*?" component={SignInPage} />
+      <Route path="/sign-in/*?"><SignInPage /></Route>
+      <Route path="/pay/:id/*?">{({ id }) => /^[1-9]\d{0,9}$/.test(id) ? <>
+        <Show when="signed-in"><Redirect to={`/orders/${id}`} /></Show>
+        <Show when="signed-out"><SignInPage orderId={id} /></Show>
+      </> : <Redirect to="/catalog" />}</Route>
       <Route path="/sign-up/*?" component={SignUpPage} />
       <Route path="/waitlist/*?" component={WaitlistPage} />
       <Route path="/catalog">

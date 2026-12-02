@@ -28,6 +28,7 @@ const makeChain = (resolved: unknown[]): Record<string, unknown> => {
   const promise = Promise.resolve(resolved) as unknown as Record<string, unknown>;
   promise.limit = () => Promise.resolve(resolved);
   promise.orderBy = () => Promise.resolve(resolved);
+  promise.innerJoin = vi.fn(() => makeChain(resolved));
   promise.where = vi.fn(() => makeChain(resolved));
   promise.from = vi.fn(() => makeChain(resolved));
   return promise;
@@ -60,6 +61,7 @@ vi.mock("@workspace/db", () => {
   const db = {
     execute: vi.fn(() => Promise.resolve()),
     select: vi.fn(),
+    selectDistinctOn: vi.fn(),
     insert: vi.fn(() => ({
       values: vi.fn(() => ({ returning: () => Promise.resolve([]) })),
     })),
@@ -85,6 +87,8 @@ vi.mock("@workspace/db", () => {
     csrBoxesTable,
     inventoryLocationsTable,
     inventoryBalancesTable,
+    nonCatalogInventoryItemsTable: cols(["id", "name", "parLevel", "tenantId", "isActive"]),
+    nonCatalogInventoryBalancesTable: cols(["itemId", "locationId", "quantityOnHand", "tenantId"]),
   };
 });
 
@@ -118,7 +122,7 @@ vi.mock("../../lib/inventoryBalances", () => ({
     }],
     locations: [
       { id: 1, name: "Backstock", type: "backstock", csrBoxId: null, displayOrder: 1 },
-      { id: 2, name: "Storefront", type: "storefront", csrBoxId: null, displayOrder: 2 },
+      { id: 2, name: "Storefront", type: "storefront", csrBoxId: 8, displayOrder: 2 },
     ],
   }),
 }));
@@ -190,6 +194,48 @@ beforeEach(() => {
     process.env.MYORDER_OWNER_CLERK_ID = "test-owner";
   vi.clearAllMocks();
   mockUserId = "admin-clerk-id";
+});
+
+describe("GET /api/admin/inventory/location-report", () => {
+  const url = "/api/admin/inventory/location-report";
+  beforeEach(() => {
+    configureDb([
+      [{ id: 7, name: "Tape", par: "4" }],
+      [{ itemId: 7, locationId: 2, quantity: "0" }],
+    ]);
+    vi.mocked(db.selectDistinctOn).mockImplementation(() => makeChain([{ boxId: 8, firstName: "Jamie", lastName: "Lee" }]) as never);
+  });
+
+  it("selects one location with its on-hand, PAR, supplies, and latest CSR projection", async () => {
+    const response = await supertest(buildApp(inventoryRouter)).get(`${url}?locationId=2`).expect(200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect(response.body.locations).toEqual([{
+      name: "Storefront",
+      lastCsr: "Jamie Lee",
+      inventory: [{ number: 1, name: "Item A", quantity: 3, par: 1 }],
+      operational: [{ number: 7, name: "Tape", quantity: "0", par: "4" }],
+    }]);
+    expect(Number.isNaN(Date.parse(response.body.generatedAt))).toBe(false);
+  });
+
+  it("returns all scoped locations when no location is selected", async () => {
+    const response = await supertest(buildApp(inventoryRouter)).get(url).expect(200);
+    expect(response.body.locations.map((location: { name: string }) => location.name)).toEqual(["Backstock", "Storefront"]);
+    expect(response.body.locations[0].lastCsr).toBeNull();
+  });
+
+  it("rejects an unknown location", async () => {
+    await supertest(buildApp(inventoryRouter)).get(`${url}?locationId=999`).expect(404);
+  });
+
+  it("rejects a client-supplied tenant override", async () => {
+    await supertest(buildApp(inventoryRouter)).get(`${url}?tenantId=2`).expect(403);
+  });
+
+  it("requires authentication", async () => {
+    mockUserId = null;
+    await supertest(buildApp(inventoryRouter)).get(url).expect(401);
+  });
 });
 
 describe("GET /api/admin/inventory — JSON contract", () => {

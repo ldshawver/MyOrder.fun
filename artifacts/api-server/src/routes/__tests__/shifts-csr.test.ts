@@ -30,7 +30,8 @@ const thenableChain = (resolved: unknown[]): Record<string, unknown> => {
   const obj = promise as unknown as Record<string, unknown>;
   obj.for = () => thenableChain(resolved);
   obj.limit = () => Promise.resolve(resolved);
-  obj.orderBy = () => Promise.resolve(resolved);
+  obj.orderBy = () => thenableChain(resolved);
+  obj.groupBy = () => thenableChain(resolved);
   obj.where = vi.fn(() => thenableChain(resolved));
   obj.from = vi.fn(() => thenableChain(resolved));
   return obj;
@@ -54,6 +55,7 @@ vi.mock("@workspace/db", () => {
   const csrBoxesTable = { id: "id_col", tenantId: "tenantId_col", slug: "slug_col", label: "label_col", isActive: "isActive_col", displayOrder: "displayOrder_col" };
   const inventoryLocationsTable = { id: "id_col", tenantId: "tenantId_col", name: "name_col", type: "type_col", isActive: "isActive_col", displayOrder: "displayOrder_col" };
   const inventoryBalancesTable = { id: "id_col", tenantId: "tenantId_col", productId: "productId_col", locationId: "locationId_col", quantityOnHand: "quantityOnHand_col", inventoryKind: "inventoryKind_col", quarantineStatus: "quarantineStatus_col", quarantineReason: "quarantineReason_col" };
+  const inventoryReservationsTable = { catalogItemId: "item_col", locationId: "location_col", quantity: "qty_col", status: "status_col" };
   const adminSettingsTable = {};
   const generalQueueCashSessionsTable = { id: "session-id", tenantId: "session-tenant", status: "session-status" };
   const cashLedgerEntriesTable = { tenantId: "tenantId_col", shiftId: "shiftId_col", entryType: "entryType_col", amount: "amount_col" };
@@ -88,7 +90,7 @@ vi.mock("@workspace/db", () => {
     delete: vi.fn(),
   };
 
-  return { db, usersTable, labTechShiftsTable, shiftInventoryItemsTable, inventoryTemplatesTable, catalogItemsTable, ordersTable, orderItemsTable, auditLogsTable, csrBoxesTable, inventoryLocationsTable, inventoryBalancesTable, adminSettingsTable, cashLedgerEntriesTable, generalQueueCashSessionsTable };
+  return { db, usersTable, labTechShiftsTable, shiftInventoryItemsTable, inventoryTemplatesTable, catalogItemsTable, ordersTable, orderItemsTable, auditLogsTable, csrBoxesTable, inventoryLocationsTable, inventoryBalancesTable, inventoryReservationsTable, adminSettingsTable, cashLedgerEntriesTable, generalQueueCashSessionsTable };
 });
 
 vi.mock("drizzle-orm", () => ({
@@ -105,8 +107,14 @@ vi.mock("../../lib/logger", () => ({
   logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn(), child: vi.fn(() => ({ info: vi.fn(), error: vi.fn() })) },
 }));
 
-import { db, csrBoxesTable, generalQueueCashSessionsTable } from "@workspace/db";
+import { db, csrBoxesTable, generalQueueCashSessionsTable, inventoryTemplatesTable, inventoryLocationsTable, inventoryBalancesTable, inventoryReservationsTable, catalogItemsTable, labTechShiftsTable, shiftInventoryItemsTable } from "@workspace/db";
 import shiftsRouter from "../shifts";
+import { transferInventory } from "../../lib/inventoryMovementLedger";
+
+vi.mock("../../lib/inventoryMovementLedger", async importOriginal => ({
+  ...await importOriginal<typeof import("../../lib/inventoryMovementLedger")>(),
+  transferInventory: vi.fn(),
+}));
 
 function makeUser(role: string, status: string = "pending", isActive = true, tenantId: number | null = 1) {
   return { id: 50, clerkId: "csr-clerk-id", email: "csr@example.com", firstName: "Marek", lastName: "C", role, status, isActive, tenantId, approvedByClerkId: status === "approved" ? "configured_owner" : null, approvedAt: status === "approved" ? new Date() : null };
@@ -169,6 +177,89 @@ describe("Shifts: CSR / sales_rep / lab_tech can operate", () => {
     const res = await supertest(buildApp()).post("/api/shifts/clock-in").send({ boxAssignmentId: "sales-box-1", setup: { wifiReady: true, printerReady: true, locationReady: true } });
     expect(res.status).toBe(201);
     expect(res.body.shift).toBeDefined();
+  });
+
+  function configureOpeningStock(reserved = "0") {
+    const user = makeUser("csr", "approved");
+    let first = true;
+    vi.mocked(db.select).mockImplementation(() => {
+      if (first) {
+        first = false;
+        return makeChain([user]) as never;
+      }
+      return {
+        from: (table: unknown) => {
+          if (table === csrBoxesTable) return makeChain([{ id: 2, slug: "sales-box-1" }]);
+          if (table === inventoryTemplatesTable) return makeChain([{ id: 14, rowType: "item", catalogItemId: 31, itemName: "Widget" }]);
+          if (table === catalogItemsTable) return makeChain([{ id: 31 }]);
+          if (table === inventoryLocationsTable) return makeChain([
+            { id: 3, type: "csr_box", csrBoxId: 2 }, { id: 6, type: "backstock" },
+          ]);
+          if (table === inventoryBalancesTable) return makeChain([
+            { locationId: 3, productId: 31, quantityOnHand: "5", inventoryKind: "sellable_catalog", isSellable: true },
+            { locationId: 6, productId: 31, quantityOnHand: "10", inventoryKind: "sellable_catalog", isSellable: true },
+          ]);
+          if (table === inventoryReservationsTable) return makeChain([{ locationId: 6, itemId: 31, quantity: reserved }]);
+          return makeChain([]);
+        },
+      } as never;
+    });
+  }
+
+  const openingRequest = (quantityStart: number, reconciliationLocationId = 6) => ({
+    boxAssignmentId: "sales-box-1", cashBankStart: 42.75, reconciliationLocationId,
+    inventorySnapshot: [{ templateItemId: 14, quantityStart }],
+    setup: { wifiReady: true, printerReady: true, locationReady: true, inventoryConfirmed: true },
+  });
+
+  it.each([[7, 6, 3], [3, 3, 6]])("reconciles a count of %i in the same transaction as opening cash and inventory", async (count, source, destination) => {
+    configureOpeningStock();
+    vi.mocked(transferInventory).mockResolvedValue({
+      in: { postQuantity: String(count) },
+      out: { postQuantity: String(count) },
+    } as Awaited<ReturnType<typeof transferInventory>>);
+    const res = await supertest(buildApp()).post("/api/shifts/clock-in").send(openingRequest(count));
+    expect(res.status, JSON.stringify(res.body)).toBe(201);
+    expect(transferInventory).toHaveBeenCalledWith(db, expect.objectContaining({
+      tenantId: 1, sourceLocationId: source, destinationLocationId: destination,
+      quantity: "2.000000", sourceType: "shift_opening_count", sourceId: "999",
+    }));
+    const insertCalls = vi.mocked(db.insert).mock.calls;
+    const insertResults = vi.mocked(db.insert).mock.results;
+    const valuesFor = (table: unknown) => insertResults[insertCalls.findIndex(([target]) => target === table)]?.value.values;
+    expect(valuesFor(labTechShiftsTable)).toHaveBeenCalledWith(expect.objectContaining({ cashBankStart: "42.75" }));
+    expect(valuesFor(shiftInventoryItemsTable)).toHaveBeenCalledWith([expect.objectContaining({ quantityStart: String(count) })]);
+  });
+
+  it("rejects a transfer that would consume reserved stock before writing the shift snapshot", async () => {
+    configureOpeningStock("9");
+    const res = await supertest(buildApp()).post("/api/shifts/clock-in").send(openingRequest(7));
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/unreserved stock/i);
+    expect(transferInventory).not.toHaveBeenCalled();
+    expect(db.insert).not.toHaveBeenCalledWith(shiftInventoryItemsTable);
+  });
+
+  it("rejects reconciliation locations outside the tenant's active backstock and storefront", async () => {
+    configureOpeningStock();
+    const res = await supertest(buildApp()).post("/api/shifts/clock-in").send(openingRequest(7, 999));
+    expect(res.status).toBe(422);
+    expect(transferInventory).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { setup: { cashStorage: "safe" } },
+    { cashBankStart: -1 },
+    { cashBankStart: 1.001 },
+    { inventorySnapshot: [{ templateItemId: 1, quantityStart: -1 }] },
+  ])("rejects invalid cash storage or opening counts before creating the shift", async (input) => {
+    configureDb({ user: makeUser("customer_service_rep", "approved"), emptyThirdSelect: true });
+    const res = await supertest(buildApp()).post("/api/shifts/clock-in").send({
+      boxAssignmentId: "sales-box-1",
+      setup: { wifiReady: true, printerReady: true, locationReady: true },
+      ...input,
+    });
+    expect(res.status).toBe(422);
   });
 
   it("requires reconciliation of open General Queue cash before clock-in", async () => {

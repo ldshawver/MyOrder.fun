@@ -4,7 +4,7 @@
  * Verifies:
  *  - GET /api/users/me returns the current user record (with avatarUrl).
  *  - PATCH /api/users/me updates permitted fields and email-bound image uploads.
- *  - PATCH mirrors name + phone to Clerk via clerkClient.users.updateUser.
+ *  - PATCH mirrors names to Clerk and stores contact phone in MyOrder via clerkClient.users.updateUser.
  *  - PATCH rejects direct URLs and image data supplied by the browser.
  *  - PATCH rejects invalid phone with HTTP 400 (JSON error body).
  *  - PATCH rejects protected and unknown fields.
@@ -214,7 +214,7 @@ describe("GET /api/users/me", () => {
 });
 
 describe("PATCH /api/users/me", () => {
-  it("updates name + phone and mirrors them to Clerk via updateUser", async () => {
+  it("updates name and phone locally and mirrors only names to Clerk", async () => {
     seedUser();
     const res = await supertest(buildApp())
       .patch("/api/users/me")
@@ -235,11 +235,7 @@ describe("PATCH /api/users/me", () => {
 
     expect(clerkClient.users.updateUser).toHaveBeenCalledWith(
       "user-clerk-id",
-      expect.objectContaining({
-        firstName: "Newfirst",
-        lastName: "Newlast",
-        phoneNumber: ["+1 555 333 4444"],
-      }),
+      { firstName: "Newfirst", lastName: "Newlast" },
     );
   });
 
@@ -345,10 +341,7 @@ describe("PATCH /api/users/me", () => {
     expect(res.status).toBe(200);
     expect(dbState.users[0].contactPhone).toBeNull();
     // Phone still mirrored (with empty array meaning "clear")
-    expect(clerkClient.users.updateUser).toHaveBeenCalledWith(
-      "user-clerk-id",
-      expect.objectContaining({ phoneNumber: [] }),
-    );
+    expect(clerkClient.users.updateUser).not.toHaveBeenCalled();
   });
 
   it("rejects direct avatar URLs and data URIs", async () => {

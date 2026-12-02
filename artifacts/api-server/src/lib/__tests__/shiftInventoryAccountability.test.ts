@@ -29,7 +29,7 @@ describe("shift inventory accountability", () => {
     ]);
   });
 
-  it("defers only the selected missing and recognized legacy counts while retaining verified shortages", () => {
+  it("defers only the selected missing and invalid counts while retaining verified shortages", () => {
     const result = calculateShiftInventoryAccountability([
       row(),
       row({ shiftInventoryItemId: 8, countedQuantity: null }),
@@ -38,16 +38,25 @@ describe("shift inventory accountability", () => {
     expect(inventoryExceptionMatches(result.blockers, new Set([8, 9]), new Set([9]))).toBe(true);
     expect(inventoryExceptionMatches(result.blockers, new Set([8]), new Set([9]))).toBe(false);
     expect(inventoryExceptionMatches(result.blockers, new Set([7, 9]), new Set([9]))).toBe(false);
-    expect(inventoryExceptionMatches(result.blockers, new Set([8, 9]), new Set())).toBe(false);
+    expect(inventoryExceptionMatches(result.blockers, new Set([8, 9]), new Set())).toBe(true);
     expect(result.lines.map(line => line.shiftInventoryItemId)).toEqual([7]);
     expect(result.total).toBe("30.00");
   });
 
-  it("keeps catalogue and ledger discrepancies blocked during count deferral", () => {
-    for (const overrides of [{ catalogItemId: null }, { openingQuantity: "0" }, { retailPrice: "0" }]) {
+  it("keeps missing catalogue links and prices blocked during deferral", () => {
+    for (const overrides of [{ catalogItemId: null }, { retailPrice: "0" }]) {
       const result = calculateShiftInventoryAccountability([row(overrides)]);
       expect(inventoryExceptionMatches(result.blockers, new Set([7]), new Set([7]))).toBe(false);
     }
+  });
+
+  it("allows the supervisor to defer a ledger discrepancy without charging a shortage", () => {
+    const result = calculateShiftInventoryAccountability([row({ openingQuantity: "0" })]);
+    expect(result.blockers).toMatchObject([{ code: "NEGATIVE_EXPECTED_INVENTORY" }]);
+    expect(inventoryExceptionMatches(result.blockers, new Set([7]), new Set())).toBe(true);
+    expect(inventoryExceptionMatches(result.blockers, new Set(), new Set())).toBe(false);
+    expect(result.lines).toEqual([]);
+    expect(result.total).toBe("0.00");
   });
 
   it("accepts exact signed movement quantities at the PostgreSQL ledger scale", () => {

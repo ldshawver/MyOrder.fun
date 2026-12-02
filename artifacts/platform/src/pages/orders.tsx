@@ -1,3 +1,4 @@
+import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@clerk/react";
@@ -281,6 +282,7 @@ export default function Orders() {
                     <PaymentBadge status={order.paymentStatus} />
                   </div>
                 </div>
+                  <OrderCardDetails order={order} />
                 </Link>
                 {uber && order.deliveryFee != null && <p className="mt-2 text-xs text-muted-foreground">Uber fee in order total: ${order.deliveryFee.toFixed(2)}</p>}
                 {uber && <OrderCourier orderId={order.id} busy={actioningOrderId !== null} request={
