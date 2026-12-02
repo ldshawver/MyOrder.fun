@@ -64,7 +64,7 @@ test("unknown, missing, reordered and fabricated historical rows fail", () => {
   assert.throws(() => validateAppliedLineage(local, fabricatedId));
 });
 
-test("49-row staging permits only the ordered 0077 through 0090 continuation", () => {
+test("49-row staging permits only the ordered 0077 through 0091 continuation", () => {
   const before = [...staging];
   for (const index of [39, 40, 41, 42, 46, 47, 48, 49, 50]) {
     before.push({ id: before.length + 1, hash: local[index].hash, created_at: String(local[index].when) });
@@ -73,7 +73,7 @@ test("49-row staging permits only the ordered 0077 through 0090 continuation", (
   const verified = validateAppliedLineage(local, before);
   const pending = local.map((_: unknown, index: number) => index)
     .filter((index: number) => !verified.appliedJournalIndices.has(index));
-  assert.deepEqual(pending, [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64]);
+  assert.deepEqual(pending, [51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65]);
   assert.equal(local[51].tag, "0077_catalogue_inventory_reconciliation");
   assert.equal(local[52].tag, "0078_inventory_history_baseline_repair");
   assert.equal(local[53].tag, "0079_verified_zero_opening_counts");
