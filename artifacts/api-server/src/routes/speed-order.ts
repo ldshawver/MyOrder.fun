@@ -1,6 +1,7 @@
+import { speedOrderGuestClerkId } from "../lib/speedOrderGuest";
 import { Router, type IRouter } from "express";
 import { and, asc, eq, gt, ilike, inArray, or, sql } from "drizzle-orm";
-import { catalogItemsTable, db, tenantsTable, usersTable } from "@workspace/db";
+import { adminSettingsTable, catalogItemsTable, db, tenantsTable, usersTable } from "@workspace/db";
 import { requireAuth, loadDbUser, requireDbUser, requireApproved, writeAuditLog } from "../lib/auth";
 import { publicCatalogEligibility } from "../lib/catalogEligibility";
 import { logger } from "../lib/logger";
@@ -122,6 +123,34 @@ router.get("/speed-order/catalog", requirePermission("speed_order.pin"), async (
  * ownership; the later shared checkout call must still bind its capability to
  * the selected member rather than to the CSR actor.
  */
+router.post("/speed-order/guest", requirePermission("speed_order.use"), async (req, res): Promise<void> => {
+  const tenantId = req.authorizedTenantId!;
+  if (!(await hasPermission(req.dbUser!, "customers.view", tenantId))) {
+    res.status(403).json({ error: "Forbidden" });
+    return;
+  }
+  const [terms] = await db.select({ text: adminSettingsTable.customerDisclaimerText, version: adminSettingsTable.customerDisclaimerVersion })
+    .from(adminSettingsTable).where(eq(adminSettingsTable.tenantId, tenantId)).limit(1);
+  if (!terms?.text?.trim()) {
+    res.status(409).json({ error: "Guest ordering requires current customer terms." });
+    return;
+  }
+  const clerkId = speedOrderGuestClerkId(tenantId);
+  await db.insert(usersTable).values({ clerkId, tenantId, firstName: "Guest", role: "user", status: "approved" })
+    .onConflictDoNothing({ target: usersTable.clerkId });
+  const [guest] = await db.select({ id: usersTable.id }).from(usersTable).where(and(
+    eq(usersTable.clerkId, clerkId), eq(usersTable.tenantId, tenantId),
+    eq(usersTable.status, "approved"), eq(usersTable.isActive, true),
+    eq(usersTable.role, "user"), eq(usersTable.isCurrentEmployee, false),
+    sql`${usersTable.email} IS NULL`,
+  )).limit(1);
+  if (!guest) {
+    res.status(409).json({ error: "Guest ordering is unavailable for this location." });
+    return;
+  }
+  res.set("Cache-Control", "no-store").json({ id: guest.id, name: "Guest", terms: { text: terms.text, version: terms.version ?? 1 } });
+});
+
 router.get("/speed-order/members", requirePermission("speed_order.use"), async (req, res): Promise<void> => {
   const tenantId = req.authorizedTenantId!;
   if (!(await hasPermission(req.dbUser!, "customers.view", tenantId))) {
@@ -140,6 +169,7 @@ router.get("/speed-order/members", requirePermission("speed_order.use"), async (
       eq(usersTable.tenantId, tenantId),
       eq(usersTable.status, "approved"),
       eq(usersTable.isActive, true),
+      sql`${usersTable.clerkId} <> ${speedOrderGuestClerkId(tenantId)}`,
       sql`lower(${usersTable.role}) IN ('user', 'customer')`,
       query ? or(ilike(usersTable.firstName, pattern), ilike(usersTable.lastName, pattern), ilike(usersTable.email, pattern)) : undefined,
     ))

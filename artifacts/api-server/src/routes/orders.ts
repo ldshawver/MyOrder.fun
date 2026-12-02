@@ -1,5 +1,6 @@
 import { sendOrderStatusSmsEmailIfAllowed, shouldSendNotificationChannel } from "../lib/notificationPrefs";
 import { CorrectionContext, OrderCorrectionError, assertUnpaidCorrection, assertNoCollectionRecords, prepareOrderCorrection, finishOrderCorrection, searchOrderCorrectionProducts, type OrderCorrectionContext } from "../lib/orderCorrections";
+import { speedOrderGuestClerkId } from "../lib/speedOrderGuest";
 import { hasClockedInCsrShift, lockQueueOperatingMode } from "../lib/queueOperatingMode";
 import { Router, type IRouter, type NextFunction, type Request, type Response } from "express";
 import { eq, and, desc, lt, gt, isNotNull, isNull, notInArray, or, sql, inArray } from "drizzle-orm";
@@ -361,12 +362,32 @@ async function resolveSpeedOrderMember(req: Request, res: Response, next: NextFu
       ? undefined : sql`lower(${usersTable.role}) IN ('user', 'customer')`,
   )).limit(1);
   if (!member) { res.status(404).json({ error: "Eligible member not found" }); return; }
+  if (member.clerkId === speedOrderGuestClerkId(tenantId)) {
+    const pickupRead = req.method === "GET" && req.path === "/orders/pickup-availability";
+    const convert = req.method === "POST" && req.path === "/cart/convert";
+    const quote = req.method === "POST" && req.path === "/checkout/quote"
+      && req.body?.paymentMethod === "cash" && req.body?.deliveryMethod === "pickup";
+    const order = req.method === "POST" && req.path === "/orders"
+      && req.body?.selectedPaymentMethod === "cash" && req.body?.paymentMethod === "cash"
+      && (req.body?.deliveryMethod ?? "pickup") === "pickup"
+      && req.body?.checkoutConfirmation?.paymentMethod === "cash"
+      && (req.body?.checkoutConfirmation?.customerCreditAmount ?? 0) === 0;
+    if (member.email || member.isCurrentEmployee || !(pickupRead || convert || quote || order)) {
+      res.status(422).json({ error: "Speed Order Guest supports cash pickup only" });
+      return;
+    }
+  }
   speedOrderStaffActors.set(req, staff);
   req.dbUser = member;
   next();
 }
 
 function requireOrderRouteApproval(req: Request, res: Response, next: NextFunction): void {
+  const actor = req.dbUser;
+  if (actor?.tenantId && actor.clerkId === speedOrderGuestClerkId(actor.tenantId) && speedOrderStaffActors.has(req)) {
+    next();
+    return;
+  }
   const customerOrderRead = req.method === "GET"
     && normalizeRole(req.dbUser?.role ?? "") === "user"
     && /^\/orders(?:\/[1-9]\d*(?:\/(?:stage|notes))?)?\/?$/.test(req.path);
@@ -1236,10 +1257,26 @@ router.get("/orders", async (req, res): Promise<void> => {
   res.json(ListOrdersResponse.parse({ orders: orderObjs, total, page, limit }));
 });
 
-// Keep the server input allowlist explicit: generated response schemas may
-// intentionally strip fields, but checkout input must reject them.
+const requireMemberDisclaimer = requireCurrentCustomerDisclaimerAcceptance("orders.create");
+async function requireSpeedOrderDisclaimer(req: Request, res: Response, next: NextFunction): Promise<void> {
+  const actor = req.dbUser;
+  if (!actor?.tenantId || actor.clerkId !== speedOrderGuestClerkId(actor.tenantId) || !speedOrderStaffActors.has(req)) {
+    await requireMemberDisclaimer(req, res, next);
+    return;
+  }
+  const [terms] = await db.select({ version: adminSettingsTable.customerDisclaimerVersion, text: adminSettingsTable.customerDisclaimerText })
+    .from(adminSettingsTable).where(eq(adminSettingsTable.tenantId, actor.tenantId)).limit(1);
+  if (!terms?.text?.trim() || req.get("x-speed-order-guest-terms-version") !== String(terms.version ?? 1)
+    || req.body?.checkoutConfirmation?.acceptedAllSalesFinal !== true) {
+    res.status(428).json({ error: "Review and accept the current customer terms for this Guest order. Select Guest again to refresh the terms." });
+    return;
+  }
+  res.locals.speedOrderGuestTermsVersion = terms.version ?? 1;
+  next();
+}
+
 // POST /api/orders
-router.post("/orders", requireCurrentCustomerDisclaimerAcceptance("orders.create"), async (req, res): Promise<void> => {
+router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<void> => {
   const StrictCreateOrderRequest = CreateOrderBody.extend({
     checkoutConfirmation: CreateOrderBody.shape.checkoutConfirmation.unwrap().strict().optional(),
   }).strict();
@@ -1477,7 +1514,8 @@ router.post("/orders", requireCurrentCustomerDisclaimerAcceptance("orders.create
   const clientDeliveryQuote = body.data.deliveryQuote ?? null;
   const explicitDeliveryMethod = requestedDeliveryMethod;
   const isCsrDelivery = explicitDeliveryMethod === "csr_delivery";
-  const orderType = resolveOrderType(body.data.orderType, isCsrDelivery);
+  const isSpeedOrderGuest = actor.clerkId === speedOrderGuestClerkId(req.authorizedTenantId!) && speedOrderStaffActors.has(req);
+  const orderType = isSpeedOrderGuest ? "WALK_IN" : resolveOrderType(body.data.orderType, isCsrDelivery);
 
   const csrDeliveryDistanceMiles = Number((body.data as { csrDeliveryDistanceMiles?: unknown }).csrDeliveryDistanceMiles ?? 0);
   if (isCsrDelivery && (!Number.isFinite(csrDeliveryDistanceMiles) || csrDeliveryDistanceMiles < 0 || csrDeliveryDistanceMiles > 2)) {
@@ -2203,7 +2241,7 @@ router.post("/orders", requireCurrentCustomerDisclaimerAcceptance("orders.create
       action: "SPEED_ORDER_CREATED",
       resourceType: "order",
       resourceId: String(order.id),
-      metadata: { customerId: actor.id, total: finalTotal, itemCount: normalizedLines.length, paymentMethod: tender, deliveryMethod: requestedDeliveryMethod },
+      metadata: { customerId: actor.id, total: finalTotal, itemCount: normalizedLines.length, paymentMethod: tender, deliveryMethod: requestedDeliveryMethod, ...(isSpeedOrderGuest ? { guestTermsVersion: res.locals.speedOrderGuestTermsVersion } : {}) },
       ipAddress: req.ip,
     });
   }
