@@ -17,7 +17,8 @@ describe("CSR Orders card layout", () => {
   });
 
   it("loads the plural CSR workspace from the staff-only queue API and keeps actions server-authorized", () => {
-    expect(source).toContain('fetch("/api/shift-queue/orders"');
+    expect(source).toContain('"/api/shift-queue/orders"');
+    expect(source).toContain("/api/admin/orders/payment-review?limit=50");
     expect(source).toContain("staffFulfillmentAction(order.id");
     expect(source).toContain('Awaiting verified payment — not available for fulfillment.');
   });

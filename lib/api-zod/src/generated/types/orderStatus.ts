@@ -26,4 +26,5 @@ export const OrderStatus = {
   archived: 'archived',
   refunded: 'refunded',
   reconciliation_required: 'reconciliation_required',
+  closed_for_payment_review: 'closed_for_payment_review',
 } as const;

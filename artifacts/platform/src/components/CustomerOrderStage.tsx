@@ -148,6 +148,7 @@ export function CustomerOrderStage({ order }: { order: StageOrder }) {
   const specialNotes = withoutGeneralQueueNote(stage ? stage.specialNotes : order.notes);
   const pickupInstructions = withoutGeneralQueueNote(stage?.pickupInstructions);
 
+  if (order.status === "closed_for_payment_review") return <section role="status" className="rounded-xl border p-4">Closed for payment review. Payment remains unresolved; contact the store about this order.</section>;
   return (
     <section className="stage-aurora relative overflow-hidden rounded-3xl border border-primary/30 p-5 sm:p-8" data-testid="customer-hourglass-panel">
       <style>{`

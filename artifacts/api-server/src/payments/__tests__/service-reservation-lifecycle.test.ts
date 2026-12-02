@@ -264,3 +264,39 @@ describe("payment attempt and inventory lifecycle", () => {
     expect(provider.captureOrder).not.toHaveBeenCalled();
   });
 });
+
+
+describe("payment-review closure preserves financial evidence", () => {
+  it("blocks checkout creation, capture and buyer cancellation before any provider action", async () => {
+    testOrder.status = "closed_for_payment_review";
+    state.attempts.push({ id: 1, tenantId: 2, orderId: 4, providerOrderId: "P-1", providerEnvironment: "sandbox", state: "approved", requestedAmount: "12.00", requestedCurrency: "USD" });
+    const before = structuredClone(state.attempts);
+    const provider = { createOrder: vi.fn(), captureOrder: vi.fn(), getOrder: vi.fn() };
+    const service = new PaymentService(config, provider as never);
+    await expect(service.create(input)).rejects.toMatchObject({ code: "INVALID_ORDER_STATE" });
+    await expect(service.capture({ ...input, attemptId: 1, finalize: vi.fn() })).rejects.toMatchObject({ code: "INVALID_ORDER_STATE" });
+    await expect(service.cancelBuyerCheckout({ ...input, attemptId: 1, actorUserId: 9 })).rejects.toMatchObject({ code: "ORDER_CLOSED_FOR_REVIEW" });
+    expect(provider.createOrder).not.toHaveBeenCalled();
+    expect(provider.captureOrder).not.toHaveBeenCalled();
+    expect(provider.getOrder).not.toHaveBeenCalled();
+    expect(state.attempts).toEqual(before);
+    expect(state.released).not.toHaveBeenCalled();
+    expect(state.reserved).not.toHaveBeenCalled();
+  });
+  it.each(["APPROVED", "COMPLETED", "VOIDED"])("keeps reconciliation read-only after late provider %s", async status => {
+    testOrder.status = "closed_for_payment_review";
+    state.attempts.push({ id: 1, tenantId: 2, orderId: 4, providerOrderId: "P-1", state: "reconciliation_required", requestedAmount: "12.00", requestedCurrency: "USD" });
+    const before = structuredClone(state.attempts);
+    const finalize = vi.fn();
+    const provider = { getOrder: vi.fn(async () => ({ id: "P-1", status, amount: { value: "12.00", currency: "USD" }, capture: status === "COMPLETED" ? { status: "COMPLETED", captureId: "C-1" } : null })), getCapture: vi.fn(), captureOrder: vi.fn() };
+    await expect(new PaymentService(config, provider as never).reconcile({ tenantId: 2, orderId: 4, finalize })).resolves.toEqual({ localState: "closed_for_payment_review", providerState: status, recovered: false });
+    expect(testOrder.status).toBe("closed_for_payment_review");
+    expect(state.attempts).toEqual(before);
+    expect(state.captures).toHaveLength(0);
+    expect(finalize).not.toHaveBeenCalled();
+    expect(provider.getCapture).not.toHaveBeenCalled();
+    expect(provider.captureOrder).not.toHaveBeenCalled();
+    expect(state.released).not.toHaveBeenCalled();
+    expect(state.reserved).not.toHaveBeenCalled();
+  });
+});

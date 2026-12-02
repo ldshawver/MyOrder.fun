@@ -1,3 +1,4 @@
+import { isClosedForPaymentReview } from "../lib/paymentReviewClosure";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { db, ordersTable, orderTaxSnapshotsTable, inventoryReservationsTable, paymentAttemptsTable, paymentCapturesTable, paymentRefundsTable, paymentWebhookEventsTable, auditLogsTable, usersTable } from "@workspace/db";
@@ -55,7 +56,7 @@ export class PaymentService {
         && !["paypal", "paypal_card"].includes(order.selectedPaymentMethod ?? "")) {
         throw new PaymentServiceError(409, "TENDER_MISMATCH", "Order was not confirmed for PayPal tender");
       }
-      if (["cancelled", "refunded", "voided", "archived", "completed"].includes(order.status)) throw new PaymentServiceError(409, "INVALID_ORDER_STATE", "Order cannot be paid in its current state");
+      if (["cancelled", "refunded", "voided", "archived", "completed", "closed_for_payment_review"].includes(order.status)) throw new PaymentServiceError(409, "INVALID_ORDER_STATE", "Order cannot be paid in its current state");
       if (!order.checkoutConversionSnapshot || !order.legalDisclaimerAccepted || !order.finalConfirmationAt) throw new PaymentServiceError(422, "CHECKOUT_NOT_VERIFIED", "Checkout conversion and confirmation are required");
       await requireOrderCatalogForSale(tx, order);
 
@@ -161,7 +162,7 @@ export class PaymentService {
       const [attempt] = await tx.select().from(paymentAttemptsTable).where(and(eq(paymentAttemptsTable.id, input.attemptId), eq(paymentAttemptsTable.tenantId, input.tenantId), eq(paymentAttemptsTable.orderId, input.orderId))).limit(1);
       if (!attempt?.providerOrderId) throw new PaymentServiceError(409, "PAYMENT_NOT_READY", "Payment attempt is not ready");
       if (attempt.providerEnvironment !== this.config.environment) throw new PaymentServiceError(409, "PAYMENT_ENVIRONMENT_MISMATCH", "Payment attempt requires its original provider environment");
-      if (["cancelled", "refunded", "voided", "archived", "completed"].includes(order.status)) throw new PaymentServiceError(409, "INVALID_ORDER_STATE", "Order cannot be captured in its current state");
+      if (["cancelled", "refunded", "voided", "archived", "completed", "closed_for_payment_review"].includes(order.status)) throw new PaymentServiceError(409, "INVALID_ORDER_STATE", "Order cannot be captured in its current state");
       if (attempt.state === "failed") throw new PaymentServiceError(409, "PAYMENT_ATTEMPT_FAILED", "Start a new payment attempt");
       if (attempt.state === "reconciliation_required" || attempt.state === "capturing") throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Resolve the capture outcome before retrying");
       const [existingCapture] = await tx.select().from(paymentCapturesTable).where(eq(paymentCapturesTable.paymentAttemptId, attempt.id)).limit(1);
@@ -215,6 +216,7 @@ export class PaymentService {
       if (order.customerId !== input.customerId) throw new PaymentServiceError(403, "ORDER_FORBIDDEN", "Forbidden");
       const [attempt] = await tx.select().from(paymentAttemptsTable).where(and(eq(paymentAttemptsTable.id, input.attemptId), eq(paymentAttemptsTable.tenantId, input.tenantId), eq(paymentAttemptsTable.orderId, input.orderId))).limit(1);
       if (!attempt?.providerOrderId || attempt.providerEnvironment !== this.config.environment) throw new PaymentServiceError(404, "PAYMENT_NOT_FOUND", "Payment attempt not found");
+      if (isClosedForPaymentReview(order)) throw new PaymentServiceError(409, "ORDER_CLOSED_FOR_REVIEW", "This order is closed for payment review");
       if (attempt.state === "cancelled" && order.status === "cancelled") return { status: "cancelled", replayed: true } as const;
       if (order.paymentStatus === "paid" || !["created"].includes(attempt.state)) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Payment cancellation requires reconciliation");
       const [capture] = await tx.select().from(paymentCapturesTable).where(and(eq(paymentCapturesTable.tenantId, input.tenantId), eq(paymentCapturesTable.paymentAttemptId, attempt.id))).limit(1);
@@ -362,6 +364,7 @@ export class PaymentService {
       if (!order || !attempt?.providerOrderId) throw new PaymentServiceError(404, "PAYMENT_NOT_FOUND", "Payment attempt not found");
       const authoritative = await this.provider.getOrder(attempt.providerOrderId);
       if (authoritative.id !== attempt.providerOrderId || !sameMoney(authoritative.amount.value, attempt.requestedAmount) || authoritative.amount.currency !== attempt.requestedCurrency) { await tx.update(paymentAttemptsTable).set({ state: "reconciliation_required", reconciliationState: "manual_review", failureClass: "reconciliation_mismatch" }).where(eq(paymentAttemptsTable.id, attempt.id)); throw new PaymentServiceError(409, "RECONCILIATION_MISMATCH", "Provider state does not match the order"); }
+      if (isClosedForPaymentReview(order)) return { localState: "closed_for_payment_review", providerState: authoritative.capture?.status ?? authoritative.status, recovered: false };
       if (authoritative.capture?.status === "COMPLETED") {
         const capture = await this.provider.getCapture(authoritative.capture.captureId);
         if (capture.orderId !== attempt.providerOrderId || !sameMoney(capture.amount.value, attempt.requestedAmount) || capture.amount.currency !== attempt.requestedCurrency) throw new PaymentServiceError(409, "RECONCILIATION_MISMATCH", "Capture does not match the order");

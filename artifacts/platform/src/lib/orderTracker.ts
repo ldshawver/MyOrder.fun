@@ -8,6 +8,7 @@ export type TrackerOrder = {
 };
 
 export function customerTracker(order: TrackerOrder, serverNowMs: number) {
+  if (order.status === "closed_for_payment_review") return { phase: "payment_review", progress: 0, label: "Closed for payment review", remainingMs: null };
   const state = order.fulfillmentStatus ?? order.status;
   const delivery = order.deliveryMethod === "uber_direct";
   if (["cancelled", "voided", "refunded"].includes(state)) return { phase: "cancelled", progress: 0, label: "Order cancelled", remainingMs: null };

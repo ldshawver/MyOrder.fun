@@ -31,3 +31,10 @@ it("keeps the immediate countdown and honors a real ready status for scheduled o
   expect(renderToStaticMarkup(createElement(CustomerOrderStage, { order: immediate }))).toContain("until ready");
   expect(renderToStaticMarkup(createElement(CustomerOrderStage, { order: ready }))).toContain("Ready now");
 });
+
+it("never promises readiness or shows a countdown for a payment-review closure", () => {
+  const html = renderToStaticMarkup(createElement(CustomerOrderStage, { order: { ...scheduledOrder, status: "closed_for_payment_review" } }));
+  expect(html).toContain("Closed for payment review");
+  expect(html).not.toContain("until ready");
+  expect(html).not.toContain("will be ready for pickup");
+});

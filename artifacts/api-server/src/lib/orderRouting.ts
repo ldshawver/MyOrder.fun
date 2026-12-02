@@ -326,8 +326,8 @@ export async function reassignOrder(orderId: number, tenantId: number, newUserId
     .from(ordersTable)
     .where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId)))
     .limit(1);
-  const TERMINAL_FULFILLMENT = new Set(["ready", "completed", "cancelled", "refunded", "voided", "archived"]);
-  const TERMINAL_STATUS = new Set(["completed", "cancelled", "ready", "delivered", "refunded", "voided", "archived"]);
+  const TERMINAL_FULFILLMENT = new Set(["ready", "completed", "cancelled", "refunded", "voided", "archived", "closed_for_payment_review"]);
+  const TERMINAL_STATUS = new Set(["completed", "cancelled", "ready", "delivered", "refunded", "voided", "archived", "closed_for_payment_review"]);
   const isTerminal =
     TERMINAL_FULFILLMENT.has(existing?.f ?? "") || TERMINAL_STATUS.has(existing?.s ?? "");
   if (!existing) return undefined;
@@ -345,7 +345,7 @@ export async function reassignOrder(orderId: number, tenantId: number, newUserId
   const [updated] = await db
     .update(ordersTable)
     .set(update)
-    .where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId)))
+    .where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId), sql`${ordersTable.status} <> 'closed_for_payment_review'`))
     .returning();
   return updated;
 }

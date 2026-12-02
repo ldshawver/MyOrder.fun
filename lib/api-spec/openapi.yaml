@@ -335,6 +335,65 @@ paths:
                 $ref: "#/components/schemas/CatalogCategoriesResponse"
 
   # ─────────────── ORDERS ───────────────
+  /admin/orders/{id}/close-payment-review:
+    post:
+      operationId: closeOrderForPaymentReview
+      tags: [orders]
+      summary: Close active work while retaining unresolved payment and stock records
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: {type: integer, minimum: 1}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedUpdatedAt, reason, acknowledgeUnresolvedPayment]
+              properties:
+                expectedUpdatedAt: {type: string, format: date-time}
+                reason: {type: string, minLength: 3, maxLength: 500}
+                acknowledgeUnresolvedPayment: {type: boolean, const: true}
+      responses:
+        "200":
+          description: Order closed for review, or an idempotent replay
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Order"}
+        "403": {description: Approved supervisor or admin required}
+        "404": {description: Order outside actor tenant or not found}
+        "409": {description: Stale revision or already settled or closed}
+        "422": {description: Invalid request}
+  /admin/orders/payment-review:
+    get:
+      operationId: listPaymentReviewOrders
+      tags: [orders]
+      summary: Tenant-scoped supervisor archive of payment-review closures
+      parameters:
+        - in: query
+          name: beforeId
+          schema: {type: integer, minimum: 1}
+        - in: query
+          name: limit
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      responses:
+        "200":
+          description: One bounded archive page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [orders, nextBeforeId]
+                properties:
+                  orders:
+                    type: array
+                    items: {$ref: "#/components/schemas/Order"}
+                  nextBeforeId: {type: integer, nullable: true}
+        "403": {description: Approved supervisor or admin required}
+        "422": {description: Invalid pagination}
   /orders:
     get:
       operationId: listOrders
@@ -345,7 +404,7 @@ paths:
           name: status
           schema:
             type: string
-            enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded, reconciliation_required]
+            enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded, reconciliation_required, closed_for_payment_review]
         - in: query
           name: customerId
           schema:
@@ -2096,7 +2155,7 @@ components:
           type: string
         status:
           type: string
-          enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded, reconciliation_required]
+          enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded, reconciliation_required, closed_for_payment_review]
         paymentStatus:
           type: string
           enum: [unpaid, pending, paid, partially_refunded, refunded, failed]

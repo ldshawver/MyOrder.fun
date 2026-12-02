@@ -16,10 +16,10 @@ import { staffFulfillmentAction, staffVisibleFulfillmentState } from "@/lib/staf
 
 type StaffGroup = { id: number; provider: string; method: string; status: string };
 type StaffOrder = Order & { fulfillmentStatus?: string | null; fulfillmentGroups?: StaffGroup[]; acceptedAt?: string | null };
-const canPrepare = (order: StaffOrder) => order.paymentStatus === "paid" ||
-  (order.paymentStatus === "unpaid" && (order.selectedPaymentMethod ?? order.paymentMethod) === "cash");
+const canPrepare = (order: StaffOrder) => order.status !== "closed_for_payment_review" && (order.paymentStatus === "paid" ||
+  (order.paymentStatus === "unpaid" && (order.selectedPaymentMethod ?? order.paymentMethod) === "cash"));
 
-const CLOSED_ORDER_STATES = new Set(["completed", "cancelled", "canceled", "refunded", "voided", "archived", "delivered"]);
+const CLOSED_ORDER_STATES = new Set(["completed", "cancelled", "canceled", "refunded", "voided", "archived", "delivered", "closed_for_payment_review"]);
 
 function CashCloseout({ order, getToken, onClosed }: {
   order: Order; getToken: () => Promise<string | null>; onClosed: () => Promise<void>;
@@ -62,7 +62,7 @@ function StatusBadge({ status }: { status: string }) {
   const cls = `status-${status.toLowerCase()}`;
   return (
     <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold border ${cls} uppercase tracking-wide`}>
-      {status}
+      {status === "closed_for_payment_review" ? "Closed — payment review" : status}
     </span>
   );
 }
@@ -91,6 +91,9 @@ export default function Orders() {
   const userRole = normalizeNotificationRole(user?.role);
   const isCustomer = userRole === "user";
   const isSupervisor = ["global_admin", "admin", "supervisor"].includes(userRole);
+  const [reviewMode, setReviewMode] = useState(false);
+  const [reviewCursor, setReviewCursor] = useState<number | null>(null);
+  const [reviewNextCursor, setReviewNextCursor] = useState<number | null>(null);
   const [staffOrders, setStaffOrders] = useState<StaffOrder[]>([]);
   const [staffLoading, setStaffLoading] = useState(false);
   const [staffError, setStaffError] = useState<string | null>(null);
@@ -101,17 +104,18 @@ export default function Orders() {
     setStaffLoading(true);
     try {
       const token = await getToken();
-      const response = await fetch("/api/shift-queue/orders", { headers: token ? { Authorization: `Bearer ${token}` } : {}, cache: "no-store" });
+      const response = await fetch(reviewMode && isSupervisor ? `/api/admin/orders/payment-review?limit=50${reviewCursor ? `&beforeId=${reviewCursor}` : ""}` : "/api/shift-queue/orders", { headers: token ? { Authorization: `Bearer ${token}` } : {}, cache: "no-store" });
       if (!response.ok) throw new Error(response.status === 403 ? "You are not authorized to view operational orders." : "Could not load operational orders.");
-      const payload = await response.json() as { orders?: StaffOrder[] };
+      const payload = await response.json() as { orders?: StaffOrder[]; nextBeforeId?: number | null };
       setStaffOrders(Array.isArray(payload.orders) ? payload.orders : []);
+      setReviewNextCursor(payload.nextBeforeId ?? null);
       setStaffError(null);
     } catch (error) {
       setStaffError(error instanceof Error ? error.message : "Could not load operational orders.");
     } finally {
       setStaffLoading(false);
     }
-  }, [getToken, isCustomer]);
+  }, [getToken, isCustomer, isSupervisor, reviewMode, reviewCursor]);
 
   useEffect(() => { void refreshStaffOrders(); }, [refreshStaffOrders]);
 
@@ -210,7 +214,7 @@ export default function Orders() {
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl md:text-3xl font-bold tracking-tight" data-testid="text-title">
-            {isCustomer ? "My Orders" : "Orders"}
+            {isCustomer ? "My Orders" : reviewMode ? "Payment review archive" : "Orders"}
           </h1>
           <p className="text-muted-foreground text-sm mt-1">
             {isCustomer
@@ -219,6 +223,12 @@ export default function Orders() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {isSupervisor && <button type="button" className="rounded-xl border px-4 py-3 text-sm" onClick={() => { setReviewMode(!reviewMode); setReviewCursor(null); }}>{reviewMode ? "Active checks" : "Payment review archive"}</button>}
+          {reviewMode && <>
+            <button type="button" className="rounded border px-3 py-2 text-sm" disabled={staffLoading || !reviewCursor} onClick={() => setReviewCursor(null)}>Latest review closures</button>
+            <button type="button" className="rounded border px-3 py-2 text-sm" disabled={staffLoading || !reviewNextCursor} onClick={() => setReviewCursor(reviewNextCursor)}>Older review closures</button>
+          </>}
+
           {canAccessStaffRoute(user?.role) && (
             <Link
               href="/staff/speed-order"
@@ -292,7 +302,7 @@ export default function Orders() {
               const preparing = lifecycle === "in_progress" || lifecycle === "processing";
               const groups = (order as StaffOrder).fulfillmentGroups ?? [];
               const uberGroup = groups.find(group => group.method === "uber_direct");
-              const cashDue = order.paymentStatus === "unpaid" && (order.selectedPaymentMethod ?? order.paymentMethod) === "cash";
+              const cashDue = order.status !== "closed_for_payment_review" && order.paymentStatus === "unpaid" && (order.selectedPaymentMethod ?? order.paymentMethod) === "cash";
               const actionLabel = lifecycle === "ready" ? "Complete" : preparing
                 ? uber ? (cashDue ? "Mark ready for delivery" : "Ready & request Uber")
                   : order.deliveryMethod === "csr_delivery" ? "Ready for delivery" : "Ready for pickup"
@@ -352,7 +362,7 @@ export default function Orders() {
                   <button type="button" className="mt-3 w-full rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground disabled:opacity-60" disabled={actioningOrderId !== null} onClick={() => void advanceOrder(order as Order & { fulfillmentStatus?: string | null })} data-testid={`button-order-action-${order.id}`}>
                     {actioningOrderId === order.id ? "Updating…" : actionLabel}
                   </button>
-                ) : !canPrepare(order) ? (
+                ) : order.status === "closed_for_payment_review" ? <p className="mt-3 text-xs text-amber-300">Closed for payment review. Payment remains unresolved; no fulfillment or payment can be initiated here.</p> : !canPrepare(order) ? (
                   <p className="mt-3 rounded-lg border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200" data-testid={`payment-pending-${order.id}`}>Awaiting verified payment — not available for fulfillment.</p>
                 ) : null}
               </div>
