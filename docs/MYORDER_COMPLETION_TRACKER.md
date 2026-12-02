@@ -656,3 +656,19 @@ Evidence:
 - Added migration 0091: default-zero nonnegative `customer_credit_accounts.amount_owed`; no existing balances are changed and no guessed debts are seeded. Added explicit customer/staff notices and stable retry identities.
 - Local focused account/order tests, API/platform typechecks and lint passed. Broader API run had 1,831 passing tests and one printing connection reset; all 50 affected printing tests passed on rerun. Disposable PostgreSQL and assembled-app gate tests are required in CI before release. Staging and production migration/deployment remain pending; do not describe this as live.
 - PayPal investigation is separate: some captured payments succeeded, some attempts remained CREATED/APPROVED, one provider capture was DECLINED, and multiple old provider references return NOT_FOUND. These do not prove absence of every real-world payment. Found that the unresolved-attempt rejection precedes the intended existing-session resume branch; recovery repair remains pending. Installing SDK v6 alone is not evidence of end-to-end correctness.
+
+
+### PayPal retry/recovery repair (V2.2.16 candidate; not deployed)
+
+- Reproduced the existing-session recovery bug with a behavioral test: a browser retry with a different local request key was rejected before the active-provider-order resume code could execute. The test fails on the prior source and passes on the repair.
+- Resume only a server-owned CREATED attempt whose live provider GET confirms matching ID, amount, currency, environment and no capture. Recheck inventory reservations; reuse the same attempt/provider identity and never issue a second provider-create or capture during recovery. APPROVED, capturing, ambiguous, completed, unavailable or mismatched references remain protected for reconciliation; a 404 never authorizes a new charge.
+- Browser storage failures no longer interrupt provider approval or hide an already-successful capture. Added a DOM approval-to-capture regression with storage blocked. Customer tracking no longer calls unpaid digital orders ready for pickup, even when historical fulfillment state says ready; paid, cash-on-pickup and cancellation behavior stays distinct.
+- These are verified local regression repairs, not a claim that every historical failure has one cause or that SDK v6 end-to-end live/sandbox validation is complete. Store remains closed. No historical payment was retried, charged, marked paid or entered as debt.
+
+
+### V2.2.15 production verification (2026-12-02)
+
+- Source `9c7383d6822ffc8b658c83a80b611da021511dcc` deployed successfully in production workflow `46869584903` after staging migration/deploy `46868580112` and production preflight `46868586125` passed. Owner explicitly authorized migration 0091 on both environments. This supersedes the pending-deployment notes above for customer amounts owed.
+- Fresh production snapshot, snapshot verification, isolated restore rehearsal, migration and physical schema checks passed. Direct read-only verification confirmed 66 journal rows, the non-null numeric amount_owed column defaulting to zero, 50 preserved credit accounts and no seeded debts. Public health returned the exact source. Served assets contained V2.2.15, Customer Credit & Amounts Owed, the server-balance-block code and Closed until further notice.
+- Browser checks using synthetic API data passed negative entry, repayment, stable retry key, indefinite closure wording, mobile width 375 and no page errors. Real PostgreSQL/assembled-app debt tests and the complete source CI passed before release.
+- Production remains closed until the owner authorizes reopening. No historical orders were settled, no PayPal payment was retried and no unsaved debt was invented. PayPal recovery repair remains a separate V2.2.16 candidate.

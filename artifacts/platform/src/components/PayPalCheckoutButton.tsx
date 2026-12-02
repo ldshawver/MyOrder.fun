@@ -79,6 +79,12 @@ type Props = {
 const idempotencyKey = (prefix: string) => `${prefix}:${crypto.randomUUID()}`;
 const pendingKey = "myorder-paypal-v6-pending";
 
+// Browser storage can be unavailable in private/restricted browsing. A storage
+// exception must not interrupt provider approval or hide a successful capture.
+function savePending(value: unknown) { try { sessionStorage.setItem(pendingKey, JSON.stringify(value)); } catch { /* in-memory attempt and server recovery remain available */ } }
+function clearPending() { try { sessionStorage.removeItem(pendingKey); } catch { /* the server is authoritative */ } }
+function readPending(): unknown { try { return JSON.parse(sessionStorage.getItem(pendingKey) ?? "null"); } catch { return null; } }
+
 /**
  * PayPal JavaScript SDK v6 Wallet checkout.  The browser receives only the
  * publishable client ID.  Advanced Card Fields deliberately stay hidden until
@@ -110,7 +116,7 @@ export function PayPalCheckoutButton({ orderId, createOrder, eligibilityAmount, 
     const body = await response.json() as { attemptId?: number; providerOrderId?: string; error?: string };
     if (!response.ok || !body.attemptId || !body.providerOrderId) throw new Error(body.error ?? "Could not create PayPal order");
     attempt.current = { id: body.attemptId, providerOrderId: body.providerOrderId, fundingSource };
-    sessionStorage.setItem(pendingKey, JSON.stringify({ orderId: checkoutOrderId, ...attempt.current }));
+    savePending({ orderId: checkoutOrderId, ...attempt.current });
     return attempt.current;
   }, [authHeaders, resolveInternalOrder]);
   const capture = useCallback(async (providerOrderId: string) => {
@@ -119,7 +125,7 @@ export function PayPalCheckoutButton({ orderId, createOrder, eligibilityAmount, 
     const response = await fetch(`/api/payments/paypal/orders/${checkoutOrderId}/capture`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": `paypal-capture-${checkoutOrderId}-${providerOrderId}`, ...await authHeaders() }, body: JSON.stringify({ attemptId: current.id }) });
     const body = await response.json() as { error?: string };
     if (!response.ok) throw new Error(body.error ?? "PayPal capture requires reconciliation");
-    sessionStorage.removeItem(pendingKey);
+    clearPending();
     setMessage("PayPal payment captured and verified."); onCaptured(checkoutOrderId);
   }, [authHeaders, onCaptured, resolveInternalOrder]);
   const readWalletOrderInfo = useCallback(async (): Promise<WalletOrderInfo> => {
@@ -146,7 +152,7 @@ export function PayPalCheckoutButton({ orderId, createOrder, eligibilityAmount, 
       // The server verifies that PayPal still reports an uncaptured CREATED
       // order before atomically releasing the local reservation and credit.
       const abandonedOrderId = checkoutOrderId;
-      internalOrderId.current = undefined; attempt.current = undefined; sessionStorage.removeItem(pendingKey);
+      internalOrderId.current = undefined; attempt.current = undefined; clearPending();
       onAbandoned?.(abandonedOrderId);
       setMessage("PayPal approval was canceled. Your cart is unchanged and no payment was captured.");
     } catch {
@@ -303,7 +309,7 @@ export function PayPalCheckoutButton({ orderId, createOrder, eligibilityAmount, 
         container?.replaceChildren();
         setWalletEligible(true);
         try {
-          const pending = JSON.parse(sessionStorage.getItem(pendingKey) ?? "null") as { orderId?: number; id?: number; providerOrderId?: string } | null;
+          const pending = readPending() as { orderId?: number; id?: number; providerOrderId?: string } | null;
           if (!pending || !Number.isSafeInteger(pending.orderId) || !Number.isSafeInteger(pending.id) || !/^[A-Za-z0-9_-]{1,150}$/.test(pending.providerOrderId ?? "")) throw new Error("Missing checkout identity");
           internalOrderId.current = pending.orderId; attempt.current = { id: pending.id!, providerOrderId: pending.providerOrderId! };
           await returned.resume();
