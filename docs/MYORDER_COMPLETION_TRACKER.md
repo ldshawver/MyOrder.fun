@@ -689,3 +689,11 @@ Evidence:
 - Review closures leave active queue/delayed work and remain accessible in the supervisor Orders → Payment review archive, with bounded cursor pagination. Customer views show unresolved payment review instead of pickup promises. Existing payment initiation, cash closeout, item correction, reassignment and fulfillment paths reject the closed state. Reconciliation reports provider status without settlement, stock movement or reopening; existing webhook evidence remains available.
 - No new schema migration. No provider charge/refund, receipt/drawer trigger, live-order mutation or deployment performed. Existing reservation expiry rules continue; closure itself neither releases nor consumes stock. Courier/shipping/provider-managed orders and settled payments remain in their supported workflows.
 - Verification and release limitations: see `docs/PAYMENT_REVIEW_CLOSURE.md`. Actual PostgreSQL concurrency/rollback and staging user-flow validation remain release gates, not completed local checks.
+
+
+### V2.2.17 payment-review closure production verification (2026-12-02)
+
+- Source `04f7b7ab28b7a9581f3c8960e14fae32fc17155f`, tree `6750fa5d5a5fe161eccbfb244ee8eb0ef92ab3ab`, deployed successfully in production workflow `46997469308` after source CI `46994930542`, image build `46995586794`, staging `46995320702` and production preflight `46996089369` passed. This supersedes the local candidate/not-deployed notes for this feature.
+- Fresh production snapshot, snapshot verification, isolated restore rehearsal, schema verification and startup/smoke checks passed. No new migration was needed. Production health returned the exact source; served assets included V2.2.17, Close for payment review, the review archive and explicit acknowledgement.
+- CI passed 1,893 API tests plus separate PostgreSQL tests, including all four new closure/concurrency/audit regressions. Staging origin identity and unauthenticated archive rejection were independently checked. Browser sign-in/Cloudflare challenges prevented a hands-on authenticated live-order interaction; no such interaction is claimed.
+- Deployment did not close or settle any historical checks. Payment amounts, attempts, captures, cash and inventory records remain intact. See `PAYMENT_REVIEW_CLOSURE.md` for evidence, workflow links and limitations.
