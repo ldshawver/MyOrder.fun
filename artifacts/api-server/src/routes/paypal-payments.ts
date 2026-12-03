@@ -102,6 +102,8 @@ router.post("/payments/paypal/orders/:orderId/capture", ...customerAuth, async (
           await tx.update(ordersTable).set({ customerCreditApplied: "0.00", remainingTenderAmount: String(Number(order.total).toFixed(2)) }).where(and(eq(ordersTable.tenantId, req.authorizedTenantId!), eq(ordersTable.id, order.id)));
         }
       }).catch(() => undefined);
+      fail(res, new PaymentServiceError(402, "PAYMENT_DECLINED", "PayPal declined the payment"));
+      return;
     }
     fail(res, error);
   }

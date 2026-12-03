@@ -193,6 +193,30 @@ describe("payment attempt and inventory lifecycle", () => {
     expect(state.released).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { status: "DECLINED", orderId: "P-1", value: "12.00", currency: "USD", definitive: true },
+    { status: "DECLINED", orderId: "P-OTHER", value: "12.00", currency: "USD", definitive: false },
+    { status: "DECLINED", orderId: "P-1", value: "11.00", currency: "USD", definitive: false },
+    { status: "DECLINED", orderId: "P-1", value: "12.00", currency: "CAD", definitive: false },
+    { status: "PENDING", orderId: "P-1", value: "12.00", currency: "USD", definitive: false },
+  ])("handles a structured $status capture for $orderId ($value $currency)", async ({ status, orderId, value, currency, definitive }) => {
+    state.attempts.push({ id: 1, tenantId: 2, orderId: 4, idempotencyKey: "first", providerOrderId: "P-1",
+      state: "created", providerEnvironment: "sandbox", requestedAmount: "12.00", requestedCurrency: "USD" });
+    const provider = { captureOrder: vi.fn(async () => ({ orderId, captureId: "C-1", status, amount: { value, currency } })) };
+    const service = new PaymentService(config, provider as never);
+    const finalize = vi.fn();
+
+    await expect(service.capture({ ...input, attemptId: 1, finalize })).rejects.toMatchObject(
+      definitive ? { failureClass: "declined" } : { code: "CAPTURE_MISMATCH" },
+    );
+    expect(state.attempts[0]).toMatchObject(definitive
+      ? { state: "failed", reconciliationState: "not_required" }
+      : { state: "reconciliation_required", reconciliationState: "manual_review" });
+    expect(state.released).toHaveBeenCalledTimes(definitive ? 1 : 0);
+    expect(state.captures).toHaveLength(0);
+    expect(finalize).not.toHaveBeenCalled();
+  });
+
   it("cancels and releases exactly once only after PayPal confirms the order is still CREATED", async () => {
     state.attempts.push({ id: 1, tenantId: 2, orderId: 4, idempotencyKey: "first", providerOrderId: "P-1",
       state: "created", providerEnvironment: "sandbox", requestedAmount: "12.00", requestedCurrency: "USD" });

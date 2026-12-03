@@ -182,7 +182,15 @@ export class PaymentService {
         if (declined) await releaseInventoryReservationsForOrder(tx, input.tenantId, order.id);
         return { providerError: error };
       }
-      if (capture.orderId !== attempt.providerOrderId || capture.status !== "COMPLETED" || !sameMoney(capture.amount.value, attempt.requestedAmount) || capture.amount.currency !== attempt.requestedCurrency) { await tx.update(paymentAttemptsTable).set({ state: "reconciliation_required", reconciliationState: "manual_review", failureClass: "capture_mismatch" }).where(eq(paymentAttemptsTable.id, attempt.id)); return { providerError: new PaymentServiceError(409, "CAPTURE_MISMATCH", "Capture requires reconciliation") }; }
+      const captureMatchesAttempt = capture.orderId === attempt.providerOrderId
+        && sameMoney(capture.amount.value, attempt.requestedAmount)
+        && capture.amount.currency === attempt.requestedCurrency;
+      if (captureMatchesAttempt && capture.status === "DECLINED") {
+        await tx.update(paymentAttemptsTable).set({ state: "failed", reconciliationState: "not_required", failureClass: "declined" }).where(eq(paymentAttemptsTable.id, attempt.id));
+        await releaseInventoryReservationsForOrder(tx, input.tenantId, order.id);
+        return { providerError: new PayPalProviderError("declined", "PayPal declined the payment") };
+      }
+      if (!captureMatchesAttempt || capture.status !== "COMPLETED") { await tx.update(paymentAttemptsTable).set({ state: "reconciliation_required", reconciliationState: "manual_review", failureClass: "capture_mismatch" }).where(eq(paymentAttemptsTable.id, attempt.id)); return { providerError: new PaymentServiceError(409, "CAPTURE_MISMATCH", "Capture requires reconciliation") }; }
       await tx.insert(paymentCapturesTable).values({ tenantId: input.tenantId, paymentAttemptId: attempt.id, provider: "paypal", providerEnvironment: this.config.environment, providerCaptureId: capture.captureId, amount: capture.amount.value, currency: capture.amount.currency, state: "completed", capturedAt: new Date() }).onConflictDoNothing();
       try {
         await tx.transaction(async finalizeTx => {
