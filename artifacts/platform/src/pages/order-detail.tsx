@@ -1,3 +1,4 @@
+import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { SupervisorOrderEditor } from "@/components/SupervisorOrderEditor";
 import { useState, useEffect, useRef } from "react";
 import { useParams, Link } from "wouter";
@@ -518,6 +519,7 @@ export default function OrderDetail() {
         </p>
       </div>
 
+      {isStaffCloseout && <OrderCardDetails order={order} />}
       {canRefund && <SupervisorOrderEditor key={`${order.id}:${order.updatedAt}`} order={order} getToken={getToken}
         onSaved={async () => { await queryClient.invalidateQueries({ queryKey: getGetOrderQueryKey(id) }); }} />}
 

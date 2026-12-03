@@ -1,3 +1,4 @@
+import { loadOrderPaymentEvidence } from "../lib/orderPaymentEvidence";
 import { hasClockedInCsrShift, lockQueueOperatingMode } from "../lib/queueOperatingMode";
 import { requireTenantContext } from "../lib/tenantContext";
 import { Router, type IRouter } from "express";
@@ -142,6 +143,7 @@ router.get("/shift-queue/status", requirePermission("queue.view"), async (req, r
 
 async function buildStaffOrderCards(tenantId: number, orders: Array<typeof ordersTable.$inferSelect>) {
   if (!orders.length) return [];
+  const evidence = await loadOrderPaymentEvidence(tenantId, orders.map(order => order.id));
   const groups = await db.select({
     orderId: orderFulfillmentGroupsTable.orderId, id: orderFulfillmentGroupsTable.id,
     method: orderFulfillmentGroupsTable.method, provider: orderFulfillmentGroupsTable.provider,
@@ -158,6 +160,7 @@ async function buildStaffOrderCards(tenantId: number, orders: Array<typeof order
   }
   return Promise.all(orders.map(async order => ({
     ...await buildOrderResponse(order),
+    paymentEvidence: evidence.get(order.id),
     fulfillmentGroups: groupsByOrder.get(order.id) ?? [],
   })));
 }
@@ -185,7 +188,7 @@ router.get("/shift-queue/general", requirePermission("queue.view"), async (req, 
     eq(ordersTable.tenantId, tenantId), isNull(ordersTable.assignedShiftId),
     activeQueueOrder,
   )).orderBy(desc(ordersTable.createdAt));
-  res.json({ orders: await Promise.all(orders.map(buildOrderResponse)), total: orders.length });
+  res.json({ orders: await buildStaffOrderCards(tenantId, orders), total: orders.length });
 });
 
 router.get("/shift-queue/general/session", requirePermission("cash_sessions.view"), async (req, res): Promise<void> => {

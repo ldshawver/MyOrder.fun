@@ -1,3 +1,4 @@
+import { loadOrderPaymentEvidence } from "../lib/orderPaymentEvidence";
 import { closeOrderForPaymentReview } from "../lib/closeOrderForPaymentReview";
 import { PAYMENT_REVIEW_CLOSED, isClosedForPaymentReview } from "../lib/paymentReviewClosure";
 import { sendOrderStatusSmsEmailIfAllowed, shouldSendNotificationChannel } from "../lib/notificationPrefs";
@@ -2634,7 +2635,8 @@ router.get("/admin/orders/payment-review", requireRole("global_admin", "admin", 
     eq(ordersTable.status, PAYMENT_REVIEW_CLOSED), query.data.beforeId ? lt(ordersTable.id, query.data.beforeId) : undefined))
     .orderBy(desc(ordersTable.id)).limit(query.data.limit + 1);
   const page = rows.slice(0, query.data.limit);
-  res.json({ orders: await Promise.all(page.map(buildOrderResponse)),
+  const evidence = await loadOrderPaymentEvidence(req.authorizedTenantId!, page.map(order => order.id));
+  res.json({ orders: await Promise.all(page.map(async order => ({ ...await buildOrderResponse(order), paymentEvidence: evidence.get(order.id) }))),
     nextBeforeId: rows.length > query.data.limit ? page[page.length - 1]!.id : null });
 });
 
@@ -3313,7 +3315,10 @@ router.get("/orders/:id", async (req, res): Promise<void> => {
     res.status(404).json({ error: "This order could not be found or you do not have access to it." });
     return;
   }
-  const orderObj = await buildOrderResponse(order);
+  const orderObj = { ...await buildOrderResponse(order),
+    ...((["supervisor", "admin", "global_admin"].includes(role) || (role === "csr" && (order.assignedCsrUserId === actor.id || (order.assignedCsrUserId == null && order.assignedShiftId == null))))
+      ? { paymentEvidence: (await loadOrderPaymentEvidence(tenantId, [order.id])).get(order.id) } : {}),
+  };
   res.json(GetOrderResponse.parse(orderObj));
 });
 

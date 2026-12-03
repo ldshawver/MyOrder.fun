@@ -40,7 +40,8 @@ const dbState: {
   paymentAttempts: Array<Record<string, unknown>>;
   cashLedger: Array<Record<string, unknown>>;
   captures: Array<Record<string, unknown>>;
-} = { orders: [], users: [], shifts: [], settings: [], tenants: [], catalog: [], inventoryLocations: [], pickupSchedules: [], inventoryBalances: [], taxSnapshots: [], uberQuotes: [], checkoutQuotes: [], fulfillmentGroups: [], disclaimerAcceptances: [], auditLogs: [], paymentAttempts: [], cashLedger: [], captures: [] };
+  webhookEvents: Array<Record<string, unknown>>;
+} = { orders: [], users: [], shifts: [], settings: [], tenants: [], catalog: [], inventoryLocations: [], pickupSchedules: [], inventoryBalances: [], taxSnapshots: [], uberQuotes: [], checkoutQuotes: [], fulfillmentGroups: [], disclaimerAcceptances: [], auditLogs: [], paymentAttempts: [], cashLedger: [], captures: [], webhookEvents: [] };
 
 let mockActor: Record<string, unknown> = {};
 const reservationMocks = vi.hoisted(() => ({
@@ -236,8 +237,9 @@ vi.mock("@workspace/db", () => {
   const orderFulfillmentGroupsTable = { __t: "fulfillment_groups", id: "id", tenantId: "tenantId", orderId: "orderId", status: "status", provider: "provider" };
   const carrierQuotesTable = { __t: "carrier_quotes", id: "id", tenantId: "tenantId", customerId: "customerId", status: "status", expiresAt: "expiresAt" };
   const auditLogsTable = { __t: "audit_logs" };
-  const paymentAttemptsTable = { __t: "payment_attempts", id: "id", tenantId: "tenantId", orderId: "orderId", state: "state", failureClass: "failureClass", reconciliationState: "reconciliationState" };
-  const paymentCapturesTable = { __t: "payment_captures", id: "id", tenantId: "tenantId", paymentAttemptId: "paymentAttemptId" };
+  const paymentAttemptsTable = { __t: "payment_attempts", providerOrderId: "providerOrderId", providerEnvironment: "providerEnvironment", fundingSource: "fundingSource", id: "id", tenantId: "tenantId", orderId: "orderId", state: "state", failureClass: "failureClass", reconciliationState: "reconciliationState" };
+  const paymentCapturesTable = { __t: "payment_captures", providerCaptureId: "providerCaptureId", state: "state", id: "id", tenantId: "tenantId", paymentAttemptId: "paymentAttemptId" };
+  const paymentWebhookEventsTable = { __t: "webhook_events", id: "id", tenantId: "tenantId", paymentAttemptId: "paymentAttemptId", providerCaptureId: "providerCaptureId", eventType: "eventType", processingState: "processingState" };
   const cashLedgerEntriesTable = { __t: "cash_ledger", id: "id", tenantId: "tenantId", orderId: "orderId", idempotencyKey: "idempotencyKey" };
   const orderItems: Array<Record<string, unknown>> = [];
 
@@ -262,6 +264,7 @@ vi.mock("@workspace/db", () => {
     if (t.__t === "audit_logs") return dbState.auditLogs;
     if (t.__t === "payment_attempts") return dbState.paymentAttempts;
     if (t.__t === "payment_captures") return dbState.captures;
+    if (t.__t === "webhook_events") return dbState.webhookEvents;
     if (t.__t === "cash_ledger") return dbState.cashLedger;
     return [];
   }
@@ -387,7 +390,7 @@ vi.mock("@workspace/db", () => {
 
   return {
     db: { execute: vi.fn(() => Promise.resolve()), select, insert, update, delete: vi.fn(), transaction: vi.fn(async (fn) => fn({ select, insert, update, execute: vi.fn(() => Promise.resolve({ rows: [{ id: "test-event", version: 1 }] })) })) },
-    ordersTable, usersTable, labTechShiftsTable, adminSettingsTable, tenantsTable, orderItemsTable, catalogItemsTable, inventoryLocationsTable, locationPickupSchedulesTable, inventoryBalancesTable, csrBoxesTable, generalQueueCashSessionsTable, customerDisclaimerAcceptancesTable, orderTaxSnapshotsTable, uberDeliveryQuotesTable, checkoutQuotesTable, orderFulfillmentGroupsTable, carrierQuotesTable, auditLogsTable, paymentAttemptsTable, paymentCapturesTable, cashLedgerEntriesTable,
+    ordersTable, usersTable, labTechShiftsTable, adminSettingsTable, tenantsTable, orderItemsTable, catalogItemsTable, inventoryLocationsTable, locationPickupSchedulesTable, inventoryBalancesTable, csrBoxesTable, generalQueueCashSessionsTable, customerDisclaimerAcceptancesTable, orderTaxSnapshotsTable, uberDeliveryQuotesTable, checkoutQuotesTable, orderFulfillmentGroupsTable, carrierQuotesTable, auditLogsTable, paymentAttemptsTable, paymentCapturesTable, paymentWebhookEventsTable, cashLedgerEntriesTable,
     orderNotesTable: { __t: "order_notes" },
   };
 });
@@ -490,6 +493,7 @@ beforeEach(() => {
   dbState.paymentAttempts = [];
   dbState.cashLedger = [];
   dbState.captures = [];
+  dbState.webhookEvents = [];
   dbState.users = [
     { id: 5, clerkId: "cust", email: "c@x.com", firstName: "Cust", lastName: "A", contactPhone: "+15555550102", role: "user", status: "approved", tenantId: 1 },
     { id: 7, clerkId: "csr", email: "csr@x.com", firstName: "Cs", lastName: "R", role: "csr", status: "approved", isActive: true, tenantId: 1 },
@@ -1432,6 +1436,43 @@ describe("supervisor operational closure for payment review", () => {
     expect(response.status, response.text).toBe(409);
     expect(row.status).toBe("closed_for_payment_review");
     expect(row).not.toHaveProperty("purgedAt");
+  });
+
+});
+
+
+describe("staff-only order payment references", () => {
+  function seed() {
+    dbState.orders.push({ id: 930, tenantId: 1, customerId: 5, status: "submitted", paymentStatus: "unpaid", selectedPaymentMethod: "paypal", paymentMethod: "paypal", total: "20.00", subtotal: "20.00", discountTotal: "0.00", nonTaxableSubtotal: "0.00", customerCreditApplied: "0.00", createdAt: new Date(), updatedAt: new Date() });
+    dbState.paymentAttempts.push({ id: 10, tenantId: 1, orderId: 930, providerOrderId: "ORDER-OLDER", state: "created" }, { id: 11, tenantId: 1, orderId: 930, providerOrderId: "ORDER-LATEST", providerEnvironment: "live", fundingSource: "venmo", state: "captured" }, { id: 99, tenantId: 2, orderId: 930, providerOrderId: "OTHER-TENANT", state: "created" });
+    dbState.captures.push({ id: 20, tenantId: 1, paymentAttemptId: 11, providerCaptureId: "TRANSACTION-1", state: "completed" }, { id: 21, tenantId: 2, paymentAttemptId: 11, providerCaptureId: "OTHER-TRANSACTION", state: "completed" });
+  }
+  it("shows the latest local provider/capture references to authorized staff", async () => {
+    seed(); mockActor = dbState.users[2]!;
+    const response = await supertest(buildApp()).get("/api/orders/930");
+    expect(response.status, response.text).toBe(200);
+    expect(response.body.paymentEvidence).toEqual({ providerOrderId: "ORDER-LATEST", attemptState: "captured", recordedFundingSource: "venmo", environment: "live", captures: [{ id: "TRANSACTION-1", state: "completed" }], captureEvents: [], captureHistoryLimited: false });
+    expect(response.text).not.toContain("OTHER-TENANT"); expect(response.text).not.toContain("OTHER-TRANSACTION");
+    expect(dbState.orders[0]?.paymentStatus).toBe("unpaid");
+  });
+  it("does not expose staff payment evidence to the customer or another tenant", async () => {
+    seed(); mockActor = dbState.users[0]!;
+    const own = await supertest(buildApp()).get("/api/orders/930");
+    expect(own.status, own.text).toBe(200); expect(own.body).not.toHaveProperty("paymentEvidence");
+    mockActor = { ...dbState.users[2], tenantId: 2 };
+    expect((await supertest(buildApp()).get("/api/orders/930")).status).toBe(404);
+  });
+  it("keeps an unknown funding method and missing capture explicit", async () => {
+    seed(); mockActor = dbState.users[2]!; dbState.paymentAttempts = dbState.paymentAttempts.slice(0, 1); dbState.captures = [];
+    const response = await supertest(buildApp()).get("/api/orders/930");
+    expect(response.status, response.text).toBe(200);
+    expect(response.body.paymentEvidence).toMatchObject({ providerOrderId: "ORDER-OLDER", recordedFundingSource: null, captures: [] });
+  });
+  it("does not add payment references to a CSR's unrelated order lookup", async () => {
+    seed(); dbState.orders[0]!.assignedCsrUserId = 700; dbState.orders[0]!.assignedShiftId = 800;
+    mockActor = { ...dbState.users[2], role: "csr" };
+    const response = await supertest(buildApp()).get("/api/orders/930");
+    expect(response.status, response.text).toBe(200); expect(response.body).not.toHaveProperty("paymentEvidence");
   });
 
 });

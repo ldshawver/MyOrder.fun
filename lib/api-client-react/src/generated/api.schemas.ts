@@ -437,6 +437,29 @@ export interface OrderItem {
   specialComponents?: OrderItemSpecialComponentsItem[];
 }
 
+export type OrderPaymentEvidenceCapturesItem = {
+  id: string;
+  state: string;
+};
+
+export type OrderPaymentEvidenceCaptureEventsItem = {
+  id: string;
+  eventType: string;
+};
+
+/**
+ * Staff-only local payment references; an order ID is not proof of capture.
+ */
+export interface OrderPaymentEvidence {
+  providerOrderId: string | null;
+  attemptState: string | null;
+  recordedFundingSource: string | null;
+  environment: string | null;
+  captures: OrderPaymentEvidenceCapturesItem[];
+  captureEvents?: OrderPaymentEvidenceCaptureEventsItem[];
+  captureHistoryLimited: boolean;
+}
+
 export type OrderStatus = typeof OrderStatus[keyof typeof OrderStatus];
 
 
@@ -593,6 +616,7 @@ export interface Order {
   customerName?: string;
   customerEmail?: string;
   status: OrderStatus;
+  paymentEvidence?: OrderPaymentEvidence;
   paymentStatus: OrderPaymentStatus;
   paymentToken?: string;
   subtotal: number;

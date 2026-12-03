@@ -2140,6 +2140,46 @@ components:
             required: [name, quantity]
       required: [id, catalogItemId, catalogItemName, quantity, unitPrice, totalPrice]
 
+    OrderPaymentEvidence:
+      type: object
+      description: Staff-only local payment references; an order ID is not proof of capture.
+      properties:
+        providerOrderId:
+          type: string
+          nullable: true
+        attemptState:
+          type: string
+          nullable: true
+        recordedFundingSource:
+          type: string
+          nullable: true
+        environment:
+          type: string
+          nullable: true
+        captures:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              state:
+                type: string
+            required: [id, state]
+        captureEvents:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              eventType:
+                type: string
+            required: [id, eventType]
+        captureHistoryLimited:
+          type: boolean
+      required: [providerOrderId, attemptState, recordedFundingSource, environment, captures, captureHistoryLimited]
+
     Order:
       type: object
       properties:
@@ -2156,6 +2196,8 @@ components:
         status:
           type: string
           enum: [pending, submitted, confirmed, accepted, processing, in_progress, preparing, ready, shipped, delivered, completed, cancelled, voided, archived, refunded, reconciliation_required, closed_for_payment_review]
+        paymentEvidence:
+          $ref: "#/components/schemas/OrderPaymentEvidence"
         paymentStatus:
           type: string
           enum: [unpaid, pending, paid, partially_refunded, refunded, failed]
