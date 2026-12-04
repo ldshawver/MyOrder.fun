@@ -28,36 +28,36 @@ export const FROZEN_RELEASE = Object.freeze({
   tree: "e9beecdec7fae71b7416c2dbe57bac464204866f",
 });
 export const APPROVED_RELEASE = Object.freeze({
-  sha: "04f7b7ab28b7a9581f3c8960e14fae32fc17155f",
-  tree: "6750fa5d5a5fe161eccbfb244ee8eb0ef92ab3ab",
+  sha: "d5ccdeded4b0d55d76f25aa42a6ef97650d821b1",
+  tree: "c70bed6f208d65695dbbf66d389ffb253dcccd30",
   // Production's containerd-backed Docker image store reports the immutable
   // manifest digest as image.Id. Keep registry manifests and their referenced
   // image-config digests separate so neither identity can stand in for the other.
   manifests: Object.freeze({
-    api: "sha256:b0f6db30bb298995fddd17ec844232b04eee48d38aaa93507315336f8f5463db",
-    platform: "sha256:f36267338d675d82417465dfc5046b9bb7a2ed7fe9d9aa255ef68a03bd231fff",
-    migrate: "sha256:75d4a965526eab13f780f4dee0582d3163746d3ff5507c0a6852ef5e76de474f",
+    api: "sha256:34d25ebcb5513f16862751325a5e0e282b8149c79ad182f310d4ce1d665a08de",
+    platform: "sha256:b6baa0129344698934606527b95746550860f8d6d98a07617c323bf5162f13c1",
+    migrate: "sha256:5b295676bbfbd59e15afed53bbc7fdd66e25b3f5e79d88ff4f06facc00ef4d4c",
   }),
   configs: Object.freeze({
-    api: "sha256:07020c08c6f95407fbaa2a24ed6c6a860cb74feaa0be07cf6b2f2381cb47d243",
-    platform: "sha256:17513d663d7845776381389ee35601f2225d2216353f7439bc5d5779ebdad7b0",
-    migrate: "sha256:7801b68b5093f4470bcfa37115ea9eef65aad66eb3a09124c2a711ffd4455b82",
+    api: "sha256:cc22d1c6b5eefd913905d65901bd741a68655dea187c7ac5558fea9ecc4929c4",
+    platform: "sha256:99f0ac35ce66c504b75f1227a9503a9cdd2a243affe65a1313af1d322f966045",
+    migrate: "sha256:a90262ac4dee03b284f302dced7ec2cecd878e0622b73efc4f918ea739987888",
   }),
   revisions: Object.freeze({
-    api: "04f7b7ab28b7a9581f3c8960e14fae32fc17155f",
-    platform: "04f7b7ab28b7a9581f3c8960e14fae32fc17155f",
-    migrate: "04f7b7ab28b7a9581f3c8960e14fae32fc17155f",
+    api: "d5ccdeded4b0d55d76f25aa42a6ef97650d821b1",
+    platform: "d5ccdeded4b0d55d76f25aa42a6ef97650d821b1",
+    migrate: "d5ccdeded4b0d55d76f25aa42a6ef97650d821b1",
   }),
   references: Object.freeze({
-    api: "ghcr.io/ldshawver/myorder-api@sha256:b0f6db30bb298995fddd17ec844232b04eee48d38aaa93507315336f8f5463db",
-    platform: "ghcr.io/ldshawver/myorder-platform@sha256:f36267338d675d82417465dfc5046b9bb7a2ed7fe9d9aa255ef68a03bd231fff",
-    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:75d4a965526eab13f780f4dee0582d3163746d3ff5507c0a6852ef5e76de474f",
+    api: "ghcr.io/ldshawver/myorder-api@sha256:34d25ebcb5513f16862751325a5e0e282b8149c79ad182f310d4ce1d665a08de",
+    platform: "ghcr.io/ldshawver/myorder-platform@sha256:b6baa0129344698934606527b95746550860f8d6d98a07617c323bf5162f13c1",
+    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:5b295676bbfbd59e15afed53bbc7fdd66e25b3f5e79d88ff4f06facc00ef4d4c",
   }),
 });
 const APPROVED_PREDECESSOR = Object.freeze({
-  sha: "97c221942b56032218fafffa41c9bd0867d6392a",
-  api: "sha256:e8847ba7c7f247edf099e6f577e2d5c3ff9adee3e1db8795c2090b59f4145213",
-  platform: "sha256:6aa4bfcfb7c54e934acb1b39d95e6b6cd1db269f1815881d58c4021fc796e9a9",
+  sha: "04f7b7ab28b7a9581f3c8960e14fae32fc17155f",
+  api: "sha256:b0f6db30bb298995fddd17ec844232b04eee48d38aaa93507315336f8f5463db",
+  platform: "sha256:f36267338d675d82417465dfc5046b9bb7a2ed7fe9d9aa255ef68a03bd231fff",
 });
 export const PRODUCTION_BASELINE = Object.freeze({
   // Verified from the live Compose containers before preparing this release.
