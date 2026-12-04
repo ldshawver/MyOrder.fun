@@ -20,7 +20,7 @@ vi.mock("@workspace/db", () => {
   const catalogItemsTable = Object.fromEntries([
     "id", "tenantId", "isWooManaged", "merchantProductSource", "isAvailable", "wooProductId",
     "luciferCruzName", "luciferCruzDescription", "luciferCruzCategory", "luciferCruzImageUrl",
-    "name", "description", "category", "imageUrl", "price", "compareAtPrice", "isFeatured", "metadata",
+    "name", "description", "category", "imageUrl", "price", "compareAtPrice", "isFeatured", "metadata", "wooVariationId",
   ].map(key => [key, key]));
   const tenantsTable = { _name: "tenants", id: "id", status: "status" };
   const tenantSettingsTable = { storefrontUrl: "storefrontUrl", tenantId: "tenantId" };
@@ -89,6 +89,26 @@ describe("GET /api/public/catalog", () => {
       price: 29, compareAtPrice: null, imageUrl: "https://example.test/image.jpg", isFeatured: false,
     }]);
     expect(JSON.stringify(response.body)).not.toMatch(/tenantId|costBasis|merchantSku|inventoryTrackingData|wooProductId/);
+  });
+
+  it("shows one card per Woo product instead of one per variation", async () => {
+    fixtures.products = [
+      product(20, { wooProductId: "wc-77", wooVariationId: null, isAvailable: false, luciferCruzName: "Leather Harness", luciferCruzCategory: "Kink & Fetish", price: "0.00" }),
+      product(21, { wooProductId: "wc-77", wooVariationId: "901", luciferCruzName: "Leather Harness — Size: S", price: "39.00" }),
+      product(22, { wooProductId: "wc-77", wooVariationId: "902", luciferCruzName: "Leather Harness — Size: M", price: "34.00", compareAtPrice: "45.00" }),
+      product(23, { wooProductId: "wc-77", wooVariationId: "903", luciferCruzName: "Leather Harness — Size: L", price: "19.00", isAvailable: false }),
+      product(30, { wooProductId: "wc-88", wooVariationId: null, isAvailable: false, metadata: { isVisible: false } }),
+      product(31, { wooProductId: "wc-88", wooVariationId: "990", price: "10.00" }),
+      product(40, { wooProductId: "wc-99", wooVariationId: null, isAvailable: false }),
+      product(41, { wooProductId: "wc-99", wooVariationId: "991", isAvailable: false }),
+    ];
+    const response = await supertest(app).get("/api/public/catalog").set("Host", "myorder.fun");
+    expect(response.status, response.text).toBe(200);
+    expect(response.body.total).toBe(1);
+    expect(response.body.items).toEqual([expect.objectContaining({
+      id: 20, name: "Leather Harness", category: "Kink & Fetish", price: 34, compareAtPrice: 45,
+    })]);
+    expect(response.body.categories).toEqual(["Kink & Fetish"]);
   });
 
   it("limits pages and rejects unknown or spoofed hosts", async () => {

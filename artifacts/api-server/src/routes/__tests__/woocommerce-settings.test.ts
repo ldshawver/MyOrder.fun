@@ -131,7 +131,7 @@ vi.mock("../../lib/singleTenant", () => ({
 }));
 
 import settingsRouter from "../settings";
-import woocommerceRouter, { pickWooCategory } from "../woocommerce";
+import woocommerceRouter, { pickWooCategory, pickWooDepartment, type WooCategoryTree } from "../woocommerce";
 
 function makeApp() {
   const app = express();
@@ -204,6 +204,28 @@ describe("woocommerce settings save/load/sync", () => {
     expect(pickWooCategory([{ name: "Clothing" }, { name: "Apparel & Accessories" }])).toBe("Apparel & Accessories");
     expect(pickWooCategory([{ name: "Books" }, { name: "Fantasy" }])).toBe("Fantasy");
     expect(pickWooCategory([])).toBe("Uncategorized");
+  });
+
+  it("maps leaf-only Woo products to their storefront department through the category tree", () => {
+    const tree: WooCategoryTree = new Map([
+      ["19", { name: "Adult Boutique", parent: null }],
+      ["22", { name: "Anal Play", parent: "19" }],
+      ["51", { name: "Butt Plugs", parent: "22" }],
+      ["58", { name: "Dildos &amp; Specialty Shapes", parent: "22" }],
+      ["21", { name: "Cock &amp; Ball", parent: "19" }],
+      ["87", { name: "Cock Rings", parent: "21" }],
+      ["29", { name: "Lucifer Cruz Exclusive", parent: "19" }],
+      ["25", { name: "Self Care &amp; Ambiance", parent: "19" }],
+      ["131", { name: "Personal Care", parent: "25" }],
+    ]);
+    // Woo sorts a product's categories by name, so the leaf is not always last.
+    expect(pickWooCategory([{ id: 87, name: "Cock Rings" }, { id: 21, name: "Cock &amp; Ball" }], tree)).toBe("Cock Rings");
+    expect(pickWooDepartment([{ id: 87, name: "Cock Rings" }], tree)).toBe("Cock & Ball");
+    expect(pickWooDepartment([{ id: 22, name: "Anal Play" }, { id: 58, name: "Dildos" }], tree)).toBe("Anal Play");
+    expect(pickWooDepartment([{ id: 29, name: "Lucifer Cruz Exclusive" }, { id: 131, name: "Personal Care" }], tree)).toBe("Self Care & Ambiance");
+    expect(pickWooDepartment([{ id: 999, name: "Unknown" }], tree)).toBeNull();
+    const flat: WooCategoryTree = new Map([["1", { name: "Toys", parent: null }], ["2", { name: "Vibes", parent: "1" }], ["3", { name: "Gifts", parent: null }]]);
+    expect(pickWooDepartment([{ id: 2, name: "Vibes" }], flat)).toBe("Toys");
   });
 
   it("stores the Woo webhook signing secret encrypted and returns only a configured flag", async () => {
