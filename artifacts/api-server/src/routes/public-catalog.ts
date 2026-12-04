@@ -48,6 +48,46 @@ function safeImageUrl(value: string | null): string | null {
   }
 }
 
+type PublicCatalogRow = {
+  id: number; luciferCruzName: string | null; luciferCruzDescription: string | null;
+  luciferCruzCategory: string | null; luciferCruzImageUrl: string | null; name: string;
+  description: string | null; category: string; imageUrl: string | null; price: string;
+  compareAtPrice: string | null; isFeatured: boolean | null; metadata: unknown;
+  isAvailable: boolean | null; wooProductId: string | null; wooVariationId: string | null;
+};
+
+/**
+ * One storefront card per WooCommerce product. Variable products are stored as
+ * a hidden parent row plus one sellable row per variation; listing those rows
+ * individually made every size/colour look like a duplicate product. The card
+ * shows the parent's name, description, category and image with the lowest
+ * available variation price. A hidden or archived parent hides the product.
+ */
+export function collapseWooVariations<T extends PublicCatalogRow>(rows: T[]): T[] {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const key = row.wooProductId ?? `row:${row.id}`;
+    groups.set(key, [...(groups.get(key) ?? []), row]);
+  }
+  const cards: T[] = [];
+  for (const group of groups.values()) {
+    const parent = group.find(row => !row.wooVariationId);
+    if (parent && !isPublished(parent)) continue;
+    const sellable = group.filter(row => row.isAvailable === true && isPublished(row));
+    if (sellable.length === 0) continue;
+    const cheapest = sellable.reduce((best, row) => Number(row.price) < Number(best.price) ? row : best);
+    const display = parent ?? cheapest;
+    cards.push({
+      ...display,
+      price: cheapest.price,
+      compareAtPrice: cheapest.compareAtPrice,
+      luciferCruzImageUrl: display.luciferCruzImageUrl ?? cheapest.luciferCruzImageUrl,
+      imageUrl: display.imageUrl ?? cheapest.imageUrl,
+    });
+  }
+  return cards;
+}
+
 function isPublished(row: { metadata: unknown }): boolean {
   const metadata = row.metadata && typeof row.metadata === "object" && !Array.isArray(row.metadata)
     ? row.metadata as Record<string, unknown>
@@ -120,18 +160,20 @@ router.get("/public/catalog", async (req, res): Promise<void> => {
     compareAtPrice: catalogItemsTable.compareAtPrice,
     isFeatured: catalogItemsTable.isFeatured,
     metadata: catalogItemsTable.metadata,
+    isAvailable: catalogItemsTable.isAvailable,
+    wooProductId: catalogItemsTable.wooProductId,
+    wooVariationId: catalogItemsTable.wooVariationId,
   }).from(catalogItemsTable).where(and(
     eq(catalogItemsTable.tenantId, tenantId),
     eq(catalogItemsTable.isWooManaged, true),
     eq(catalogItemsTable.merchantProductSource, "woo"),
-    eq(catalogItemsTable.isAvailable, true),
     isNotNull(catalogItemsTable.wooProductId),
     ne(catalogItemsTable.wooProductId, ""),
   ));
 
   // The query selects only presentation fields. Routing and inventory data
   // remain server-side even while filtering requires a Woo product identity.
-  const visible = rows.filter(isPublished);
+  const visible = collapseWooVariations(rows);
   const categories = [...new Set(visible.map(row => (row.luciferCruzCategory || row.category).trim()).filter(Boolean))].sort();
   let filtered = visible;
   if (query.data.category) filtered = filtered.filter(row => (row.luciferCruzCategory || row.category) === query.data.category);

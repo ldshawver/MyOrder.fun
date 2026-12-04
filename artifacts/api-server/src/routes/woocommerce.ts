@@ -61,7 +61,7 @@ interface WooProduct {
   price?: string;
   regular_price?: string;
   sale_price?: string;
-  categories?: Array<{ name?: string }>;
+  categories?: Array<{ id?: number | string; name?: string }>;
   images?: Array<{ src?: string }>;
   description?: string;
   short_description?: string;
@@ -134,13 +134,65 @@ function decodeHtmlEntities(value: string): string {
   return stripHtml(value);
 }
 
-export function pickWooCategory(categories: Array<{ name?: string }> | undefined): string {
-  const names = (categories ?? [])
-    .map((cat) => decodeHtmlEntities(cat.name?.trim() || ""))
-    .filter(Boolean);
-  // Woo commonly returns ancestor categories before their children; preserve
-  // the most specific actual category without a merchant-specific allowlist.
-  return names.at(-1) || "Uncategorized";
+export type WooCategoryTree = Map<string, { name: string; parent: string | null }>;
+
+function wooCategoryChain(id: string, tree: WooCategoryTree): string[] {
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  let current: string | null = id;
+  while (current && tree.has(current) && !seen.has(current)) {
+    seen.add(current);
+    chain.unshift(current);
+    current = tree.get(current)!.parent;
+  }
+  return chain;
+}
+
+/**
+ * The product's most specific category. Woo returns a product's categories
+ * sorted by name, not by depth, so without the category tree the last entry
+ * is only a fallback.
+ */
+export function pickWooCategory(categories: Array<{ id?: number | string; name?: string }> | undefined, tree?: WooCategoryTree): string {
+  const list = (categories ?? []).filter(cat => decodeHtmlEntities(cat.name?.trim() || ""));
+  if (tree && tree.size > 0) {
+    let best: { name: string; depth: number } | null = null;
+    for (const cat of list) {
+      const depth = cat.id == null ? 0 : wooCategoryChain(String(cat.id), tree).length;
+      if (!best || depth > best.depth) best = { name: decodeHtmlEntities(cat.name!.trim()), depth };
+    }
+    if (best) return best.name;
+  }
+  return list.map(cat => decodeHtmlEntities(cat.name!.trim())).at(-1) || "Uncategorized";
+}
+
+/**
+ * The storefront department for a product: the top-level shopping category
+ * of its most specific category. When the store nests every department under
+ * one root (e.g. "Adult Boutique" > "Anal Play" > "Butt Plugs"), the
+ * department is the root's child; otherwise it is the root itself. Products
+ * are often tagged with only the leaf category, so the department has to come
+ * from the tree rather than from the product's own category list.
+ */
+export function pickWooDepartment(categories: Array<{ id?: number | string; name?: string }> | undefined, tree: WooCategoryTree): string | null {
+  const childCount = new Map<string, number>();
+  for (const node of tree.values()) if (node.parent) childCount.set(node.parent, (childCount.get(node.parent) ?? 0) + 1);
+  const roots = [...tree.entries()].filter(([, node]) => !node.parent).map(([id]) => id);
+  // A single root whose children have their own subcategories is a store-wide
+  // container ("Adult Boutique"), not a department.
+  const hasGrandchildren = (id: string) => [...tree.entries()]
+    .some(([childId, node]) => node.parent === id && (childCount.get(childId) ?? 0) > 0);
+  const containers = roots.filter(hasGrandchildren);
+  const containerRoot = containers.length === 1 ? containers[0] : null;
+  let best: { chain: string[] } | null = null;
+  for (const cat of categories ?? []) {
+    if (cat.id == null) continue;
+    const chain = wooCategoryChain(String(cat.id), tree);
+    if (chain.length && (!best || chain.length > best.chain.length)) best = { chain };
+  }
+  if (!best) return null;
+  const departmentId = best.chain[0] === containerRoot && best.chain.length > 1 ? best.chain[1] : best.chain[0];
+  return decodeHtmlEntities(tree.get(departmentId)!.name.trim()) || null;
 }
 
 import { fetchWooSafely } from "../lib/wooSafeHttp";
@@ -185,6 +237,23 @@ async function fetchAllWooProducts(storeUrl: string, consumerKey: string, consum
   }
 
   return allProducts;
+}
+
+async function fetchWooCategoryTree(storeUrl: string, consumerKey: string, consumerSecret: string): Promise<WooCategoryTree> {
+  const tree: WooCategoryTree = new Map();
+  for (let page = 1; page <= WOO_MAX_PAGES; page++) {
+    const response = await fetchWoo(storeUrl.replace(/\/$/, ""), `/wp-json/wc/v3/products/categories?per_page=100&page=${page}`, consumerKey, consumerSecret);
+    const values = await response.json().catch(() => { throw new WooCommerceUpstreamError("malformed"); }) as Array<{ id?: number; name?: string; parent?: number }>;
+    if (!Array.isArray(values)) throw new WooCommerceUpstreamError("malformed");
+    for (const value of values) {
+      if (value.id == null || !value.name) continue;
+      tree.set(String(value.id), { name: value.name, parent: value.parent ? String(value.parent) : null });
+    }
+    const pages = Number(response.headers.get("X-WP-TotalPages") ?? "1");
+    if (!Number.isSafeInteger(pages) || pages < 1 || pages > WOO_MAX_PAGES) throw new WooCommerceUpstreamError("malformed");
+    if (page >= pages || values.length === 0) return tree;
+  }
+  throw new WooCommerceUpstreamError("malformed");
 }
 
 async function fetchWooProduct(storeUrl: string, productId: string, consumerKey: string, consumerSecret: string): Promise<WooProduct> {
@@ -244,7 +313,8 @@ async function syncWooProductVariants(input: {
     if (!catalogItemId) {
       const created = await db.insert(catalogItemsTable).values({
         tenantId, name: `${product.name ?? parent[0].name} — ${label}`, description: parent[0].description,
-        category: parent[0].category, price, compareAtPrice: sale, sku: variation.sku?.trim() || null, barcode,
+        category: parent[0].category, luciferCruzCategory: parent[0].luciferCruzCategory, alavontCategory: parent[0].alavontCategory,
+        price, compareAtPrice: sale, sku: variation.sku?.trim() || null, barcode,
         isAvailable, isTaxable: parent[0].isTaxable, stockQuantity: "0", imageUrl,
         metadata: wooVariationMetadata(parentMetadata, null, parentCatalogItemId),
         alavontName: `${product.name ?? parent[0].name} — ${label}`, luciferCruzName: `${product.name ?? parent[0].name} — ${label}`,
@@ -261,6 +331,9 @@ async function syncWooProductVariants(input: {
         isVisible: parentMetadata.isVisible !== false };
       await db.update(catalogItemsTable).set({
         name: `${product.name ?? parent[0].name} — ${label}`, price, compareAtPrice: sale,
+        // Variations follow the parent's categories; they were never refreshed
+        // before, which left stale Woo categories on the storefront.
+        category: parent[0].category, luciferCruzCategory: parent[0].luciferCruzCategory, alavontCategory: parent[0].alavontCategory,
         sku: variation.sku?.trim() || null, barcode, isAvailable, imageUrl,
         metadata: variantMetadata, updatedAt: new Date(),
       }).where(and(eq(catalogItemsTable.tenantId, tenantId), eq(catalogItemsTable.id, catalogItemId)));
@@ -325,7 +398,9 @@ export async function syncHandler(req: import("express").Request, res: import("e
     }
 
     let products: WooProduct[];
+    let categoryTree: WooCategoryTree;
     try {
+      categoryTree = await fetchWooCategoryTree(storeUrl, consumerKey, consumerSecret);
       products = targetWooProductId
         ? [await fetchWooProduct(storeUrl, targetWooProductId, consumerKey, consumerSecret)]
         : await fetchAllWooProducts(storeUrl, consumerKey, consumerSecret);
@@ -348,7 +423,8 @@ export async function syncHandler(req: import("express").Request, res: import("e
         const lcName: string = product.name?.trim() || "";
         const salePrice = product.sale_price ? parseFloat(product.sale_price) : null;
         const regularPrice = parseFloat(product.regular_price || product.price || product.sale_price || "0") || 0;
-        const category = pickWooCategory(product.categories);
+        const category = pickWooCategory(product.categories, categoryTree);
+        const department = pickWooDepartment(product.categories, categoryTree) ?? category;
         const imageUrls = (product.images ?? [])
           .map((image) => image.src?.trim() || "")
           .filter(Boolean);
@@ -387,7 +463,7 @@ export async function syncHandler(req: import("express").Request, res: import("e
           luciferCruzName: lcName,
           luciferCruzImageUrl: imageUrl,
           luciferCruzDescription: description,
-          luciferCruzCategory: category,
+          luciferCruzCategory: department,
           receiptName: lcName,
           labelName: lcName,
           labName: lcName,
