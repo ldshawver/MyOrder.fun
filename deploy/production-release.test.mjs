@@ -79,7 +79,7 @@ function assertPinnedSmokeComposeEnvironment(options) {
     options.env.MYORDER_MIGRATE_IMAGE,
     `ghcr.io/ldshawver/myorder-migrate@${APPROVED_RELEASE.manifests.migrate}`,
   );
-  assert.equal(options.env.WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED, "false");
+  assert.equal(options.env.WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED, "true");
 }
 
 test("production smoke Compose service inventory uses the pinned release environment", () => {
@@ -238,7 +238,7 @@ const expectedConfig = {
         SESSION_SECRET: "masked",
         SETTINGS_ENC_KEY: "masked",
         MYORDER_OWNER_CLERK_ID: "user_testowner",
-        WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED: "false",
+        WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED: "true",
         RECEIPT_PRINT_ENABLED: "false",
         LABEL_PRINT_ENABLED: "false",
         ORDER_NOTIFICATION_WORKER_ENABLED: "0",
@@ -962,12 +962,12 @@ test("production Compose is pinned to the production database, release images, v
   wrongClerkProxy.services.platform.build.args.VITE_CLERK_PROXY_URL = "https://clerk.myorder.fun";
   assert.throws(() => assertProductionConfig(wrongClerkProxy), /proxy URLs/);
   assert.equal(assertProductionConfig(expectedConfig), true);
-  const enabledWoo = structuredClone(expectedConfig);
-  enabledWoo.services.api.environment.WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED = "true";
-  assert.throws(() => assertProductionConfig(enabledWoo), /remain explicitly disabled/);
+  const disabledWoo = structuredClone(expectedConfig);
+  disabledWoo.services.api.environment.WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED = "false";
+  assert.throws(() => assertProductionConfig(disabledWoo), /must be explicitly enabled/);
   const missingWooPolicy = structuredClone(expectedConfig);
   delete missingWooPolicy.services.api.environment.WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED;
-  assert.throws(() => assertProductionConfig(missingWooPolicy), /remain explicitly disabled/);
+  assert.throws(() => assertProductionConfig(missingWooPolicy), /must be explicitly enabled/);
   const wrongRole = structuredClone(expectedConfig);
   wrongRole.services.db.environment.POSTGRES_USER = "staging_user";
   assert.throws(() => assertProductionConfig(wrongRole), /PostgreSQL role/);
@@ -1029,7 +1029,7 @@ test("release deploys only digest-pinned approved artifacts with external Woo di
   assert.match(overlay, /image: \$\{MYORDER_PLATFORM_IMAGE:\?approved Platform image is required\}/);
   assert.match(overlay, /image: \$\{MYORDER_MIGRATE_IMAGE:\?approved Migrator image is required\}/);
   assert.equal((overlay.match(/pull_policy: never/g) ?? []).length, 3);
-  assert.match(overlay, /WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED: "false"/);
+  assert.match(overlay, /WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED: "true"/);
   assert.match(overlay, /RECEIPT_PRINT_ENABLED: "false"/);
   assert.match(overlay, /LABEL_PRINT_ENABLED: "false"/);
   assert.match(overlay, /ORDER_NOTIFICATION_WORKER_ENABLED: \$\{ORDER_NOTIFICATION_WORKER_ENABLED:-0\}/);

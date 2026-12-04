@@ -539,8 +539,10 @@ export function assertProductionConfig(config, expected) {
     throw new Error("Production API and Platform Clerk proxy URLs must match the MyOrder proxy route");
   if (!/^user_[A-Za-z0-9_-]+$/.test(api.MYORDER_OWNER_CLERK_ID))
     throw new Error("Production owner Clerk subject is invalid");
-  if (api.WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED !== "false")
-    throw new Error("Production WooCommerce external integration must remain explicitly disabled for this release");
+  // Lucifer Cruz catalog sync and Woo webhooks need the external integration.
+  // Per-tenant store URL, credential and webhook-secret checks still apply.
+  if (api.WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED !== "true")
+    throw new Error("Production WooCommerce external integration must be explicitly enabled for this release");
   if (
     api.RECEIPT_PRINT_ENABLED !== "false" ||
     api.LABEL_PRINT_ENABLED !== "false"
@@ -636,7 +638,7 @@ function releaseComposeEnvironment() {
     MYORDER_API_IMAGE: approvedImageReference("api"),
     MYORDER_PLATFORM_IMAGE: approvedImageReference("platform"),
     MYORDER_MIGRATE_IMAGE: approvedImageReference("migrate"),
-    WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED: "false",
+    WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED: "true",
   };
 }
 
@@ -2363,7 +2365,7 @@ async function main() {
     MYORDER_API_IMAGE: approvedImageReference("api"),
     MYORDER_PLATFORM_IMAGE: approvedImageReference("platform"),
     MYORDER_MIGRATE_IMAGE: approvedImageReference("migrate"),
-    WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED: "false",
+    WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED: "true",
   });
   const releaseRoot = path.join(PRODUCTION.root, "releases", String(sha));
   assertRelease({ sha, tree, baseSha, baseTree, releaseRoot, archivePath, archiveSha256 });

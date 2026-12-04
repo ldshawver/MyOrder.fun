@@ -54,9 +54,10 @@ lineage and 0075/0076 effects, requires all P0 objects to be absent, checks the
 approved SQL checksum, and verifies the marker/provenance schema and unchanged
 Drizzle ledger after applying the patch. Other staging mutations run the
 read-only migration validator and require P0 provenance, 0075/0076 schema, and
-an explicit WooCommerce external-integration policy. In production-only mode,
-the API runtime must render
-`WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED=false`; staging does not require a
+an explicit WooCommerce external-integration policy. Production renders
+`WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED=true` so the Lucifer Cruz catalog
+sync and Woo webhooks run; per-tenant store URL, credential and webhook-secret
+checks still apply. Staging in production-only mode does not require a
 Woo store and all server-side Woo requests fail closed. Explicitly enabled
 staging retains origin, tenant, webhook-secret, and credential checks.
 

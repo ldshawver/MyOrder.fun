@@ -5,7 +5,7 @@ services:
     environment:
       # Production currently has working IPv4 egress for Clerk session verification.
       NODE_OPTIONS: "--dns-result-order=ipv4first --no-network-family-autoselection"
-      WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED: "false"
+      WOOCOMMERCE_EXTERNAL_INTEGRATION_ENABLED: "true"
       RECEIPT_PRINT_ENABLED: "false"
       LABEL_PRINT_ENABLED: "false"
       ORDER_NOTIFICATION_WORKER_ENABLED: ${ORDER_NOTIFICATION_WORKER_ENABLED:-0}
