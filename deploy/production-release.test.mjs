@@ -1757,3 +1757,10 @@ test("the pinned SSH firewall is a non-writer only with the reviewed command and
   assert.throws(() => assertKnownNonWriterService(properties.Id, { ...properties, ExecStartPost: "/bin/sh" }), /Unexpected/);
   assert.throws(() => assertKnownNonWriterService(properties.Id, { ...properties, rulesSha256: "wrong" }), /reviewed firewall/);
 });
+
+test("production public catalogue smoke counts one product per Woo product, matching the grouped storefront", async () => {
+  const { PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL } = await import("./production-release.mjs");
+  assert.match(PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, /GROUP BY ci\.woo_product_id/);
+  assert.match(PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, /woo_variation_id IS NULL AND NOT published/);
+  assert.match(PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, /is_available=true AND published/);
+});

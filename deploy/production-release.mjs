@@ -228,6 +228,35 @@ export const PRODUCTION_STEPS = Object.freeze([
   "smoke",
 ]);
 
+// Mirrors collapseWooVariations in routes/public-catalog.ts (V2.2.18+): the
+// public catalogue lists one card per Woo product, not one per variation row.
+// A product counts when at least one of its rows is available and published,
+// and its parent row (woo_variation_id IS NULL), if present, is published.
+export const PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL = `
+        SELECT count(*) FROM (
+          SELECT ci.woo_product_id,
+            bool_or(ci.is_available=true AND published) AS sellable,
+            bool_or(ci.woo_variation_id IS NULL AND NOT published) AS hidden_parent
+          FROM (
+            SELECT ci.*,
+              (NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"isVisible":false}'::jsonb
+               AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"archived":true}'::jsonb
+               AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"safeOnlyDuplicate":true}'::jsonb
+               AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"complianceHold":true}'::jsonb
+               AND ci.metadata->>'mergedIntoCatalogItemId' IS NULL) AS published
+            FROM catalog_items ci
+            JOIN tenants t ON t.id=ci.tenant_id
+            WHERE t.status='active'
+              AND ci.is_woo_managed=true
+              AND ci.merchant_product_source='woo'
+              AND ci.woo_product_id IS NOT NULL
+              AND ci.woo_product_id<>''
+          ) ci
+          GROUP BY ci.woo_product_id
+        ) products
+        WHERE sellable AND NOT hidden_parent
+      `;
+
 export const PRODUCTION_SMOKE_DOCKER_CHECKS = Object.freeze({
   activeTenantProjection: "production smoke active-tenant projection",
   catalogueEligibilityProjection:
@@ -2590,21 +2619,8 @@ async function main() {
       );
       if (activeTenants !== 1)
         throw new Error("Production public catalog tenant mapping is ambiguous");
-      const eligiblePublicTotal = Number(query(compose, `
-        SELECT count(*) FROM catalog_items ci
-        JOIN tenants t ON t.id=ci.tenant_id
-        WHERE t.status='active'
-          AND ci.is_woo_managed=true
-          AND ci.merchant_product_source='woo'
-          AND ci.is_available=true
-          AND ci.woo_product_id IS NOT NULL
-          AND ci.woo_product_id<>''
-          AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"isVisible":false}'::jsonb
-          AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"archived":true}'::jsonb
-          AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"safeOnlyDuplicate":true}'::jsonb
-          AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"complianceHold":true}'::jsonb
-          AND ci.metadata->>'mergedIntoCatalogItemId' IS NULL
-      `, {}, PRODUCTION_SMOKE_DOCKER_CHECKS.catalogueEligibilityProjection));
+      const eligiblePublicTotal = Number(query(compose, PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, {},
+        PRODUCTION_SMOKE_DOCKER_CHECKS.catalogueEligibilityProjection));
       if (!Number.isSafeInteger(eligiblePublicTotal) || eligiblePublicTotal <= 0)
         throw new Error("Production public catalog database eligibility projection is empty or invalid");
       const publicCatalogItems = assertPublicCatalogSmokePayload(publicCatalogBody, eligiblePublicTotal);
