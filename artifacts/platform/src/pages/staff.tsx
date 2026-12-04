@@ -82,6 +82,7 @@ type ShiftSetup = {
   inventoryConfirmed?: boolean;
   cashStorage?: "drawer" | "bag";
   reconciliationLocationId?: number;
+  supervisorAuthorizationCode?: string;
 };
 
 type EnrichedItem = {
@@ -288,6 +289,7 @@ function ClockInPanel({ onClockIn, getToken }: {
   const [cashBankStart, setCashBankStart] = useState("100.00");
   const [reconciliationLocations, setReconciliationLocations] = useState<{ id: number; name: string }[]>([]);
   const [reconciliationLocationId, setReconciliationLocationId] = useState("");
+  const [supervisorAuthorizationCode, setSupervisorAuthorizationCode] = useState("");
   const validCashBank = /^\d{1,8}(?:\.\d{1,2})?$/.test(cashBankStart);
   const needsTransfer = template.some(row => row.rowType === "item" && row.catalogItemId != null &&
     Number(quantities[row.id]) !== (row.startingQuantityDefault ?? 0));
@@ -398,6 +400,7 @@ function ClockInPanel({ onClockIn, getToken }: {
         inventoryConfirmed: true,
         cashStorage,
         reconciliationLocationId: reconciliationLocationId ? Number(reconciliationLocationId) : undefined,
+        supervisorAuthorizationCode: supervisorAuthorizationCode.trim(),
       });
     } catch (err) {
       setError((err as Error).message ?? "Clock-in failed. Please try again.");
@@ -657,6 +660,9 @@ function ClockInPanel({ onClockIn, getToken }: {
           <input type="checkbox" checked={inventoryAgreed} onChange={event => setInventoryAgreed(event.target.checked)} className="mt-1 size-4 accent-primary" data-testid="checkbox-inventory-agreement" />
           <span>I agree these are the cash and inventory amounts on hand at the start of my shift.</span>
         </label>
+        <label className="block text-sm">Supervisor authorization code <span className="text-xs text-muted-foreground">(required only when the reconciliation source lacks inventory)</span>
+          <Input className="mt-1 font-mono uppercase" value={supervisorAuthorizationCode} onChange={event => setSupervisorAuthorizationCode(event.target.value.toUpperCase())} placeholder="One-time code" data-testid="input-supervisor-inventory-code" />
+        </label>
         <Button
           className="w-full rounded-xl h-10 font-bold text-sm shadow-lg shadow-primary/20"
           onClick={handleSubmit}
@@ -669,6 +675,12 @@ function ClockInPanel({ onClockIn, getToken }: {
       </div>
     </div>
   );
+}
+
+function SupervisorInventoryOverride({ getToken }: { getToken: () => Promise<string | null> }) {
+  const [boxAssignmentId, setBoxAssignmentId] = useState("sales-box-1"); const [code, setCode] = useState<string | null>(null); const [error, setError] = useState<string | null>(null);
+  const generate = async () => { setCode(null); setError(null); const token = await getToken(); const response = await fetch("/api/shifts/inventory-override-codes", { method: "POST", headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify({ boxAssignmentId }) }); const data = await response.json().catch(() => ({})); if (!response.ok) { setError((data as { error?: string }).error ?? "Could not generate the authorization code"); return; } setCode((data as { code: string }).code); };
+  return <section className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-3" data-testid="supervisor-inventory-override"><div><h2 className="font-semibold">Authorize box inventory variance</h2><p className="text-xs text-muted-foreground mt-1">One use, expires in 15 minutes. This records a shift-opening variance and never adjusts storefront or backstock.</p></div><div className="flex flex-wrap gap-2"><select value={boxAssignmentId} onChange={event => setBoxAssignmentId(event.target.value)} className="h-10 rounded-md border bg-background px-3 text-sm"><option value="sales-box-1">CSR Sales Box 1</option><option value="sales-box-2">CSR Sales Box 2</option></select><Button onClick={() => void generate()} data-testid="button-generate-inventory-override">Generate code</Button></div>{code && <p className="rounded-lg border border-amber-400/30 bg-background/50 p-3 text-sm">Code: <span className="font-mono text-lg font-bold tracking-widest">{code}</span></p>}{error && <p className="text-xs text-destructive">{error}</p>}</section>;
 }
 
 function SetupCheck({ label, checked, onChange }: { label: string; checked: boolean; onChange: (checked: boolean) => void }) {
@@ -1619,6 +1631,7 @@ function CustomerServiceRepQueueContent() {
         cashBankStart,
         reconciliationLocationId: setup.reconciliationLocationId,
         boxAssignmentId: setup.boxAssignmentId,
+        supervisorAuthorizationCode: setup.supervisorAuthorizationCode ?? "",
         setup: {
           shiftLocationId: setup.shiftLocationId,
           deliveryOptionId: setup.deliveryOptionId,
@@ -1761,6 +1774,7 @@ function CustomerServiceRepQueueContent() {
       {isCsrOnly && user?.id != null && (
         <CsrAlertBanner currentUserId={user.id} onAccepted={refresh} />
       )}
+      {canManageGeneralSession && <SupervisorInventoryOverride getToken={getToken} />}
 
       {(!shiftLoading && (!generalQueuePaused || (canManageGeneralSession && generalSession.session))) && <section className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-4" data-testid="general-queue-management">
         <div className="flex flex-wrap items-start justify-between gap-3">

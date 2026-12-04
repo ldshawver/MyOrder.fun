@@ -275,6 +275,22 @@ export const shiftInventoryItemsTable = pgTable("shift_inventory_items", {
   shiftIdIdUnique: unique("shift_inventory_items_shift_id_id_unique").on(table.shiftId, table.id),
 }));
 
+/** One-time, short-lived supervisor approval for an opening-box inventory variance. */
+export const shiftInventoryOverrideCodesTable = pgTable("shift_inventory_override_codes", {
+  id: serial("id").primaryKey(),
+  tenantId: integer("tenant_id").notNull().references(() => tenantsTable.id),
+  boxAssignmentId: text("box_assignment_id").notNull(),
+  codeHash: text("code_hash").notNull(),
+  generatedByUserId: integer("generated_by_user_id").notNull().references(() => usersTable.id),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  redeemedAt: timestamp("redeemed_at", { withTimezone: true }),
+  redeemedByUserId: integer("redeemed_by_user_id").references(() => usersTable.id),
+  redeemedShiftId: integer("redeemed_shift_id").references(() => labTechShiftsTable.id),
+  discrepancySnapshot: json("discrepancy_snapshot"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+}, table => ({ tenantCodeHashUnique: unique("shift_inventory_override_codes_tenant_code_hash_unique").on(table.tenantId, table.codeHash) }));
+
 export type LabTechShift = typeof labTechShiftsTable.$inferSelect;
 export type InventoryTemplate = typeof inventoryTemplatesTable.$inferSelect;
 export type ShiftInventoryItem = typeof shiftInventoryItemsTable.$inferSelect;
+export type ShiftInventoryOverrideCode = typeof shiftInventoryOverrideCodesTable.$inferSelect;
