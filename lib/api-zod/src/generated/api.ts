@@ -690,6 +690,21 @@ export const CloseOrderForPaymentReviewResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -807,6 +822,21 @@ export const ListPaymentReviewOrdersResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -925,6 +955,21 @@ export const ListOrdersResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1152,6 +1197,21 @@ export const GetOrderResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1266,6 +1326,21 @@ export const UpdateOrderStatusResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1391,6 +1466,21 @@ export const AcceptOrderResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1512,6 +1602,21 @@ export const AdjustOrderEtaResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1621,6 +1726,21 @@ export const MarkOrderReadyResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1734,6 +1854,21 @@ export const ReassignOrderResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1872,6 +2007,21 @@ export const ListDelayedOrdersResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -1986,6 +2136,21 @@ export const GetRecentOrdersResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),
@@ -2927,6 +3092,21 @@ export const ConfirmPaymentResponse = zod.object({
   "customerName": zod.string().optional(),
   "customerEmail": zod.string().optional(),
   "status": zod.enum(['pending', 'submitted', 'confirmed', 'accepted', 'processing', 'in_progress', 'preparing', 'ready', 'shipped', 'delivered', 'completed', 'cancelled', 'voided', 'archived', 'refunded', 'reconciliation_required', 'closed_for_payment_review']),
+  "paymentEvidence": zod.object({
+  "providerOrderId": zod.string().nullable(),
+  "attemptState": zod.string().nullable(),
+  "recordedFundingSource": zod.string().nullable(),
+  "environment": zod.string().nullable(),
+  "captures": zod.array(zod.object({
+  "id": zod.string(),
+  "state": zod.string()
+})),
+  "captureEvents": zod.array(zod.object({
+  "id": zod.string(),
+  "eventType": zod.string()
+})).optional(),
+  "captureHistoryLimited": zod.boolean()
+}).optional().describe('Staff-only local payment references; an order ID is not proof of capture.'),
   "paymentStatus": zod.enum(['unpaid', 'pending', 'paid', 'partially_refunded', 'refunded', 'failed']),
   "paymentToken": zod.string().optional(),
   "subtotal": zod.number(),

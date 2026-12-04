@@ -10,6 +10,7 @@ import type { HandoffChecklist } from './handoffChecklist';
 import type { OrderCheckoutConfirmation } from './orderCheckoutConfirmation';
 import type { OrderFulfillmentStatus } from './orderFulfillmentStatus';
 import type { OrderItem } from './orderItem';
+import type { OrderPaymentEvidence } from './orderPaymentEvidence';
 import type { OrderPaymentStatus } from './orderPaymentStatus';
 import type { OrderPickupSchedule } from './orderPickupSchedule';
 import type { OrderRouteSource } from './orderRouteSource';
@@ -23,6 +24,7 @@ export interface Order {
   customerName?: string;
   customerEmail?: string;
   status: OrderStatus;
+  paymentEvidence?: OrderPaymentEvidence;
   paymentStatus: OrderPaymentStatus;
   paymentToken?: string;
   subtotal: number;

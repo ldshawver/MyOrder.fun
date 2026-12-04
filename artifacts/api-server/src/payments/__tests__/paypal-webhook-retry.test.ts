@@ -5,6 +5,7 @@ const state = vi.hoisted(() => ({
   events: [] as Array<Record<string, unknown>>,
   attempts: [] as Array<Record<string, unknown>>,
   locks: 0,
+  updatedTables: [] as string[],
 }));
 
 vi.mock("../inventory", () => ({ ensurePaidOrderInventoryReserved: vi.fn(), PaymentInventoryError: class extends Error {} }));
@@ -32,6 +33,7 @@ vi.mock("@workspace/db", () => {
     execute: vi.fn(async () => { state.locks++; }),
     select: () => ({ from: (selected: { table: string }) => ({ where: (condition: unknown) => ({ limit: async () => rows(selected.table).filter(row => matches(row, condition)).slice(0, 1) }) }) }),
     update: (selected: { table: string }) => ({ set: (values: Record<string, unknown>) => ({ where: async (condition: unknown) => {
+      state.updatedTables.push(selected.table);
       for (const row of rows(selected.table)) if (matches(row, condition)) Object.assign(row, values);
     } }) }),
   };
@@ -52,7 +54,7 @@ const headers = { transmissionId: "transmission", transmissionTime: "time", tran
 const event = { id: "WH-123", event_type: "CHECKOUT.ORDER.APPROVED", resource: { id: "P-123" } };
 const config = { enabled: true, environment: "sandbox" } as never;
 
-beforeEach(() => { state.events = []; state.attempts = [{ id: 11, tenantId: 2, provider: "paypal", providerEnvironment: "sandbox", providerOrderId: "P-123", state: "created", requestedAmount: "1.09", requestedCurrency: "USD" }]; state.locks = 0; });
+beforeEach(() => { state.events = []; state.attempts = [{ id: 11, tenantId: 2, provider: "paypal", providerEnvironment: "sandbox", providerOrderId: "P-123", state: "created", requestedAmount: "1.09", requestedCurrency: "USD" }]; state.locks = 0; state.updatedTables = []; });
 
 describe("PayPal signed webhook retries", () => {
   it("retries a verified event after provider lookup fails, then processes it once", async () => {
@@ -72,4 +74,24 @@ describe("PayPal signed webhook retries", () => {
     expect(getOrder).toHaveBeenCalledTimes(2);
     expect(state.locks).toBe(3);
   });
+  it.each(["DECLINED", "PENDING"])("records a signed v2 %s capture for review without initiating payment or settlement", async status => {
+    const getCapture = vi.fn(async () => ({ orderId: "P-123", captureId: "C-123", status, amount: { value: "1.09", currency: "USD" } }));
+    const captureOrder = vi.fn(); const createOrder = vi.fn();
+    const service = new PaymentService(config, { verifyWebhook: vi.fn(async () => true), getCapture, captureOrder, createOrder } as never);
+    const notification = { id: `WH-${status}`, event_type: `PAYMENT.CAPTURE.${status}`, resource: { id: "C-123" } };
+    await expect(service.verifyAndRecordWebhook(headers, notification)).resolves.toMatchObject({ processed: true });
+    expect(state.events[0]).toMatchObject({ processingState: "processed", providerCaptureId: "C-123", paymentAttemptId: 11 });
+    expect(state.attempts[0]).toMatchObject({ state: "reconciliation_required", reconciliationState: "pending" });
+    expect(state.updatedTables).not.toContain("orders");
+    expect(captureOrder).not.toHaveBeenCalled(); expect(createOrder).not.toHaveBeenCalled();
+    await service.verifyAndRecordWebhook(headers, notification);
+    expect(getCapture).toHaveBeenCalledTimes(1); expect(state.events).toHaveLength(1);
+  });
+  it("does not downgrade a settled attempt after a delayed decline notification", async () => {
+    state.attempts[0].state = "captured";
+    const service = new PaymentService(config, { verifyWebhook: vi.fn(async () => true), getCapture: vi.fn(async () => ({ orderId: "P-123", captureId: "C-123", status: "DECLINED", amount: { value: "1.09", currency: "USD" } })) } as never);
+    await service.verifyAndRecordWebhook(headers, { id: "WH-LATE-DECLINE", event_type: "PAYMENT.CAPTURE.DECLINED", resource: { id: "C-123" } });
+    expect(state.attempts[0].state).toBe("captured"); expect(state.updatedTables).not.toContain("orders");
+  });
+
 });
