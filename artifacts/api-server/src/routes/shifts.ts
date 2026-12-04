@@ -2,11 +2,13 @@ import { lockQueueOperatingMode } from "../lib/queueOperatingMode";
 import { customerVisibleNote } from "../lib/orderStage";
 import { requireTenantContext } from "../lib/tenantContext";
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
+import { createHash, randomBytes } from "node:crypto";
 import { eq, and, desc, asc, sql, inArray, notInArray } from "drizzle-orm";
 import {
   db,
   labTechShiftsTable,
   shiftInventoryItemsTable,
+  shiftInventoryOverrideCodesTable,
   inventoryTemplatesTable,
   catalogItemsTable,
   csrBoxesTable,
@@ -201,6 +203,19 @@ function logCsrShiftAuth(
 const router: IRouter = Router();
 const forbiddenInventoryBalanceMutationMessage = "inventory_balances mutation forbidden outside bootstrap-inventory, importer, and checkout deduction";
 router.use(requireAuth, loadDbUser, requireDbUser, requireApprovedWithCsrDebug, requireTenantContext);
+const inventoryOverrideCodeBody = z.object({ boxAssignmentId: z.enum(["sales-box-1", "sales-box-2"]) }).strict();
+const inventoryOverrideCodeHash = (code: string) => createHash("sha256").update(code).digest("hex");
+router.post("/shifts/inventory-override-codes", requireRole("supervisor", "admin", "global_admin"), async (req, res): Promise<void> => {
+  const parsed = inventoryOverrideCodeBody.safeParse(req.body);
+  if (!parsed.success) { res.status(400).json({ error: "Select CSR Sales Box 1 or 2" }); return; }
+  const actor = req.dbUser!; const tenantId = req.authorizedTenantId!;
+  const [box] = await db.select({ id: csrBoxesTable.id }).from(csrBoxesTable).where(and(eq(csrBoxesTable.tenantId, tenantId), eq(csrBoxesTable.slug, parsed.data.boxAssignmentId), eq(csrBoxesTable.isActive, true))).limit(1);
+  if (!box) { res.status(422).json({ error: "That CSR box is not active" }); return; }
+  const code = randomBytes(5).toString("hex").toUpperCase(); const expiresAt = new Date(Date.now() + 15 * 60_000);
+  await db.insert(shiftInventoryOverrideCodesTable).values({ tenantId, boxAssignmentId: parsed.data.boxAssignmentId, codeHash: inventoryOverrideCodeHash(code), generatedByUserId: actor.id, expiresAt });
+  await writeAuditLog({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, tenantId, action: "SHIFT_INVENTORY_OVERRIDE_CODE_GENERATED", resourceType: "shift_inventory_override_code", resourceId: parsed.data.boxAssignmentId, metadata: { expiresAt: expiresAt.toISOString() }, ipAddress: getClientIp(req) });
+  res.status(201).json({ code, boxAssignmentId: parsed.data.boxAssignmentId, expiresAt: expiresAt.toISOString() });
+});
 const RoutingStrategyBody = z.object({
   routingStrategy: z.enum(["round_robin", "geo", "pickup_delivery", "manual", "default_queue"]),
   reason: z.string().trim().min(1).max(1000),
@@ -1331,10 +1346,11 @@ router.post(
       }
     }
 
-    const { inventorySnapshot, inventory: legacyInventory = [], boxAssignmentId, setup, cashBankStart, reconciliationLocationId } = req.body as {
+    const { inventorySnapshot, inventory: legacyInventory = [], boxAssignmentId, supervisorAuthorizationCode, setup, cashBankStart, reconciliationLocationId } = req.body as {
       inventorySnapshot?: { templateItemId: number; quantityStart: number }[];
       inventory?: { catalogItemId?: number; itemName: string; unitPrice?: number; quantityStart: number }[];
       boxAssignmentId?: string;
+      supervisorAuthorizationCode?: string;
       cashBankStart?: unknown;
       reconciliationLocationId?: unknown;
       setup?: {
@@ -1391,6 +1407,8 @@ router.post(
     )).limit(1);
     if (!selectedBoxRow) { res.status(422).json({ error: "Select an active CSR box for this tenant" }); return; }
     const selectedBox = selectedBoxRow.slug;
+    const authorizationCodeHash = typeof supervisorAuthorizationCode === "string" && supervisorAuthorizationCode.trim()
+      ? inventoryOverrideCodeHash(supervisorAuthorizationCode.trim().toUpperCase()) : null;
 
     // Auto-validate WiFi: compare entered SSID against admin-approved list
     const activeCsrSettings = await getTenantCsrSettings(tenantId);
@@ -1433,6 +1451,7 @@ router.post(
       return;
     }
 
+    let inventoryOverride: { id: number; discrepancies: { templateItemId: number; itemName: string | null; requested: string; recorded: string; unavailable: string }[] } | null = null;
     const startShift = () => db.transaction(async tx => {
       await lockQueueOperatingMode(tx, tenantId);
       const [alreadyActive] = await tx.select().from(labTechShiftsTable).where(and(
@@ -1529,7 +1548,22 @@ router.post(
             const amount = fillsBox ? agreed - recorded : recorded - agreed;
             const available = quantityUnits(balanceByKey.get(`${source}:${itemId}`)?.quantityOnHand ?? "0")
               - (reservedByKey.get(`${source}:${itemId}`) ?? 0n);
-            if (amount > available) throw new InventoryMovementError(409, `Not enough unreserved stock to reconcile ${row.itemName}`);
+            if (amount > available) {
+              if (!fillsBox || !authorizationCodeHash) throw new InventoryMovementError(409, `Not enough unreserved stock to reconcile ${row.itemName}. A supervisor authorization code is required to record an opening-box variance.`);
+              if (!inventoryOverride) {
+                const [code] = await tx.select().from(shiftInventoryOverrideCodesTable).where(and(
+                  eq(shiftInventoryOverrideCodesTable.tenantId, tenantId),
+                  eq(shiftInventoryOverrideCodesTable.boxAssignmentId, selectedBox),
+                  eq(shiftInventoryOverrideCodesTable.codeHash, authorizationCodeHash),
+                  sql`${shiftInventoryOverrideCodesTable.redeemedAt} IS NULL`,
+                  sql`${shiftInventoryOverrideCodesTable.expiresAt} > now()`,
+                )).for("update").limit(1);
+                if (!code) throw new InventoryMovementError(403, "The supervisor authorization code is invalid, expired, already used, or for another box.");
+                inventoryOverride = { id: code.id, discrepancies: [] };
+              }
+              inventoryOverride.discrepancies.push({ templateItemId: row.id, itemName: row.itemName, requested: quantityText(agreed), recorded: quantityText(recorded), unavailable: quantityText(amount - available) });
+              continue;
+            }
             const transfer = await transferInventory(tx, {
               tenantId, actor: { id: tech.id, email: tech.email, role: tech.role, ipAddress: req.ip },
               entityType: "catalog", itemId, sourceLocationId: source, destinationLocationId: destination,
@@ -1567,6 +1601,10 @@ router.post(
         await tx.insert(shiftInventoryItemsTable).values(inserts);
         inventoryItemsInserted = inserts.length;
       }
+      if (inventoryOverride) {
+        const redeemed = await tx.update(shiftInventoryOverrideCodesTable).set({ redeemedAt: new Date(), redeemedByUserId: tech.id, redeemedShiftId: created.id, discrepancySnapshot: { boxAssignmentId: selectedBox, discrepancies: inventoryOverride.discrepancies } }).where(and(eq(shiftInventoryOverrideCodesTable.id, inventoryOverride.id), sql`${shiftInventoryOverrideCodesTable.redeemedAt} IS NULL`)).returning({ id: shiftInventoryOverrideCodesTable.id });
+        if (!redeemed.length) throw new InventoryMovementError(409, "The supervisor authorization code was already used. Generate a new code and try again.");
+      }
       return { created, inventoryItemsInserted } as const;
     });
     let shiftResult: Awaited<ReturnType<typeof startShift>>;
@@ -1584,6 +1622,8 @@ router.post(
     if ("openSession" in shiftResult) { res.status(409).json({ error: "Reconcile and close the General Queue cash session before starting a CSR shift" }); return; }
     if ("occupied" in shiftResult) { res.status(409).json({ error: "This CSR box is already checked out" }); return; }
     const { created: shift, inventoryItemsInserted } = shiftResult;
+
+    if (inventoryOverride) await writeAuditLog({ actorId: tech.id, actorEmail: tech.email, actorRole: tech.role, tenantId, action: "SHIFT_INVENTORY_OVERRIDE_CODE_REDEEMED", resourceType: "lab_tech_shift", resourceId: String(shift.id), metadata: { boxAssignmentId: selectedBox, discrepancies: inventoryOverride.discrepancies, authorizationCodeId: inventoryOverride.id }, ipAddress: ip });
 
     await printShiftDocuments({ tenantId, shiftId: shift.id, operatorUserId: tech.id }, { kind: "clock_in" });
 
