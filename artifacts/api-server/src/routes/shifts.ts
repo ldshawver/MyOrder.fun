@@ -1605,7 +1605,7 @@ router.post(
         const redeemed = await tx.update(shiftInventoryOverrideCodesTable).set({ redeemedAt: new Date(), redeemedByUserId: tech.id, redeemedShiftId: created.id, discrepancySnapshot: { boxAssignmentId: selectedBox, discrepancies: inventoryOverride.discrepancies } }).where(and(eq(shiftInventoryOverrideCodesTable.id, inventoryOverride.id), sql`${shiftInventoryOverrideCodesTable.redeemedAt} IS NULL`)).returning({ id: shiftInventoryOverrideCodesTable.id });
         if (!redeemed.length) throw new InventoryMovementError(409, "The supervisor authorization code was already used. Generate a new code and try again.");
       }
-      return { created, inventoryItemsInserted } as const;
+      return { created, inventoryItemsInserted, inventoryOverride } as const;
     });
     let shiftResult: Awaited<ReturnType<typeof startShift>>;
     try {
@@ -1621,9 +1621,9 @@ router.post(
     }
     if ("openSession" in shiftResult) { res.status(409).json({ error: "Reconcile and close the General Queue cash session before starting a CSR shift" }); return; }
     if ("occupied" in shiftResult) { res.status(409).json({ error: "This CSR box is already checked out" }); return; }
-    const { created: shift, inventoryItemsInserted } = shiftResult;
+    const { created: shift, inventoryItemsInserted, inventoryOverride: redeemedOverride } = shiftResult;
 
-    if (inventoryOverride) await writeAuditLog({ actorId: tech.id, actorEmail: tech.email, actorRole: tech.role, tenantId, action: "SHIFT_INVENTORY_OVERRIDE_CODE_REDEEMED", resourceType: "lab_tech_shift", resourceId: String(shift.id), metadata: { boxAssignmentId: selectedBox, discrepancies: inventoryOverride.discrepancies, authorizationCodeId: inventoryOverride.id }, ipAddress: ip });
+    if (redeemedOverride) await writeAuditLog({ actorId: tech.id, actorEmail: tech.email, actorRole: tech.role, tenantId, action: "SHIFT_INVENTORY_OVERRIDE_CODE_REDEEMED", resourceType: "lab_tech_shift", resourceId: String(shift.id), metadata: { boxAssignmentId: selectedBox, discrepancies: redeemedOverride.discrepancies, authorizationCodeId: redeemedOverride.id }, ipAddress: ip });
 
     await printShiftDocuments({ tenantId, shiftId: shift.id, operatorUserId: tech.id }, { kind: "clock_in" });
 
