@@ -971,4 +971,84 @@ operationalDescribe("POS opening-manager operational flow", () => {
     expect(supervisorOpen.status, supervisorOpen.text).toBe(409);
     expect(supervisorOpen.body.error).toContain("paused while a CSR shift is active");
   }, 60_000);
+
+  it("rolls back a supervisor override when its required audit insert fails, then permits one audited retry", async () => {
+    const [tenant] = await db.select().from(tenantsTable).where(sql`${tenantsTable.slug} = 'pos-e2e-house'`).limit(1);
+    const [box] = await db.select().from(csrBoxesTable).where(sql`${csrBoxesTable.tenantId} = ${tenant.id} AND ${csrBoxesTable.slug} = 'sales-box-1'`).limit(1);
+    const [item] = await db.select().from(catalogItemsTable).where(sql`${catalogItemsTable.id} = ${catalogItemId}`).limit(1);
+    const [boxLocation] = await db.select().from(inventoryLocationsTable).where(sql`${inventoryLocationsTable.tenantId} = ${tenant.id} AND ${inventoryLocationsTable.csrBoxId} = ${box.id}`).limit(1);
+    const [templateItem] = await db.select().from(inventoryTemplatesTable).where(sql`${inventoryTemplatesTable.tenantId} = ${tenant.id} AND ${inventoryTemplatesTable.catalogItemId} = ${item.id}`).limit(1);
+    const [backstock] = await db.insert(inventoryLocationsTable).values({
+      tenantId: tenant.id, type: "backstock", name: "Atomic override integration backstock", isActive: true,
+    }).returning();
+    await db.update(inventoryBalancesTable).set({ quantityOnHand: "5" }).where(sql`${inventoryBalancesTable.tenantId} = ${tenant.id} AND ${inventoryBalancesTable.locationId} = ${boxLocation.id} AND ${inventoryBalancesTable.productId} = ${item.id}`);
+    await db.insert(inventoryBalancesTable).values({
+      tenantId: tenant.id, locationId: backstock.id, productId: item.id, quantityOnHand: "1", parLevel: "0",
+    });
+
+    const generated = await as("supervisor").post("/api/shifts/inventory-override-codes").send({ boxAssignmentId: "sales-box-1" });
+    expect(generated.status, generated.text).toBe(201);
+    const authorizationCode = generated.body.code as string;
+    expect(authorizationCode).toMatch(/^[A-F0-9]{10}$/);
+
+    const openingRequest = {
+      boxAssignmentId: "sales-box-1",
+      reconciliationLocationId: backstock.id,
+      supervisorAuthorizationCode: authorizationCode,
+      inventorySnapshot: [{ templateItemId: templateItem.id, quantityStart: 10 }],
+      setup: { wifiReady: true, printerReady: true, locationReady: true, inventoryConfirmed: true, parLevelsConfirmed: true },
+    };
+    await db.execute(sql.raw(`
+      CREATE OR REPLACE FUNCTION force_shift_override_audit_failure() RETURNS trigger
+      LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'forced shift override audit failure'; END; $$;
+      CREATE TRIGGER force_shift_override_audit_failure
+      BEFORE INSERT ON audit_logs
+      FOR EACH ROW WHEN (NEW.action = 'SHIFT_INVENTORY_OVERRIDE_CODE_REDEEMED')
+      EXECUTE FUNCTION force_shift_override_audit_failure();
+    `));
+    try {
+      const failed = await as("csr").post("/api/shifts/clock-in").send(openingRequest);
+      expect(failed.status, failed.text).not.toBe(201);
+      expect(failed.status).toBe(503);
+      expect(failed.body).toEqual({ error: "Unable to record the authorized inventory discrepancy. Please retry." });
+
+      const failedState = await db.execute(sql`
+        SELECT
+          (SELECT count(*)::int FROM lab_tech_shifts WHERE tenant_id = ${tenant.id} AND tech_id = (SELECT id FROM users WHERE clerk_id = ${identities.csr.clerkId}) AND status = 'active') AS shifts,
+          (SELECT count(*)::int FROM audit_logs WHERE tenant_id = ${tenant.id} AND action = 'SHIFT_INVENTORY_OVERRIDE_CODE_REDEEMED') AS audits,
+          (SELECT count(*)::int FROM shift_inventory_override_codes WHERE tenant_id = ${tenant.id} AND redeemed_at IS NOT NULL) AS redemptions,
+          (SELECT quantity_on_hand::text FROM inventory_balances WHERE tenant_id = ${tenant.id} AND location_id = ${boxLocation.id} AND product_id = ${item.id}) AS box_quantity,
+          (SELECT quantity_on_hand::text FROM inventory_balances WHERE tenant_id = ${tenant.id} AND location_id = ${backstock.id} AND product_id = ${item.id}) AS backstock_quantity
+      `);
+      expect(failedState.rows[0]).toMatchObject({ shifts: 0, audits: 0, redemptions: 0, box_quantity: "5.000000", backstock_quantity: "1.000000" });
+    } finally {
+      await db.execute(sql.raw("DROP TRIGGER IF EXISTS force_shift_override_audit_failure ON audit_logs; DROP FUNCTION IF EXISTS force_shift_override_audit_failure();"));
+    }
+
+    const retried = await as("csr").post("/api/shifts/clock-in").send(openingRequest);
+    expect(retried.status, retried.text).toBe(201);
+    const shiftId = Number(retried.body.shift.id);
+    const successState = await db.execute(sql`
+      SELECT
+        (SELECT count(*)::int FROM lab_tech_shifts WHERE id = ${shiftId} AND tenant_id = ${tenant.id}) AS shifts,
+        (SELECT count(*)::int FROM audit_logs WHERE tenant_id = ${tenant.id} AND action = 'SHIFT_INVENTORY_OVERRIDE_CODE_REDEEMED' AND resource_id = ${String(shiftId)}) AS audits,
+        (SELECT count(*)::int FROM shift_inventory_override_codes WHERE tenant_id = ${tenant.id} AND redeemed_shift_id = ${shiftId} AND redeemed_by_user_id = (SELECT id FROM users WHERE clerk_id = ${identities.csr.clerkId})) AS redemptions,
+        (SELECT metadata FROM audit_logs WHERE tenant_id = ${tenant.id} AND action = 'SHIFT_INVENTORY_OVERRIDE_CODE_REDEEMED' AND resource_id = ${String(shiftId)} LIMIT 1) AS metadata,
+        (SELECT quantity_on_hand::text FROM inventory_balances WHERE tenant_id = ${tenant.id} AND location_id = ${boxLocation.id} AND product_id = ${item.id}) AS box_quantity,
+        (SELECT quantity_on_hand::text FROM inventory_balances WHERE tenant_id = ${tenant.id} AND location_id = ${backstock.id} AND product_id = ${item.id}) AS backstock_quantity
+    `);
+    expect(successState.rows[0]).toMatchObject({ shifts: 1, audits: 1, redemptions: 1, box_quantity: "5.000000", backstock_quantity: "1.000000" });
+    expect(successState.rows[0]?.metadata).toMatchObject({
+      boxAssignmentId: "sales-box-1", boxInventoryLocationId: boxLocation.id,
+      supervisorUserId: expect.any(Number), csrUserId: expect.any(Number), shiftId,
+      authorizationCodeId: expect.any(Number), discrepancies: [expect.objectContaining({ requested: "10.000000", recorded: "5.000000", discrepancy: "5.000000", unavailable: "4.000000" })],
+    });
+    expect(JSON.stringify(successState.rows[0]?.metadata)).not.toContain(authorizationCode);
+
+    // Release the box so this request reaches the authorization-code gate,
+    // rather than being rejected first by the active-box guard.
+    await db.update(labTechShiftsTable).set({ status: "clocked_out", clockedOutAt: new Date() }).where(sql`${labTechShiftsTable.id} = ${shiftId}`);
+    const reused = await as("csr2").post("/api/shifts/clock-in").send(openingRequest);
+    expect(reused.status, reused.text).toBe(403);
+  }, 60_000);
 });
