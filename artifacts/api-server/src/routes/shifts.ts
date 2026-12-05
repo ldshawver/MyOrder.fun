@@ -1451,7 +1451,19 @@ router.post(
       return;
     }
 
-    let inventoryOverride: { id: number; discrepancies: { templateItemId: number; itemName: string | null; requested: string; recorded: string; unavailable: string }[] } | null = null;
+    let inventoryOverride: {
+      id: number;
+      supervisorUserId: number;
+      boxLocationId: number;
+      discrepancies: {
+        templateItemId: number;
+        itemName: string | null;
+        requested: string;
+        recorded: string;
+        discrepancy: string;
+        unavailable: string;
+      }[];
+    } | null = null;
     const startShift = () => db.transaction(async tx => {
       await lockQueueOperatingMode(tx, tenantId);
       const [alreadyActive] = await tx.select().from(labTechShiftsTable).where(and(
@@ -1559,9 +1571,21 @@ router.post(
                   sql`${shiftInventoryOverrideCodesTable.expiresAt} > now()`,
                 )).for("update").limit(1);
                 if (!code) throw new InventoryMovementError(403, "The supervisor authorization code is invalid, expired, already used, or for another box.");
-                inventoryOverride = { id: code.id, discrepancies: [] };
+                inventoryOverride = {
+                  id: code.id,
+                  supervisorUserId: code.generatedByUserId,
+                  boxLocationId: box.id,
+                  discrepancies: [],
+                };
               }
-              inventoryOverride.discrepancies.push({ templateItemId: row.id, itemName: row.itemName, requested: quantityText(agreed), recorded: quantityText(recorded), unavailable: quantityText(amount - available) });
+              inventoryOverride.discrepancies.push({
+                templateItemId: row.id,
+                itemName: row.itemName,
+                requested: quantityText(agreed),
+                recorded: quantityText(recorded),
+                discrepancy: quantityText(agreed - recorded),
+                unavailable: quantityText(amount - available),
+              });
               continue;
             }
             const transfer = await transferInventory(tx, {
@@ -1604,6 +1628,28 @@ router.post(
       if (inventoryOverride) {
         const redeemed = await tx.update(shiftInventoryOverrideCodesTable).set({ redeemedAt: new Date(), redeemedByUserId: tech.id, redeemedShiftId: created.id, discrepancySnapshot: { boxAssignmentId: selectedBox, discrepancies: inventoryOverride.discrepancies } }).where(and(eq(shiftInventoryOverrideCodesTable.id, inventoryOverride.id), sql`${shiftInventoryOverrideCodesTable.redeemedAt} IS NULL`)).returning({ id: shiftInventoryOverrideCodesTable.id });
         if (!redeemed.length) throw new InventoryMovementError(409, "The supervisor authorization code was already used. Generate a new code and try again.");
+        // This is deliberately part of the same transaction as redemption and
+        // shift creation. An audit failure must abort the authorization rather
+        // than leave a committed, unaudited discrepancy.
+        await tx.insert(auditLogsTable).values({
+          actorId: tech.id,
+          actorEmail: tech.email ?? "",
+          actorRole: tech.role,
+          tenantId,
+          action: "SHIFT_INVENTORY_OVERRIDE_CODE_REDEEMED",
+          resourceType: "lab_tech_shift",
+          resourceId: String(created.id),
+          metadata: {
+            boxAssignmentId: selectedBox,
+            boxInventoryLocationId: inventoryOverride.boxLocationId,
+            supervisorUserId: inventoryOverride.supervisorUserId,
+            csrUserId: tech.id,
+            shiftId: created.id,
+            discrepancies: inventoryOverride.discrepancies,
+            authorizationCodeId: inventoryOverride.id,
+          },
+          ipAddress: ip,
+        });
       }
       return { created, inventoryItemsInserted, inventoryOverride } as const;
     });
@@ -1611,8 +1657,15 @@ router.post(
     try {
       shiftResult = await startShift();
     } catch (error) {
-      if (!(error instanceof InventoryMovementError)) throw error;
-      res.status(error.status).json({ error: error.message });
+      if (error instanceof InventoryMovementError) {
+        res.status(error.status).json({ error: error.message });
+        return;
+      }
+      // A required audit write is intentionally part of this transaction. If
+      // persistence fails, the database has rolled everything back and the
+      // still-valid code may be retried without exposing database details.
+      req.log?.error({ err: error, tenantId, techId: tech.id, boxAssignmentId: selectedBox }, "shift inventory override transaction failed");
+      res.status(503).json({ error: "Unable to record the authorized inventory discrepancy. Please retry." });
       return;
     }
     if (shiftResult.alreadyActive) {
@@ -1621,9 +1674,7 @@ router.post(
     }
     if ("openSession" in shiftResult) { res.status(409).json({ error: "Reconcile and close the General Queue cash session before starting a CSR shift" }); return; }
     if ("occupied" in shiftResult) { res.status(409).json({ error: "This CSR box is already checked out" }); return; }
-    const { created: shift, inventoryItemsInserted, inventoryOverride: redeemedOverride } = shiftResult;
-
-    if (redeemedOverride) await writeAuditLog({ actorId: tech.id, actorEmail: tech.email, actorRole: tech.role, tenantId, action: "SHIFT_INVENTORY_OVERRIDE_CODE_REDEEMED", resourceType: "lab_tech_shift", resourceId: String(shift.id), metadata: { boxAssignmentId: selectedBox, discrepancies: redeemedOverride.discrepancies, authorizationCodeId: redeemedOverride.id }, ipAddress: ip });
+    const { created: shift, inventoryItemsInserted } = shiftResult;
 
     await printShiftDocuments({ tenantId, shiftId: shift.id, operatorUserId: tech.id }, { kind: "clock_in" });
 
