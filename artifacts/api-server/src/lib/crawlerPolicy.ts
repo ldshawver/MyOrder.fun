@@ -123,6 +123,6 @@ export async function getTenantCrawlerPolicy(tenantId: number, isPublicStorefron
 export function applyCrawlerHeaders(res: { setHeader(name: string, value: string): unknown }, policy: EffectiveCrawlerPolicy): void {
   res.setHeader("X-Robots-Tag", policy.robotsDirectives.join(", "));
   // Policies are host/tenant specific; never permit a shared response cache.
-  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("Cache-Control", "no-store");
   res.setHeader("Vary", "Host");
 }
