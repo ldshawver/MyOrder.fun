@@ -7,7 +7,7 @@ import { normalizeStorefrontHost, resolvePublicStorefrontTenantIdForHost } from 
 import { activeStorefrontClosure, loadStorefrontClosures } from "../lib/storefrontClosures";
 
 import { holidayDisplay } from "../lib/holidayDecorations";
-import { applyCrawlerHeaders, getTenantCrawlerPolicy } from "../lib/crawlerPolicy";
+import { applyCrawlerHeaders, getTenantCrawlerPolicy, resolveCrawlerPolicy } from "../lib/crawlerPolicy";
 
 const router: IRouter = Router();
 
@@ -123,6 +123,24 @@ router.get("/public/storefront-closure", async (req, res): Promise<void> => {
   applyCrawlerHeaders(res, await getTenantCrawlerPolicy(tenantId));
   const settings = await loadStorefrontClosures(tenantId);
   res.json({ closure: activeStorefrontClosure(settings.windows) });
+});
+
+/** Internal NGINX auth-request target for host-specific platform responses. */
+router.get("/public/crawler-policy", async (req, res): Promise<void> => {
+  const host = normalizeStorefrontHost(req.headers.host);
+  const tenantId = host ? await tenantForPublicHost(host) : null;
+  // Unknown hosts and failed lookups must produce a restrictive header rather
+  // than an error page that could be cached without crawler controls.
+  const policy = tenantId
+    ? await getTenantCrawlerPolicy(tenantId)
+    : resolveCrawlerPolicy({ isPublicStorefront: false, settingsAvailable: false, global: {
+      searchIndexingEnabled: false, searchFollowingEnabled: false,
+      aiTrainingCrawlingEnabled: false, aiSearchCrawlingEnabled: false,
+      imageIndexingEnabled: false, searchPreviewsEnabled: false, publicSitemapEnabled: false,
+      fullCrawlerRestrictionEnabled: false, deindexingEnabled: true,
+    } });
+  applyCrawlerHeaders(res, policy);
+  res.status(204).end();
 });
 
 router.get("/public/holiday-decorations", async (req, res): Promise<void> => {
