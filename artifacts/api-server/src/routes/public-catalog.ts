@@ -7,6 +7,7 @@ import { normalizeStorefrontHost, resolvePublicStorefrontTenantIdForHost } from 
 import { activeStorefrontClosure, loadStorefrontClosures } from "../lib/storefrontClosures";
 
 import { holidayDisplay } from "../lib/holidayDecorations";
+import { applyCrawlerHeaders, getTenantCrawlerPolicy } from "../lib/crawlerPolicy";
 
 const router: IRouter = Router();
 
@@ -116,19 +117,19 @@ async function tenantForPublicHost(host: string): Promise<number | null> {
 }
 
 router.get("/public/storefront-closure", async (req, res): Promise<void> => {
-  res.setHeader("Cache-Control", "no-store");
   const host = normalizeStorefrontHost(req.headers.host);
   const tenantId = host ? await tenantForPublicHost(host) : null;
   if (!tenantId) { res.status(404).json({ error: "Storefront not configured" }); return; }
+  applyCrawlerHeaders(res, await getTenantCrawlerPolicy(tenantId));
   const settings = await loadStorefrontClosures(tenantId);
   res.json({ closure: activeStorefrontClosure(settings.windows) });
 });
 
 router.get("/public/holiday-decorations", async (req, res): Promise<void> => {
-  res.setHeader("Cache-Control", "no-store");
   const host = normalizeStorefrontHost(req.headers.host);
   const tenantId = host ? await tenantForPublicHost(host) : null;
   if (!tenantId) { res.status(404).json({ error: "Storefront not configured" }); return; }
+  applyCrawlerHeaders(res, await getTenantCrawlerPolicy(tenantId));
   res.json(await holidayDisplay(tenantId));
 });
 
@@ -145,6 +146,7 @@ router.get("/public/catalog", async (req, res): Promise<void> => {
     res.status(404).setHeader("Cache-Control", "no-store").json({ error: "Storefront not configured" });
     return;
   }
+  applyCrawlerHeaders(res, await getTenantCrawlerPolicy(tenantId));
 
   const rows = await db.select({
     id: catalogItemsTable.id,
@@ -193,9 +195,40 @@ router.get("/public/catalog", async (req, res): Promise<void> => {
     imageUrl: safeImageUrl(row.luciferCruzImageUrl || row.imageUrl),
     isFeatured: row.isFeatured === true,
   }));
-  res.setHeader("Cache-Control", "private, no-store");
-  res.setHeader("Vary", "Host");
   res.json(publicPageSchema.parse({ items, total: filtered.length, page, limit, categories }));
+});
+
+/**
+ * Robots is host scoped.  We intentionally do not emit a tenant directive for
+ * an unknown host: the only safe origin-wide response is to block crawling.
+ */
+router.get("/robots.txt", async (req, res): Promise<void> => {
+  const host = normalizeStorefrontHost(req.headers.host);
+  const tenantId = host ? await tenantForPublicHost(host) : null;
+  if (!tenantId) {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Vary", "Host");
+    res.type("text/plain").send("User-agent: *\nDisallow: /\n");
+    return;
+  }
+  const policy = await getTenantCrawlerPolicy(tenantId);
+  applyCrawlerHeaders(res, policy);
+  const disallow = policy.fullCrawlerRestrictionEnabled || !policy.searchIndexingEnabled;
+  const aiTraining = policy.aiTrainingCrawlingEnabled ? "Allow: /" : "Disallow: /";
+  const aiSearch = policy.aiSearchCrawlingEnabled ? "Allow: /" : "Disallow: /";
+  const sitemap = policy.publicSitemapEnabled ? `Sitemap: ${req.protocol}://${host}/sitemap.xml\n` : "";
+  res.type("text/plain").send(`User-agent: *\n${disallow ? "Disallow: /" : "Allow: /"}\n\nUser-agent: GPTBot\n${aiTraining}\n\nUser-agent: Google-Extended\n${aiTraining}\n\nUser-agent: OAI-SearchBot\n${aiSearch}\n${sitemap}`);
+});
+
+router.get("/sitemap.xml", async (req, res): Promise<void> => {
+  const host = normalizeStorefrontHost(req.headers.host);
+  const tenantId = host ? await tenantForPublicHost(host) : null;
+  if (!tenantId) return void res.status(404).setHeader("Cache-Control", "private, no-store").end();
+  const policy = await getTenantCrawlerPolicy(tenantId);
+  applyCrawlerHeaders(res, policy);
+  if (!policy.publicSitemapEnabled) return void res.status(404).end();
+  const origin = `${req.protocol}://${host}`;
+  res.type("application/xml").send(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>${origin}/</loc></url></urlset>`);
 });
 
 export default router;

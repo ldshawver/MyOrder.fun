@@ -88,6 +88,9 @@ app.use((req, res, next) => {
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
   res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   res.setHeader("X-Deploy-SHA", DEPLOY_SHA);
+  // Every operational/private response is permanently non-indexable. Public
+  // storefront endpoints replace this only after resolving their tenant policy.
+  res.setHeader("X-Robots-Tag", "noindex, nofollow, noimageindex, nosnippet, noarchive");
   if (req.path.startsWith("/plasmic-host")) {
     res.setHeader("Content-Security-Policy", "frame-ancestors 'self' https://studio.plasmic.app https://*.plasmic.app");
   } else {
