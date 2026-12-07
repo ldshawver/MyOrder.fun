@@ -377,18 +377,21 @@ async function failClosedScopeMismatch(job: PrintJob, printer: PrintPrinter): Pr
 
 // ── Full Dispatch with Failover ────────────────────────────────────────────────
 
-// Keep future automatic Expo tickets out of the dispatch claim and the worker batch.
-function automaticExpoIsDue() {
+// Defer Expo dispatch until payment commits, including jobs queued before payment.
+function expoIsDispatchable() {
   return sql`(
     ${printJobsTable.jobType} <> 'expo_ticket'
-    OR ${printJobsTable.idempotencyKey} <> concat('expo_ticket:', ${printJobsTable.tenantId}, ':', ${printJobsTable.orderId})
     OR EXISTS (
       SELECT 1 FROM orders o
       WHERE o.id = ${printJobsTable.orderId} AND o.tenant_id = ${printJobsTable.tenantId}
-        AND CASE WHEN o.delivery_method = 'pickup' AND o.pickup_schedule_snapshot->>'mode' = 'scheduled'
+        AND o.payment_status = 'paid'
+        AND o.status NOT IN ('cancelled', 'refunded', 'archived', 'voided')
+        AND CASE
+          WHEN ${printJobsTable.idempotencyKey} = concat('expo_ticket:', ${printJobsTable.tenantId}, ':', ${printJobsTable.orderId})
+            AND o.delivery_method = 'pickup' AND o.pickup_schedule_snapshot->>'mode' = 'scheduled'
           THEN o.pickup_at <= now() + interval '30 minutes'
-            AND o.status NOT IN ('cancelled', 'refunded', 'archived', 'voided', 'completed')
-          ELSE true END
+          ELSE true
+        END
     )
   )`;
 }
@@ -405,7 +408,7 @@ async function claimJob(job: PrintJob): Promise<boolean> {
       eq(printJobsTable.tenantId, job.tenantId),
       eq(printJobsTable.id, job.id),
       inArray(printJobsTable.status, ["queued", "retrying"]),
-      automaticExpoIsDue(),
+      expoIsDispatchable(),
     ))
     .returning({ id: printJobsTable.id });
   if (claimed.length > 0) return true;
@@ -985,7 +988,7 @@ export function startPrintWorker() {
     try {
       await failStaleSendingJobs();
       const retrying = await db.select().from(printJobsTable)
-        .where(and(inArray(printJobsTable.status, ["queued", "retrying"]), sql`${printJobsTable.jobType} <> 'thank_you_sticker'`, automaticExpoIsDue()))
+        .where(and(inArray(printJobsTable.status, ["queued", "retrying"]), sql`${printJobsTable.jobType} <> 'thank_you_sticker'`, expoIsDispatchable()))
         .limit(10);
 
       for (const job of retrying) {

@@ -410,6 +410,7 @@ describe("print job status integrity", () => {
       copies: 1,
       apiKey: null,
     } as never);
+    expect(JSON.stringify(updateWheres[0])).toContain("o.payment_status = 'paid'");
     expect(updateSets.at(-1)).toMatchObject({ status: "retrying" });
     expect(insertedAttempts.some((row) => String(row.idempotencyKey ?? "").startsWith("reroute:"))).toBe(false);
   });
