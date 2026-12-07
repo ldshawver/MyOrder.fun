@@ -66,6 +66,7 @@ import AdminReports from "@/pages/admin/reports";
 import AdminWebEditor from "@/pages/admin/web-editor";
 import AdminVisualEditor from "@/pages/admin/visual-editor";
 import AdminRolesPermissions from "@/pages/admin/roles-permissions";
+import { GlobalCrawlerVisibility, TenantCrawlerVisibility } from "@/pages/crawler-visibility";
 
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 const isClerkDevelopmentInstance = clerkPubKey?.startsWith("pk_test_");
@@ -558,11 +559,14 @@ function AuthenticatedApp() {
               <Route path="/global-admin/tenants" component={GlobalAdminTenants} />
               <Route path="/global-admin/audit" component={GlobalAdminAudit} />
               <Route path="/global-admin/integrations" component={GlobalAdminIntegrations} />
+              <Route path="/global-admin/crawler-visibility" component={GlobalCrawlerVisibility} />
             </>
           )}
 
           {isStaff && <Route path="/admin/inventory">{() => protect(<AdminInventory />)}</Route>}
           {isStaff && <Route path="/admin/catalogue-products">{() => protect(<AdminCatalogueProducts />)}</Route>}
+          {["global_admin", "admin", "tenant_admin"].includes(user.role?.trim().toLowerCase().replace(/[\s-]+/g, "_") ?? "") &&
+            <Route path="/admin/settings/crawler-visibility">{() => protect(<TenantCrawlerVisibility />)}</Route>}
 
           {["global_admin", "admin", "supervisor"].includes(appRole) &&
             <Route path="/admin/settings/holiday-decorations">{() => protect(<HolidaySettings />)}</Route>}
