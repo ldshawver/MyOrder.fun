@@ -56,9 +56,11 @@ export const APPROVED_RELEASE = Object.freeze({
   }),
 });
 const APPROVED_PREDECESSOR = Object.freeze({
-  sha: "97c221942b56032218fafffa41c9bd0867d6392a",
-  api: "sha256:e8847ba7c7f247edf099e6f577e2d5c3ff9adee3e1db8795c2090b59f4145213",
-  platform: "sha256:6aa4bfcfb7c54e934acb1b39d95e6b6cd1db269f1815881d58c4021fc796e9a9",
+  // Read from the live production containers on 2026-12-06. This is the
+  // application-only rollback target; migration 0092 remains forward-only.
+  sha: "d5ccdeded4b0d55d76f25aa42a6ef97650d821b1",
+  api: "sha256:34d25ebcb5513f16862751325a5e0e282b8149c79ad182f310d4ce1d665a08de",
+  platform: "sha256:b6baa0129344698934606527b95746550860f8d6d98a07617c323bf5162f13c1",
 });
 export const PRODUCTION_BASELINE = Object.freeze({
   // Verified from the live Compose containers before preparing this release.
