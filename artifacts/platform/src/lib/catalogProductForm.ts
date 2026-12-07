@@ -81,6 +81,7 @@ export function createCatalogProductPayload(form: CatalogProductDraft): Record<s
     isTaxable: form.isTaxable !== false,
     isFeatured: form.isFeatured === true,
     isSaleFeatured: form.isSaleFeatured === true,
+    showOutOfStockBadge: form.showOutOfStockBadge === true,
     // This affects the server-authoritative price.  It is deliberately
     // independent from isSaleFeatured, which is display-only.
     activeSale: form.activeSale === true,
