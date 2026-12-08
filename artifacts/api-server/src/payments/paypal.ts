@@ -161,7 +161,9 @@ export class PayPalProvider implements PaymentProvider {
     if (captures !== undefined && !rawCapture) throw new PayPalProviderError("invalid_response", "PayPal order response invalid");
     const capture = nonEmptyString(rawCapture?.id) && typeof rawCapture.status === "string" && CAPTURE_STATUSES.has(rawCapture.status) && validMoney(captureAmount) ? { orderId: body.id, captureId: rawCapture.id, status: rawCapture.status, amount: { value: captureAmount.value, currency: captureAmount.currency_code } } : undefined;
     if (rawCapture && !capture) throw new PayPalProviderError("invalid_response", "PayPal order response invalid");
-    return { id: body.id, status: body.status, amount: { value: amount.value, currency: amount.currency_code }, capture };
+    const payee = unit?.payee as Json | undefined;
+    const payeeMerchantId = nonEmptyString(payee?.merchant_id) ? payee.merchant_id : undefined;
+    return { id: body.id, status: body.status, amount: { value: amount.value, currency: amount.currency_code }, capture, payeeMerchantId };
   }
   async captureOrder(id: string, requestId: string): Promise<ProviderCapture> {
     const body = await this.request(`/v2/checkout/orders/${encodeURIComponent(id)}/capture`, { method: "POST", headers: { Prefer: "return=representation" }, body: "{}" }, requestId); return this.parseCapture(body, id);

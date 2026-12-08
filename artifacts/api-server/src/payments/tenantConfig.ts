@@ -11,6 +11,7 @@ const storedSchema = z.object({
   clientId: z.string().trim().min(1),
   clientSecret: z.string().trim().min(1),
   webhookId: z.string().trim().min(1),
+  merchantId: z.string().trim().min(1).max(300).optional(),
 }).strict();
 type Stored = z.infer<typeof storedSchema>;
 
@@ -74,12 +75,23 @@ export async function loadTenantPaymentConfig(tenantId: number): Promise<Payment
   });
 }
 
+/** Recovery requires a stored tenant/environment-specific merchant identity.
+ * Client credentials alone are never treated as merchant verification. */
+export async function loadTenantPayPalMerchantId(tenantId: number, environment: "sandbox" | "live"): Promise<string> {
+  const stored = readStored(await tenantRow(tenantId));
+  if (!stored || !stored.enabled || stored.environment !== environment || !stored.merchantId) {
+    throw new PaymentConfigurationError("Trusted PayPal merchant ID is not configured for this tenant and environment");
+  }
+  return stored.merchantId;
+}
+
 export const paypalSettingsBody = z.object({
   enabled: z.boolean().optional(),
   environment: z.enum(["sandbox", "live"]).optional(),
   clientId: z.string().trim().min(1).max(300).optional(),
   clientSecret: z.string().trim().min(1).max(4096).optional(),
   webhookId: z.string().trim().min(1).max(300).optional(),
+  merchantId: z.string().trim().min(1).max(300).optional(),
 }).strict().refine(value => Object.keys(value).length > 0);
 export type PayPalSettingsPatch = z.infer<typeof paypalSettingsBody>;
 
@@ -105,6 +117,7 @@ export async function saveTenantPayPalSettings(tenantId: number, patch: PayPalSe
       clientId: patch.clientId ?? prior?.clientId,
       clientSecret: patch.clientSecret ?? prior?.clientSecret,
       webhookId: patch.webhookId ?? prior?.webhookId,
+      merchantId: patch.merchantId ?? prior?.merchantId,
     });
     if (next.environment === "live" && process.env.NODE_ENV !== "production") throw new PaymentConfigurationError("Live PayPal settings require production");
     document.paypalRuntimeCiphertext = encrypt(JSON.stringify(next));

@@ -4,13 +4,13 @@ import { z } from "zod";
 import { requireAuth, loadDbUser, requireDbUser, requireApproved, requireCustomerCheckoutAccess, writeAuditLog } from "../lib/auth";
 import { requirePermission } from "../lib/roles";
 import { requireOnlinePayments } from "../payments/config";
-import { loadTenantPaymentConfig } from "../payments/tenantConfig";
+import { loadTenantPaymentConfig, loadTenantPayPalMerchantId } from "../payments/tenantConfig";
 import { PayPalProvider, PayPalProviderError } from "../payments/paypal";
 import { PaymentService, PaymentServiceError } from "../payments/service";
 import type { PayPalTransmissionHeaders } from "../payments/provider";
 import { deductPaidOrderInventory } from "../payments/inventory";
-import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, paymentRefundsTable } from "@workspace/db";
-import { and, eq } from "drizzle-orm";
+import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, paymentRefundsTable, paymentRecoveryInventoryReviewsTable, auditLogsTable } from "@workspace/db";
+import { and, eq, sql } from "drizzle-orm";
 import { releaseCustomerCredit } from "../payments/customerCredit";
 import { queueUberDeliveryForPaidOrder } from "../lib/uberFulfillment";
 import { logger } from "../lib/logger";
@@ -26,6 +26,7 @@ const Create = z.object({ fundingSource: z.literal("google_pay").optional() }).s
 const Capture = z.object({ attemptId: z.number().int().positive() }).strict();
 const Cancel = z.object({ attemptId: z.number().int().positive() }).strict();
 const Refund = z.object({ amount: z.string().regex(/^\d+\.\d{2}$/).optional(), reason: z.string().trim().min(3).max(500) }).strict();
+const Recovery = z.object({ reason: z.string().trim().min(3).max(500) }).strict();
 
 function key(value: unknown): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9._:-]{8,120}$/.test(value)) throw new PaymentServiceError(400, "INVALID_IDEMPOTENCY_KEY", "A valid Idempotency-Key header is required");
@@ -129,6 +130,40 @@ router.post("/admin/payments/paypal/orders/:orderId/refund", ...adminAuth, requi
 router.get("/admin/payments/paypal/orders/:orderId/reconciliation", ...adminAuth, requirePermission("orders.refund"), async (req, res) => {
   try { const orderId = Id.parse(req.params.orderId); const actor = req.dbUser!; const result = await (await service(req.authorizedTenantId!)).reconcile({ tenantId: req.authorizedTenantId!, orderId, finalize: (order, tx) => deductPaidOrderInventory(order, { actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, ipAddress: req.ip }, tx) }); if (result.localState === "captured") await queueUberDeliveryForPaidOrder(req.authorizedTenantId!, orderId).catch(error => logger.warn({ tenantId: req.authorizedTenantId!, orderId, error: error instanceof Error ? error.message : "unknown" }, "Uber Direct handoff will require recovery")); res.json(result); }
   catch (error) { fail(res, error); }
+});
+
+/** Records an already-completed PayPal capture without creating a charge or reopening fulfilment. */
+router.post("/admin/payments/paypal/orders/:orderId/recover-closed-review", ...adminAuth, requirePermission("orders.refund"), async (req, res) => {
+  try {
+    const orderId = Id.parse(req.params.orderId); const body = Recovery.parse(req.body); const actor = req.dbUser!; const tenantId = req.authorizedTenantId!;
+    const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).limit(1);
+    const [attempt] = await db.select().from(paymentAttemptsTable).where(and(eq(paymentAttemptsTable.tenantId, tenantId), eq(paymentAttemptsTable.orderId, orderId))).orderBy(paymentAttemptsTable.createdAt).limit(1);
+    if (!order || !attempt?.providerOrderId || order.status !== "closed_for_payment_review") throw new PaymentServiceError(409, "RECOVERY_NOT_ELIGIBLE", "Only closed PayPal payment-review orders with a linked provider order can be recovered");
+    const config = requireOnlinePayments(await loadTenantPaymentConfig(tenantId));
+    const trustedMerchantId = await loadTenantPayPalMerchantId(tenantId, config.environment);
+    const provider = new PayPalProvider(config);
+    const remoteOrder = await provider.getOrder(attempt.providerOrderId);
+    if (remoteOrder.id !== attempt.providerOrderId || remoteOrder.capture?.status !== "COMPLETED" || !remoteOrder.payeeMerchantId || remoteOrder.payeeMerchantId !== trustedMerchantId) throw new PaymentServiceError(409, "CAPTURE_NOT_VERIFIED", "The linked PayPal order does not have a completed capture for this merchant");
+    const capture = await provider.getCapture(remoteOrder.capture.captureId);
+    if (capture.status !== "COMPLETED" || capture.orderId !== attempt.providerOrderId || capture.amount.value !== attempt.requestedAmount || capture.amount.currency !== attempt.requestedCurrency) throw new PaymentServiceError(409, "CAPTURE_MISMATCH", "The completed PayPal capture does not match the original gross tender");
+    const result = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${orderId})`);
+      const [locked] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).limit(1);
+      const [lockedAttempt] = await tx.select().from(paymentAttemptsTable).where(and(eq(paymentAttemptsTable.tenantId, tenantId), eq(paymentAttemptsTable.orderId, orderId), eq(paymentAttemptsTable.id, attempt.id))).limit(1);
+      if (!locked || !lockedAttempt || locked.status !== "closed_for_payment_review" || lockedAttempt.providerOrderId !== attempt.providerOrderId) throw new PaymentServiceError(409, "RECOVERY_NOT_ELIGIBLE", "Order recovery eligibility changed");
+      const existing = await tx.select().from(paymentCapturesTable).where(eq(paymentCapturesTable.providerCaptureId, capture.captureId)).limit(1);
+      if (existing[0] && (existing[0].tenantId !== tenantId || existing[0].paymentAttemptId !== lockedAttempt.id)) throw new PaymentServiceError(409, "CAPTURE_LINKED_ELSEWHERE", "This capture is linked to another order");
+      const recorded = existing[0] ?? (await tx.insert(paymentCapturesTable).values({ tenantId, paymentAttemptId: lockedAttempt.id, provider: "paypal", providerEnvironment: lockedAttempt.providerEnvironment, providerCaptureId: capture.captureId, amount: capture.amount.value, currency: capture.amount.currency, state: "completed", capturedAt: new Date() }).returning())[0];
+      if (!recorded) throw new Error("Capture recording failed");
+      const [review] = await tx.insert(paymentRecoveryInventoryReviewsTable).values({ tenantId, orderId, paymentCaptureId: recorded.id, reason: body.reason, recoveredByUserId: actor.id }).onConflictDoNothing().returning();
+      if (!review && locked.paymentStatus === "paid") return { replayed: true };
+      await tx.update(ordersTable).set({ paymentStatus: "paid", paymentMethod: "paypal_verified", selectedPaymentMethod: "paypal_verified", paymentIntentId: capture.captureId }).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId), eq(ordersTable.status, "closed_for_payment_review")));
+      await tx.update(paymentAttemptsTable).set({ state: "captured", capturedAmount: capture.amount.value, capturedCurrency: capture.amount.currency, reconciliationState: "resolved", failureClass: null }).where(eq(paymentAttemptsTable.id, lockedAttempt.id));
+      await tx.insert(auditLogsTable).values({ tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role, action: "PAYPAL_PAYMENT_REVIEW_RECOVERED", resourceType: "order", resourceId: String(orderId), metadata: { providerOrderId: attempt.providerOrderId, providerCaptureId: capture.captureId, amount: capture.amount.value, currency: capture.amount.currency, inventoryReviewState: "pending", reason: body.reason }, ipAddress: req.ip ?? null });
+      return { replayed: false };
+    });
+    res.json({ status: result.replayed ? "already_recorded" : "recorded", paymentStatus: "paid", inventoryReviewState: "pending", fulfillmentStatus: "closed_for_payment_review" });
+  } catch (error) { fail(res, error); }
 });
 
 router.post("/webhooks/paypal", limiter, async (req, res) => {

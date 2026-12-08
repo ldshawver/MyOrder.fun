@@ -1,7 +1,7 @@
 import type { PaymentConfig } from "./config";
 
 export type Money = { value: string; currency: string };
-export type ProviderOrder = { id: string; status: string; amount: Money; approvalUrl?: string; capture?: ProviderCapture };
+export type ProviderOrder = { id: string; status: string; amount: Money; approvalUrl?: string; capture?: ProviderCapture; payeeMerchantId?: string };
 /** Provider-reported funding source. These values are evidence, never browser claims. */
 export type ProviderFundingSource = "paypal" | "venmo" | "apple_pay" | "google_pay" | "credit" | "debit";
 export type ProviderCapture = { orderId: string; captureId: string; status: string; amount: Money; fundingSource?: ProviderFundingSource };
