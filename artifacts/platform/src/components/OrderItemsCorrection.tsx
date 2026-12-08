@@ -118,13 +118,43 @@ export function OrderItemsCorrection({ order, reason, notes, getToken, onSaved }
   async function checkPayment() {
     setBusy(true); setError(null); setPaymentResult(null);
     try {
-      const result = await request<{ providerState: string; localState: string }>(`/api/admin/payments/paypal/orders/${order.id}/reconciliation`);
-      setPaymentResult(`PayPal: ${result.providerState}. Local payment: ${result.localState}.`);
-      const latest = await request<Context>(`/api/admin/orders/${order.id}/correction-context`);
-      setContext(latest); setLines(latest.items); setTip(latest.tipAmount.toFixed(2)); setCoupon(latest.couponCode);
-      await onSaved();
-    } catch (cause) { setError(cause instanceof Error ? cause.message.replaceAll("_", " ") : "Could not reconcile this payment."); }
-    finally { setBusy(false); }
+      const token = await getToken();
+      if (!token) {
+        setError("Sign in again to check this PayPal payment.");
+        return;
+      }
+      const response = await fetch(`/api/admin/payments/paypal/orders/${order.id}/reconciliation`, {
+        headers: { Authorization: `Bearer ${token}` }, cache: "no-store",
+      });
+      const result = await response.json().catch(() => null);
+      if (!response.ok) {
+        const messages: Record<string, string> = {
+          PAYMENT_NOT_FOUND: "MyOrder could not find a linked PayPal payment attempt for this order.",
+          RECONCILIATION_MISMATCH: "The PayPal payment details do not match this order. Review the linked transaction before fulfilling.",
+          PAYPAL_ORDER_FINALIZATION_FAILED: "PayPal confirmed payment. MyOrder could not finalize the order. Review the order with support before fulfilling. Do not charge the customer again.",
+        };
+        const code = typeof result?.error === "string" ? result.error : "";
+        const message = Object.hasOwn(messages, code) ? messages[code] : undefined;
+        setError(message ?? `MyOrder could not verify the PayPal payment (HTTP ${response.status}). Check the order and PayPal transaction before collecting payment again.`);
+        return;
+      }
+      if (typeof result?.providerState !== "string" || typeof result?.localState !== "string") {
+        setError("MyOrder returned an unreadable payment status. Refresh the order and check PayPal before collecting payment again.");
+        return;
+      }
+      const paid = result.providerState === "COMPLETED" && result.localState === "captured";
+      const status = paid
+        ? "PayPal payment verified. This order is paid."
+        : `PayPal: ${result.providerState}. MyOrder: ${result.localState}.`;
+      setPaymentResult(status);
+      try {
+        await onSaved();
+      } catch {
+        setPaymentResult(`${status} The order screen could not refresh. Reload the page to see the latest order status.`);
+      }
+    } catch {
+      setError("MyOrder could not reach the payment status endpoint. Check the order and PayPal transaction before collecting payment again.");
+    } finally { setBusy(false); }
   }
 
   const input = "mt-1 w-full rounded border bg-background p-2";
