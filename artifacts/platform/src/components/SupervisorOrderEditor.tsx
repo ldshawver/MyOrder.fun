@@ -83,7 +83,10 @@ export function SupervisorOrderEditor({ order, getToken, onSaved }: {
       </button>
       {order.status === "closed_for_payment_review" && <p role="status" className="text-sm text-amber-300">Closed for payment review. Payment and stock allocations remain unresolved. Review the payment evidence before any settlement.</p>}
       {order.status === "closed_for_payment_review" && (order.selectedPaymentMethod ?? order.paymentMethod)?.startsWith("paypal") && <PaymentReviewStatus order={order} getToken={getToken} />}
-      {!closed && order.paymentStatus === "unpaid" && <CloseForPaymentReview key={`${order.id}:${order.updatedAt}`} order={order} getToken={getToken} onSaved={onSaved} />}
+      {!closed && order.paymentStatus === "unpaid" && <details className="space-y-2">
+        <summary className="cursor-pointer text-sm font-medium">Payment review closure options</summary>
+        <CloseForPaymentReview key={`${order.id}:${order.updatedAt}`} order={order} getToken={getToken} onSaved={onSaved} />
+      </details>}
       <fieldset disabled={busy || order.status === "closed_for_payment_review"} className="space-y-2 border-t pt-3">
         <legend className="text-sm font-semibold">Order status</legend>
         <label className="block text-sm">New status
