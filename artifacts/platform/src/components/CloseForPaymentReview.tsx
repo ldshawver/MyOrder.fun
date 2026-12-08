@@ -40,6 +40,7 @@ export function CloseForPaymentReview({ order, getToken, onSaved }: {
 export function PaymentReviewStatus({ order, getToken }: { order: Order; getToken: () => Promise<string | null> }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+  const [reason, setReason] = useState("");
   async function check() {
     setBusy(true); setResult(null);
     try {
@@ -52,8 +53,21 @@ export function PaymentReviewStatus({ order, getToken }: { order: Order; getToke
     } catch (error) { setResult(error instanceof Error ? error.message : "Could not check payment status."); }
     finally { setBusy(false); }
   }
+  async function recover() {
+    if (reason.trim().length < 3) return;
+    setBusy(true); setResult(null);
+    try {
+      const token = await getToken(); if (!token) throw new Error("Please sign in again.");
+      const response = await fetch(`/api/admin/payments/paypal/orders/${order.id}/recover-closed-review`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ reason: reason.trim() }) });
+      const body = await response.json().catch(() => ({})); if (!response.ok) throw new Error(body.error ?? "Could not record verified payment.");
+      setResult(body.status === "already_recorded" ? "Already recorded. Paid · Inventory review pending." : "Paid · Inventory review pending. Fulfillment remains closed.");
+    } catch (error) { setResult(error instanceof Error ? error.message : "Could not record verified payment."); }
+    finally { setBusy(false); }
+  }
   return <div className="space-y-2">
     <button type="button" disabled={busy} className="rounded border px-3 py-2 text-sm" onClick={() => void check()}>{busy ? "Checking payment status…" : "Check PayPal status (read only)"}</button>
+    <label className="block text-sm">Recovery audit reason<input value={reason} onChange={event => setReason(event.target.value)} maxLength={500} className="mt-1 w-full rounded border bg-background p-2" /></label>
+    <button type="button" disabled={busy || reason.trim().length < 3} className="rounded border border-amber-500/50 px-3 py-2 text-sm" onClick={() => void recover()}>{busy ? "Recording…" : "Record verified PayPal payment"}</button>
     {result && <p role="status" className="text-sm">{result}</p>}
   </div>;
 }

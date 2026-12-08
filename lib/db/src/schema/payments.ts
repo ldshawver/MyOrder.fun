@@ -34,6 +34,20 @@ export const paymentCapturesTable = pgTable("payment_captures", {
   attemptFk: foreignKey({ name: "payment_captures_tenant_attempt_fk", columns: [table.tenantId, table.paymentAttemptId], foreignColumns: [paymentAttemptsTable.tenantId, paymentAttemptsTable.id] }),
 }));
 
+/** A paid order deliberately kept out of fulfilment pending a physical stock review. */
+export const paymentRecoveryInventoryReviewsTable = pgTable("payment_recovery_inventory_reviews", {
+  id: serial("id").primaryKey(), tenantId: integer("tenant_id").notNull().references(() => tenantsTable.id),
+  orderId: integer("order_id").notNull(), paymentCaptureId: integer("payment_capture_id").notNull(),
+  state: text("state").notNull().default("pending"), reason: text("reason").notNull(),
+  recoveredByUserId: integer("recovered_by_user_id").notNull(), recoveredAt: timestamp("recovered_at", { withTimezone: true }).notNull().defaultNow(),
+  resolvedAt: timestamp("resolved_at", { withTimezone: true }), createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(), updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+}, table => ({
+  tenantOrderUnique: unique("payment_recovery_inventory_reviews_tenant_order_unique").on(table.tenantId, table.orderId),
+  orderFk: foreignKey({ name: "payment_recovery_inventory_reviews_tenant_order_fk", columns: [table.tenantId, table.orderId], foreignColumns: [ordersTable.tenantId, ordersTable.id] }),
+  captureFk: foreignKey({ name: "payment_recovery_inventory_reviews_tenant_capture_fk", columns: [table.tenantId, table.paymentCaptureId], foreignColumns: [paymentCapturesTable.tenantId, paymentCapturesTable.id] }),
+  actorFk: foreignKey({ name: "payment_recovery_inventory_reviews_tenant_actor_fk", columns: [table.tenantId, table.recoveredByUserId], foreignColumns: [usersTable.tenantId, usersTable.id] }),
+}));
+
 export const paymentRefundsTable = pgTable("payment_refunds", {
   id: serial("id").primaryKey(), tenantId: integer("tenant_id").notNull().references(() => tenantsTable.id), paymentCaptureId: integer("payment_capture_id").notNull(),
   providerRefundId: text("provider_refund_id"), idempotencyKey: text("idempotency_key").notNull(), amount: numeric("amount", { precision: 12, scale: 2 }).notNull(),
