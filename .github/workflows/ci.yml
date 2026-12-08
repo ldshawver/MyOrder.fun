@@ -104,6 +104,40 @@ jobs:
           MYORDER_CHECKOUT_DATABASE_URL: postgres://myorder_ci@localhost:5432/myorder_p0_owner_approval_checkout_ci
           DB_SSL: "false"
         run: pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/customer-checkout-route-postgres.integration.test.ts src/routes/__tests__/order-corrections-postgres.integration.test.ts src/routes/__tests__/customer-amounts-owed-postgres.integration.test.ts src/routes/__tests__/payment-review-postgres.integration.test.ts src/routes/__tests__/order-payment-evidence-postgres.integration.test.ts --no-file-parallelism
+      - name: Apply PayPal recovery migration from its predecessor
+        working-directory: lib/db
+        env:
+          DATABASE_URL: postgres://myorder_ci@localhost:5432/myorder_p0_owner_approval_checkout_ci
+          DB_SSL: "false"
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import pg from 'pg';
+          const entries = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')).entries;
+          const recovery = entries.findIndex(entry => entry.tag === '0093_payment_review_inventory_recovery');
+          if (recovery < 1 || !entries[recovery - 1].tag.startsWith('0092_')) throw new Error('Unexpected migration predecessor');
+          const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+          await client.connect();
+          try {
+            const { rows } = await client.query('SELECT current_database() AS name');
+            if (rows[0].name !== 'myorder_p0_owner_approval_checkout_ci') throw new Error('Expected disposable CI database');
+            await client.query('BEGIN');
+            // The checkout fixture already pushed the current schema. Restore the
+            // predecessor for this additive migration and seed its canonical ledger.
+            await client.query('DROP TABLE payment_recovery_inventory_reviews');
+            await client.query('CREATE SCHEMA drizzle');
+            await client.query('CREATE TABLE drizzle.__drizzle_migrations (id serial PRIMARY KEY, hash text NOT NULL, created_at bigint)');
+            for (const entry of entries.slice(0, recovery)) {
+              const hash = createHash('sha256').update(readFileSync(`drizzle/${entry.tag}.sql`)).digest('hex');
+              await client.query('INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ($1, $2)', [hash, entry.when]);
+            }
+            await client.query('COMMIT');
+          } finally {
+            await client.end();
+          }
+          NODE
+          pnpm db:migrate
       - name: Run PostgreSQL-backed closed PayPal payment recovery
         env:
           MYORDER_CHECKOUT_DATABASE_URL: postgres://myorder_ci@localhost:5432/myorder_p0_owner_approval_checkout_ci
