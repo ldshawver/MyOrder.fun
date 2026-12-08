@@ -26,11 +26,15 @@ describe.skipIf(!url)("closed PayPal payment recovery (PostgreSQL)", () => {
     }
     process.env.DATABASE_URL = url;
     process.env.DB_SSL = "false";
+    vi.stubEnv("MYORDER_OWNER_CLERK_ID", "fixture-owner");
     model = await import("@workspace/db");
     ({ createPayPalRecoveryRouter: createRouter } = await import("../paypal-payments"));
   });
 
-  afterAll(async () => { await model?.pool.end(); });
+  afterAll(async () => {
+    vi.unstubAllEnvs();
+    await model?.pool.end();
+  });
 
   async function fixture() {
     const key = randomUUID();
