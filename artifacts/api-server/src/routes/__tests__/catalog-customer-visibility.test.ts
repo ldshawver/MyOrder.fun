@@ -187,6 +187,21 @@ describe("customer catalogue visibility", () => {
     }
   });
 
+  it("returns the configured out-of-stock badge while leaving ordering availability unchanged", async () => {
+    rows.catalog = [catalogRow(22, {
+      isAvailable: true,
+      metadata: { showOutOfStockBadge: true },
+    })];
+
+    const response = await supertest(app).get("/api/catalog?mode=alavont");
+
+    expect(response.status, response.text).toBe(200);
+    expect(response.body.items[0]).toMatchObject({
+      isAvailable: true,
+      showOutOfStockBadge: true,
+    });
+  });
+
   it("uses the default when the optional tenant setting row is absent", async () => {
     rows.settingsPresent = false;
     rows.catalog = [catalogRow(20, { alavontInStock: false })];

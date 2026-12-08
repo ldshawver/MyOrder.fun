@@ -84,6 +84,7 @@ type ExtendedCatalogItem = CatalogItem & {
   mediaGallery?: Array<{ type?: "image" | "video"; src: string; alt?: string | null }>;
   isFeatured?: boolean;
   isSaleFeatured?: boolean;
+  showOutOfStockBadge?: boolean;
   activeSale?: boolean;
   parLevel?: string | number | null;
   moq?: string | number | null;
@@ -127,6 +128,7 @@ interface CatalogItemForm {
   receiptName: string;
   isFeatured: boolean;
   isSaleFeatured: boolean;
+  showOutOfStockBadge: boolean;
   mediaGallery: MediaFormEntry[];
   displayName: string;
   displayDescription: string;
@@ -179,6 +181,7 @@ function CatalogItemCard({
   // The sale badge is intentionally independent from whether checkout charges
   // the configured sale price.
   const hasSale = item.isSaleFeatured === true;
+  const hasOutOfStockBadge = selectedOption?.showOutOfStockBadge ?? item.showOutOfStockBadge === true;
   const regularPrice = Number(item.regularPrice ?? item.price);
   const activeSalePrice = item.activeSale === true
     && item.compareAtPrice != null
@@ -238,6 +241,11 @@ function CatalogItemCard({
         {hasSale && (
           <div className="absolute top-2 left-2 text-[9px] font-bold px-2 py-0.5 rounded-full bg-emerald-500 text-white tracking-wide">
             SALE
+          </div>
+        )}
+        {hasOutOfStockBadge && (
+          <div className={`absolute top-2 left-2 text-[9px] font-bold px-2 py-0.5 rounded-full bg-red-600 text-white tracking-wide${hasSale ? " translate-y-6" : ""}`}>
+            OUT OF STOCK
           </div>
         )}
         {item.isFeatured && (
@@ -604,6 +612,7 @@ function emptyCatalogForm(): CatalogItemForm {
     receiptName: "",
     isFeatured: false,
     isSaleFeatured: false,
+    showOutOfStockBadge: false,
     mediaGallery: [],
     displayName: "",
     displayDescription: "",
@@ -655,6 +664,7 @@ function formFromItem(item: ExtendedCatalogItem | null): CatalogItemForm {
     receiptName: item.receiptName || "",
     isFeatured: item.isFeatured || false,
     isSaleFeatured: item.isSaleFeatured || false,
+    showOutOfStockBadge: item.showOutOfStockBadge === true,
     mediaGallery: (item.mediaGallery ?? []).map(entry => ({
       type: entry.type === "video" ? "video" : "image",
       src: entry.src,
@@ -847,6 +857,7 @@ function EditItemDialog({ item, open, onClose }: { item: ExtendedCatalogItem | n
           receiptName: form.receiptName || null,
           isFeatured: form.isFeatured,
           isSaleFeatured: form.isSaleFeatured,
+          showOutOfStockBadge: form.showOutOfStockBadge,
           displayName: form.displayName || null,
           displayDescription: form.displayDescription || null,
           displayCategory: form.displayCategory || null,
@@ -892,7 +903,7 @@ function EditItemDialog({ item, open, onClose }: { item: ExtendedCatalogItem | n
             <span className="text-xs text-muted-foreground">Taxable</span>
             <button onClick={() => setForm(prev => ({ ...prev, isTaxable: !prev.isTaxable }))} className={`w-10 h-5 rounded-full transition-colors relative shrink-0 ${form.isTaxable ? "bg-primary" : "bg-muted"}`}><div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow transition-all ${form.isTaxable ? "left-5" : "left-0.5"}`} /></button>
           </div>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-3">
             <button
               type="button"
               onClick={() => setForm(prev => ({ ...prev, isFeatured: !prev.isFeatured }))}
@@ -906,6 +917,13 @@ function EditItemDialog({ item, open, onClose }: { item: ExtendedCatalogItem | n
               className={`text-xs font-semibold py-2 rounded-xl border transition-colors ${form.isSaleFeatured ? "bg-emerald-600 text-white border-emerald-600" : "border-border/40 text-muted-foreground"}`}
             >
               Sale Item
+            </button>
+            <button
+              type="button"
+              onClick={() => setForm(prev => ({ ...prev, showOutOfStockBadge: !prev.showOutOfStockBadge }))}
+              className={`text-xs font-semibold py-2 rounded-xl border transition-colors ${form.showOutOfStockBadge ? "bg-red-600 text-white border-red-600" : "border-border/40 text-muted-foreground"}`}
+            >
+              Out of Stock
             </button>
           </div>
           <button

@@ -1575,6 +1575,8 @@ components:
                     type: boolean
                   showCatalogueStockIndicator:
                     type: boolean
+                  showOutOfStockBadge:
+                    type: boolean
                   sku:
                     type: string
                     nullable: true
@@ -1604,7 +1606,7 @@ components:
                         quantity:
                           type: string
                       required: [name, label, quantity]
-                required: [id, catalogItemId, label, price, isAvailable, showCatalogueStockIndicator, inventoryStatus, orderable]
+                required: [id, catalogItemId, label, price, isAvailable, showCatalogueStockIndicator, showOutOfStockBadge, inventoryStatus, orderable]
           required: [id, name, options]
         id:
           type: integer
@@ -1655,6 +1657,8 @@ components:
         isFeatured:
           type: boolean
         isSaleFeatured:
+          type: boolean
+        showOutOfStockBadge:
           type: boolean
         activeSale:
           type: boolean
@@ -1789,6 +1793,8 @@ components:
         isFeatured:
           type: boolean
         isSaleFeatured:
+          type: boolean
+        showOutOfStockBadge:
           type: boolean
         activeSale:
           type: boolean
@@ -1955,6 +1961,8 @@ components:
         isFeatured:
           type: boolean
         isSaleFeatured:
+          type: boolean
+        showOutOfStockBadge:
           type: boolean
         activeSale:
           type: boolean

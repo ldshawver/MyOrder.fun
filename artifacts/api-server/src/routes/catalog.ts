@@ -83,12 +83,14 @@ const createCatalogItemRequest = CreateCatalogItemBody.extend({
   alavontImageUrl: nullableBlankHttpUrl,
   luciferCruzImageUrl: nullableBlankHttpUrl,
   showCatalogueStockIndicator: z.boolean().optional(),
+  showOutOfStockBadge: z.boolean().optional(),
   activeSale: z.boolean().optional(),
   commissionEligibility: z.enum(["eligible", "membership", "excluded", "unclassified"]).optional(),
 });
 const updateCatalogItemRequest = UpdateCatalogItemBody.strict().extend({
   ...safeCatalogFields,
   showCatalogueStockIndicator: z.boolean().optional(),
+  showOutOfStockBadge: z.boolean().optional(),
   activeSale: z.boolean().optional(),
   commissionEligibility: z.enum(["eligible", "membership", "excluded", "unclassified"]).optional(),
 }).strict();
@@ -232,6 +234,7 @@ function mapItem(
     : (i.stockQuantity != null ? parseFloat(String(i.stockQuantity)) : null);
   const metadata = i.metadata && typeof i.metadata === "object" && !Array.isArray(i.metadata) ? i.metadata as Record<string, unknown> : {};
   const showCatalogueStockIndicator = metadata.showCatalogueStockIndicator !== false;
+  const showOutOfStockBadge = metadata.showOutOfStockBadge === true;
   return {
     id: i.id,
     tenantId: i.tenantId,
@@ -247,6 +250,7 @@ function mapItem(
     // and orderable=false.
     ...(stockQuantity == null || (alavontOnly && !showCatalogueStockIndicator) ? {} : { stockQuantity }),
     showCatalogueStockIndicator,
+    showOutOfStockBadge,
     isAvailable: i.isAvailable,
     isTaxable: i.isTaxable,
     commissionEligibility: alavontOnly ? undefined : i.commissionEligibility,
@@ -765,7 +769,7 @@ router.post("/catalog", requireRole("global_admin", "admin"), async (req, res): 
   if (tenantId == null) { res.status(403).json({ error: "Tenant assignment required" }); return; }
   // price is number in the Zod schema but string in the db schema (numeric precision);
   // use double-cast to satisfy drizzle's strict insert overloads
-  const { costBasis, showCatalogueStockIndicator, activeSale, ...createData } = body.data;
+  const { costBasis, showCatalogueStockIndicator, showOutOfStockBadge, activeSale, ...createData } = body.data;
   const [row] = await db.insert(catalogItemsTable).values({
     ...(createData as unknown as Partial<typeof catalogItemsTable.$inferInsert>),
     tenantId,
@@ -787,6 +791,7 @@ router.post("/catalog", requireRole("global_admin", "admin"), async (req, res): 
     isAvailable: body.data.isAvailable ?? true,
     metadata: {
       showCatalogueStockIndicator: showCatalogueStockIndicator ?? true,
+      ...(showOutOfStockBadge === undefined ? {} : { showOutOfStockBadge }),
       ...(activeSale === undefined ? {} : { activeSale }),
     },
     stockQuantity: "0",
@@ -962,7 +967,7 @@ router.patch("/catalog/:id", requireRole("global_admin", "admin"), async (req, r
     return;
   }
 
-  const { price, compareAtPrice, stockQuantity, regularPrice, homiePrice, costBasis, parLevel, moq, preferredReorderQuantity, showCatalogueStockIndicator, activeSale, ...restBodyData } = body.data;
+  const { price, compareAtPrice, stockQuantity, regularPrice, homiePrice, costBasis, parLevel, moq, preferredReorderQuantity, showCatalogueStockIndicator, showOutOfStockBadge, activeSale, ...restBodyData } = body.data;
   const amountError = catalogAmountError({ price, compareAtPrice, regularPrice, homiePrice, costBasis });
   if (amountError) {
     res.status(400).json({ error: amountError });
@@ -973,11 +978,12 @@ router.patch("/catalog/:id", requireRole("global_admin", "admin"), async (req, r
     return;
   }
   const updateData: Partial<typeof catalogItemsTable.$inferInsert> = restBodyData as Partial<typeof catalogItemsTable.$inferInsert>;
-  if (showCatalogueStockIndicator !== undefined || activeSale !== undefined) {
+  if (showCatalogueStockIndicator !== undefined || showOutOfStockBadge !== undefined || activeSale !== undefined) {
     const metadata = existing.metadata && typeof existing.metadata === "object" && !Array.isArray(existing.metadata) ? existing.metadata as Record<string, unknown> : {};
     updateData.metadata = {
       ...metadata,
       ...(showCatalogueStockIndicator === undefined ? {} : { showCatalogueStockIndicator }),
+      ...(showOutOfStockBadge === undefined ? {} : { showOutOfStockBadge }),
       ...(activeSale === undefined ? {} : { activeSale }),
     };
   }

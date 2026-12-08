@@ -24,6 +24,7 @@ export interface CreateCatalogItemBody {
   mediaGallery?: CreateCatalogItemBodyMediaGalleryItem[];
   isFeatured?: boolean;
   isSaleFeatured?: boolean;
+  showOutOfStockBadge?: boolean;
   activeSale?: boolean;
   tags?: string[];
   internalName?: string | null;
