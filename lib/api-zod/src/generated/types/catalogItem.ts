@@ -29,6 +29,7 @@ export interface CatalogItem {
   metadata?: CatalogItemMetadata;
   isFeatured?: boolean;
   isSaleFeatured?: boolean;
+  showOutOfStockBadge?: boolean;
   activeSale?: boolean;
   alavontName?: string | null;
   alavontDescription?: string | null;

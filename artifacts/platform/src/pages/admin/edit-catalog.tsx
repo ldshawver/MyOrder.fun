@@ -59,6 +59,7 @@ type CatalogProduct = {
   receiptName: string | null;
   isFeatured: boolean;
   isSaleFeatured: boolean;
+  showOutOfStockBadge: boolean;
   parLevel: number | string | null;
   moq: number | string | null;
   preferredReorderQuantity: number | string | null;
@@ -93,6 +94,7 @@ const EMPTY_FORM: Partial<CatalogProduct> & { price: number; isAvailable: boolea
   isWooManaged: false,
   isFeatured: false,
   isSaleFeatured: false,
+  showOutOfStockBadge: false,
   parLevel: 0,
   moq: 0,
   preferredReorderQuantity: 0,
@@ -143,6 +145,7 @@ function ProductEditor({
     isTaxable: item?.isTaxable !== false,
     isFeatured: item?.isFeatured === true,
     isSaleFeatured: item?.isSaleFeatured === true,
+    showOutOfStockBadge: item?.showOutOfStockBadge === true,
     activeSale: item?.activeSale === true || item?.metadata?.activeSale === true,
     parLevel: fieldVal(item?.parLevel),
     moq: fieldVal(item?.moq),
@@ -306,6 +309,11 @@ function ProductEditor({
                 <input type="checkbox" checked={Boolean(form.isSaleFeatured)} onChange={e => setForm(f => ({ ...f, isSaleFeatured: e.target.checked }))} disabled={requestPending} className="w-4 h-4" />
                 <span className="text-sm">Show sale badge</span>
               </label>
+              <label className="mt-3 flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" checked={Boolean(form.showOutOfStockBadge)} onChange={e => setForm(f => ({ ...f, showOutOfStockBadge: e.target.checked }))} disabled={requestPending} className="w-4 h-4" />
+                <span className="text-sm">Show out-of-stock badge</span>
+              </label>
+              <p className="ml-6 text-xs text-muted-foreground">Shows a red customer-facing badge without changing inventory or ordering availability.</p>
               <label className="mt-3 flex items-center gap-2 cursor-pointer">
                 <input type="checkbox" checked={Boolean(form.activeSale)} onChange={e => setForm(f => ({ ...f, activeSale: e.target.checked }))} disabled={requestPending} className="w-4 h-4" />
                 <span className="text-sm">Use Sale Price at checkout</span>

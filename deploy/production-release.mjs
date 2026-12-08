@@ -56,9 +56,11 @@ export const APPROVED_RELEASE = Object.freeze({
   }),
 });
 const APPROVED_PREDECESSOR = Object.freeze({
-  sha: "97c221942b56032218fafffa41c9bd0867d6392a",
-  api: "sha256:e8847ba7c7f247edf099e6f577e2d5c3ff9adee3e1db8795c2090b59f4145213",
-  platform: "sha256:6aa4bfcfb7c54e934acb1b39d95e6b6cd1db269f1815881d58c4021fc796e9a9",
+  // Read from the live production containers on 2026-12-06. This is the
+  // application-only rollback target; migration 0092 remains forward-only.
+  sha: "d5ccdeded4b0d55d76f25aa42a6ef97650d821b1",
+  api: "sha256:34d25ebcb5513f16862751325a5e0e282b8149c79ad182f310d4ce1d665a08de",
+  platform: "sha256:b6baa0129344698934606527b95746550860f8d6d98a07617c323bf5162f13c1",
 });
 export const PRODUCTION_BASELINE = Object.freeze({
   // Verified from the live Compose containers before preparing this release.
@@ -256,6 +258,35 @@ export const PRODUCTION_STEPS = Object.freeze([
   "start-platform-proxy",
   "smoke",
 ]);
+
+// Mirrors collapseWooVariations in routes/public-catalog.ts (V2.2.18+): the
+// public catalogue lists one card per Woo product, not one per variation row.
+// A product counts when at least one of its rows is available and published,
+// and its parent row (woo_variation_id IS NULL), if present, is published.
+export const PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL = `
+        SELECT count(*) FROM (
+          SELECT ci.woo_product_id,
+            bool_or(ci.is_available=true AND published) AS sellable,
+            bool_or(ci.woo_variation_id IS NULL AND NOT published) AS hidden_parent
+          FROM (
+            SELECT ci.*,
+              (NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"isVisible":false}'::jsonb
+               AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"archived":true}'::jsonb
+               AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"safeOnlyDuplicate":true}'::jsonb
+               AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"complianceHold":true}'::jsonb
+               AND ci.metadata->>'mergedIntoCatalogItemId' IS NULL) AS published
+            FROM catalog_items ci
+            JOIN tenants t ON t.id=ci.tenant_id
+            WHERE t.status='active'
+              AND ci.is_woo_managed=true
+              AND ci.merchant_product_source='woo'
+              AND ci.woo_product_id IS NOT NULL
+              AND ci.woo_product_id<>''
+          ) ci
+          GROUP BY ci.woo_product_id
+        ) products
+        WHERE sellable AND NOT hidden_parent
+      `;
 
 export const PRODUCTION_SMOKE_DOCKER_CHECKS = Object.freeze({
   activeTenantProjection: "production smoke active-tenant projection",
@@ -2621,21 +2652,8 @@ async function main() {
       );
       if (activeTenants !== 1)
         throw new Error("Production public catalog tenant mapping is ambiguous");
-      const eligiblePublicTotal = Number(query(compose, `
-        SELECT count(*) FROM catalog_items ci
-        JOIN tenants t ON t.id=ci.tenant_id
-        WHERE t.status='active'
-          AND ci.is_woo_managed=true
-          AND ci.merchant_product_source='woo'
-          AND ci.is_available=true
-          AND ci.woo_product_id IS NOT NULL
-          AND ci.woo_product_id<>''
-          AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"isVisible":false}'::jsonb
-          AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"archived":true}'::jsonb
-          AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"safeOnlyDuplicate":true}'::jsonb
-          AND NOT coalesce(ci.metadata,'{}'::jsonb) @> '{"complianceHold":true}'::jsonb
-          AND ci.metadata->>'mergedIntoCatalogItemId' IS NULL
-      `, {}, PRODUCTION_SMOKE_DOCKER_CHECKS.catalogueEligibilityProjection));
+      const eligiblePublicTotal = Number(query(compose, PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, {},
+        PRODUCTION_SMOKE_DOCKER_CHECKS.catalogueEligibilityProjection));
       if (!Number.isSafeInteger(eligiblePublicTotal) || eligiblePublicTotal <= 0)
         throw new Error("Production public catalog database eligibility projection is empty or invalid");
       const publicCatalogItems = assertPublicCatalogSmokePayload(publicCatalogBody, eligiblePublicTotal);

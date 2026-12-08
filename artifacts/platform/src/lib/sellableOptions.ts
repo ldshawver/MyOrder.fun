@@ -5,6 +5,7 @@ export type SellableOption = {
   price: string;
   isAvailable: boolean;
   showCatalogueStockIndicator: boolean;
+  showOutOfStockBadge: boolean;
   sku?: string | null;
   optionValues?: Record<string, string>;
   barcode?: string | null;

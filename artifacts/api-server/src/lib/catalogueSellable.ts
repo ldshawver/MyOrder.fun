@@ -6,7 +6,7 @@ import { formatRetailQuantity, groupSpecialStock, loadSpecialComponentRows, spec
 
 type Product = { id: number; tenantId: number; name: string; inventoryModel: "SHARED" | "SEPARATE_VARIANTS"; locationEvaluation: "PER_LOCATION" | "COMBINED_LOCATIONS"; active: boolean };
 export type InventoryStatus = "ready" | "missing_identity" | "missing_balance";
-type Option = { id: number; productId: number; catalogItemId: number; inventoryItemId: number | null; inventoryCatalogItemId: number | null; label: string; optionValues: Record<string, string>; consumptionQuantity: string; sku: string | null; barcode: string | null; price: string; compareAtPrice: string | null; baseUnit: string | null; active: boolean; isAvailable: boolean; showCatalogueStockIndicator: boolean; inventoryStatus: InventoryStatus; balanceRowCount: number; stockOnHand: string | null; reservedQuantity: string | null; availableQuantity: string | null; orderable: boolean; components?: Array<{ name: string; label: string; quantity: string }> };
+type Option = { id: number; productId: number; catalogItemId: number; inventoryItemId: number | null; inventoryCatalogItemId: number | null; label: string; optionValues: Record<string, string>; consumptionQuantity: string; sku: string | null; barcode: string | null; price: string; compareAtPrice: string | null; baseUnit: string | null; active: boolean; isAvailable: boolean; showCatalogueStockIndicator: boolean; showOutOfStockBadge: boolean; inventoryStatus: InventoryStatus; balanceRowCount: number; stockOnHand: string | null; reservedQuantity: string | null; availableQuantity: string | null; orderable: boolean; components?: Array<{ name: string; label: string; quantity: string }> };
 export type SellableProduct = Product & { options: Option[] };
 
 function rows<T>(result: unknown): T[] {
@@ -247,6 +247,7 @@ export async function loadSellableProducts(tenantId: number, pricing?: { isCurre
       co.label, co.option_values AS "optionValues", co.consumption_quantity AS "consumptionQuantity", ci.sku, ci.barcode, ci.price, ci.regular_price AS "regularPrice", ci.homie_price AS "employeePrice", ci.compare_at_price AS "compareAtPrice", ci.is_sale_featured AS "isSaleFeatured", ci.metadata,
       ii.base_unit AS "baseUnit", co.active,ci.is_available AS "isAvailable",
       COALESCE((ci.metadata->>'showCatalogueStockIndicator')::boolean,true) AS "showCatalogueStockIndicator",
+      COALESCE((ci.metadata->>'showOutOfStockBadge')::boolean,false) AS "showOutOfStockBadge",
       CASE WHEN ii.id IS NULL THEN 'missing_identity'
         WHEN COALESCE(a.balance_row_count, 0) = 0 THEN 'missing_balance'
         ELSE 'ready' END AS "inventoryStatus",
@@ -309,6 +310,9 @@ export async function loadSellableProducts(tenantId: number, pricing?: { isCurre
     })();
     const visible = {
       ...priced,
+      // The query supplies this value, while the explicit normalization also
+      // keeps older/mock data fail-closed when it is absent.
+      showOutOfStockBadge: priced.showOutOfStockBadge === true,
       price: employee ? formatEmployeeUnitPrice(retailPrice, priced.employeePrice, true) : Number(retailPrice).toFixed(2),
     };
     delete visible.employeePrice;

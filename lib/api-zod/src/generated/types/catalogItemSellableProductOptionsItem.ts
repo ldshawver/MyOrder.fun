@@ -15,6 +15,7 @@ export type CatalogItemSellableProductOptionsItem = {
   price: string;
   isAvailable: boolean;
   showCatalogueStockIndicator: boolean;
+  showOutOfStockBadge: boolean;
   sku?: string | null;
   inventoryStatus: CatalogItemSellableProductOptionsItemInventoryStatus;
   stockOnHand?: string | null;

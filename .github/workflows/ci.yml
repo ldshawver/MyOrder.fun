@@ -115,8 +115,8 @@ jobs:
           import { readFileSync } from 'node:fs';
           import pg from 'pg';
           const entries = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')).entries;
-          const recovery = entries.findIndex(entry => entry.tag === '0093_payment_review_inventory_recovery');
-          if (recovery < 1 || !entries[recovery - 1].tag.startsWith('0092_')) throw new Error('Unexpected migration predecessor');
+          const recovery = entries.findIndex(entry => entry.tag === '0094_payment_review_inventory_recovery');
+          if (recovery < 1 || entries[recovery - 1].tag !== '0093_crawler_visibility_policies') throw new Error('Unexpected migration predecessor');
           const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
           await client.connect();
           try {

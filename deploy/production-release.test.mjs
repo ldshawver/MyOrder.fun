@@ -1243,11 +1243,11 @@ test("missing production authorization is rejected by the executable entrypoint"
 });
 
 test("production rollback baseline matches the verified current production images", () => {
-  assert.equal(PRODUCTION_BASELINE.apiImage, "sha256:e8847ba7c7f247edf099e6f577e2d5c3ff9adee3e1db8795c2090b59f4145213");
-  assert.equal(PRODUCTION_BASELINE.apiRevision, "97c221942b56032218fafffa41c9bd0867d6392a");
+  assert.equal(PRODUCTION_BASELINE.apiImage, "sha256:34d25ebcb5513f16862751325a5e0e282b8149c79ad182f310d4ce1d665a08de");
+  assert.equal(PRODUCTION_BASELINE.apiRevision, "d5ccdeded4b0d55d76f25aa42a6ef97650d821b1");
   assert.equal(PRODUCTION_BASELINE.apiReference, `ghcr.io/ldshawver/myorder-api@${PRODUCTION_BASELINE.apiImage}`);
   assert.equal(PRODUCTION_BASELINE.apiProvenance, "runtime-identity-verified");
-  assert.equal(PRODUCTION_BASELINE.platformImage, "sha256:6aa4bfcfb7c54e934acb1b39d95e6b6cd1db269f1815881d58c4021fc796e9a9");
+  assert.equal(PRODUCTION_BASELINE.platformImage, "sha256:b6baa0129344698934606527b95746550860f8d6d98a07617c323bf5162f13c1");
   assert.equal(PRODUCTION_BASELINE.platformRevision, PRODUCTION_BASELINE.apiRevision);
   assert.equal(PRODUCTION_BASELINE.platformReference, `ghcr.io/ldshawver/myorder-platform@${PRODUCTION_BASELINE.platformImage}`);
   assert.equal(PRODUCTION_BASELINE.platformProvenance, "runtime-identity-verified");
@@ -1767,4 +1767,11 @@ test("the pinned SSH firewall is a non-writer only with the reviewed command and
   assert.equal(assertKnownNonWriterService(properties.Id, properties), true);
   assert.throws(() => assertKnownNonWriterService(properties.Id, { ...properties, ExecStartPost: "/bin/sh" }), /Unexpected/);
   assert.throws(() => assertKnownNonWriterService(properties.Id, { ...properties, rulesSha256: "wrong" }), /reviewed firewall/);
+});
+
+test("production public catalogue smoke counts one product per Woo product, matching the grouped storefront", async () => {
+  const { PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL } = await import("./production-release.mjs");
+  assert.match(PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, /GROUP BY ci\.woo_product_id/);
+  assert.match(PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, /woo_variation_id IS NULL AND NOT published/);
+  assert.match(PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, /is_available=true AND published/);
 });

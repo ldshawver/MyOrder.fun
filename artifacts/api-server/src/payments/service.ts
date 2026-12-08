@@ -372,8 +372,8 @@ export class PaymentService {
         if (order.paymentStatus !== "paid") {
           try { await input.finalize(order, tx); }
           catch (error) {
-            logger.error({ orderId: order.id, failureClass: "local_finalize_failed", error: error instanceof Error ? error.message : "unknown" }, "PayPal reconciliation local finalization failed");
-            throw error;
+            logger.error({ orderId: order.id, failureClass: "local_finalize_failed", errorType: error instanceof Error ? error.name : "unknown" }, "PayPal reconciliation local finalization failed");
+            throw new PaymentServiceError(409, "PAYPAL_ORDER_FINALIZATION_FAILED", "PayPal confirmed payment but MyOrder could not finalize the order");
           }
         }
         await tx.update(ordersTable).set({ paymentStatus: "paid", status: "confirmed", paymentMethod: "paypal_verified", selectedPaymentMethod: "paypal_verified", paymentIntentId: capture.captureId }).where(eq(ordersTable.id, order.id));

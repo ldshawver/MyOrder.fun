@@ -48,6 +48,13 @@ describe("catalog product submission", () => {
     });
   });
 
+  it("sends the display-only out-of-stock badge setting independently of availability", () => {
+    expect(createCatalogProductPayload({ ...valid, isAvailable: true, showOutOfStockBadge: true })).toMatchObject({
+      isAvailable: true,
+      showOutOfStockBadge: true,
+    });
+  });
+
   it("omits optional blank non-nullable fields from a minimal create request", () => {
     const payload = createCatalogProductPayload({ ...valid, description: " ", imageUrl: "", sku: "" });
     const requestBody = JSON.parse(JSON.stringify(payload));
