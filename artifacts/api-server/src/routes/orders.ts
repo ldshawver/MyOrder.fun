@@ -1962,7 +1962,8 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
             AND COALESCE((ci.metadata->>'complianceHold')::boolean, false) = false
             AND ci.metadata->>'mergedIntoCatalogItemId' IS NULL LIMIT 1
         `))[0];
-        const selectedOptionId = serverCheckoutPlan.lines.find(candidate => candidate.catalogItemId === line.catalog_item_id)?.optionId;
+        const planned = serverCheckoutPlan.lines.find(candidate => candidate.catalogItemId === line.catalog_item_id);
+        const selectedOptionId = planned?.optionId;
         if (selectedOptionId !== undefined && option?.optionId !== selectedOptionId) {
           throw new OptionSelectionError("Selected option changed or is no longer available");
         }
@@ -1977,11 +1978,11 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
           throw new OptionSelectionError("A special cannot be sold through WooCommerce");
         }
         const isSpecial = (special?.components.length ?? 0) > 0;
-        const inventoryCatalogItemId = option?.inventoryCatalogItemId ?? line.catalog_item_id;
+        const inventoryCatalogItemId = planned?.inventoryCatalogItemId ?? line.catalog_item_id;
         // A special charges this line's sale price. Its own stock is not the inventory that moves.
         const physicalQuantity = isSpecial
           ? quantityText(BigInt(line.quantity) * 1_000_000n)
-          : quantityText(quantityUnits(option?.consumptionQuantity ?? "1") * BigInt(line.quantity));
+          : planned?.baseUnitQuantity ?? quantityText(quantityUnits(option?.consumptionQuantity ?? "1") * BigInt(line.quantity));
         const [orderItem] = await tx.insert(orderItemsTable).values({
           orderId: createdOrder.id,
           fulfillmentGroupId: groupIdByLineIndex.get(lineIndex),
@@ -2044,7 +2045,7 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
         } else if (shouldReserveInventory && line.source_type !== "woo") {
           const reservations = await reserveCheckoutInventoryByOrderType(tx, houseTenantId, createdOrder.id,
             inventoryCatalogItemId, physicalQuantity, orderType, orderItem.id,
-            option?.locationEvaluation === "PER_LOCATION" ? "PER_LOCATION" : "COMBINED_LOCATIONS");
+            planned?.locationEvaluation ?? "COMBINED_LOCATIONS");
           if (!reservations) {
             const availability = await inspectCheckoutInventoryAvailability(tx, houseTenantId, inventoryCatalogItemId);
             throw new InsufficientInventoryError(
