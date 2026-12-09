@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 const url = process.env.MYORDER_CHECKOUT_DATABASE_URL;
@@ -38,7 +39,10 @@ suite("shared-stock reservations and closeout (PostgreSQL 16)", () => {
       const [product] = await tx.insert(model.catalogItemsTable).values({ tenantId: tenant.id, name: "Shared grams", category: "Menu", price: "10", isAvailable: true }).returning();
       const [location] = await tx.insert(model.inventoryLocationsTable).values({ tenantId: tenant.id, type: "storefront", name: `Shared ${id}`, isActive: true }).returning();
       await tx.insert(model.inventoryBalancesTable).values({ tenantId: tenant.id, productId: product.id, locationId: location.id, quantityOnHand: stock, parLevel: "0" });
-      await model.pool.query("INSERT INTO inventory_valuation_states(tenant_id,inventory_entity_type,catalog_item_id,cost_status,known_quantity,average_unit_cost,inventory_value) VALUES($1,'catalog',$2,'known',$3,2,$3::numeric*2)", [tenant.id, product.id, stock]);
+      // Use the fixture transaction: a pool-level query cannot see the newly
+      // inserted tenant until this transaction commits.
+      await tx.execute(sql`INSERT INTO inventory_valuation_states(tenant_id,inventory_entity_type,catalog_item_id,cost_status,known_quantity,average_unit_cost,inventory_value)
+        VALUES(${tenant.id},'catalog',${product.id},'known',${stock}::numeric,2,${stock}::numeric*2)`);
       const order = async () => {
         const [row] = await model.db.insert(model.ordersTable).values({ tenantId: tenant.id, customerId: actor.id, status: "ready", fulfillmentStatus: "ready", paymentStatus: "unpaid", paymentMethod: "cash", selectedPaymentMethod: "cash", subtotal: "10", total: "10" }).returning();
         const [item] = await model.db.insert(model.orderItemsTable).values({ orderId: row.id, catalogItemId: product.id, catalogItemName: product.name, quantity: 1, unitPrice: "10", totalPrice: "10" }).returning();
