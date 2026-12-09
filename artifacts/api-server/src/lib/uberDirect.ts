@@ -82,6 +82,16 @@ export class UberDirectConfigError extends Error {
   }
 }
 
+/** A customer-correctable address error. Configuration errors deliberately use
+ * a different type so routes never report a malformed customer address as an
+ * unavailable provider configuration. */
+export class UberAddressValidationError extends UberDirectConfigError {
+  constructor(message: string) {
+    super(message);
+    this.name = "UberAddressValidationError";
+  }
+}
+
 export class UberDirectApiError extends Error {
   public readonly status: number;
   public readonly code: string | null;
@@ -162,14 +172,14 @@ export function normalizeUberAddress(value: string | UberAddress): UberAddress {
 
   const trimmed = value.trim().replace(/\u00a0/g, " ");
 // eslint-disable-next-line no-control-regex -- reject ASCII control bytes in user supplied addresses
-  if (!trimmed || trimmed.length > 300 || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(trimmed)) throw new UberDirectConfigError("A valid delivery address is required for Uber Direct.");
+  if (!trimmed || trimmed.length > 300 || /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(trimmed)) throw new UberAddressValidationError("Enter a delivery address in the format: 123 Main St, Sacramento, CA 95814.");
 
   if (trimmed.startsWith("{")) {
     let parsed: Partial<UberAddress> | null;
     try { parsed = JSON.parse(trimmed) as Partial<UberAddress> | null; }
-    catch { throw new UberDirectConfigError("A valid delivery address is required for Uber Direct."); }
+    catch { throw new UberAddressValidationError("Enter a delivery address in the format: 123 Main St, Sacramento, CA 95814."); }
     if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.street_address) || Object.keys(parsed).some(key => !["street_address", "city", "state", "zip_code", "country"].includes(key))) {
-      throw new UberDirectConfigError("A valid delivery address is required for Uber Direct.");
+      throw new UberAddressValidationError("Enter a delivery address in the format: 123 Main St, Sacramento, CA 95814.");
     }
     return validateUberAddress({
       street_address: parsed.street_address.map(String),
@@ -181,10 +191,24 @@ export function normalizeUberAddress(value: string | UberAddress): UberAddress {
   }
 
   const pieces = trimmed.split(",").map(piece => piece.trim()).filter(Boolean);
-  if (pieces.length < 3) throw new UberDirectConfigError("Enter a complete delivery address including city, state, and postal code.");
+  if (pieces.length < 3) {
+    throw new UberAddressValidationError("Add commas after the street address and city. Example: 123 Main St, Sacramento, CA 95814.");
+  }
   const last = pieces.pop()!;
-  const stateZip = last.match(/^([A-Za-z]{2,3})\s+([A-Za-z0-9 -]{3,12})$/);
-  if (!stateZip) throw new UberDirectConfigError("Enter a complete delivery address including city, state, and postal code.");
+  const stateOnly = last.match(/^([A-Za-z]{2,})$/);
+  if (stateOnly) {
+    throw new UberAddressValidationError("Enter the ZIP code after the state abbreviation, for example CA 95814.");
+  }
+  const stateZip = last.match(/^([A-Za-z]{2,})\s+(.+)$/);
+  if (!stateZip) {
+    throw new UberAddressValidationError("Enter the ZIP code after the state abbreviation, for example CA 95814.");
+  }
+  if (!/^[A-Za-z]{2}$/.test(stateZip[1])) {
+    throw new UberAddressValidationError("Abbreviate the state, for example CA.");
+  }
+  if (!/^\d{5}(?:-\d{4})?$/.test(stateZip[2].trim())) {
+    throw new UberAddressValidationError("Enter the ZIP code after the state abbreviation, for example CA 95814.");
+  }
   return validateUberAddress({ street_address: pieces.slice(0, -1), city: pieces.at(-1), state: stateZip[1], zip_code: stateZip[2], country: "US" });
 }
 

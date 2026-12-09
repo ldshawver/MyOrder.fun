@@ -818,13 +818,23 @@ export default function NewOrder() {
                   )}
 
                   {requiresDeliveryAddress && (
-                    <Input
-                      placeholder="Delivery address"
-                      value={shippingAddress}
-                      onChange={e => setShippingAddress(e.target.value)}
-                      className="rounded-sm bg-background"
-                      data-testid="input-shipping"
-                    />
+                    <div className="space-y-2">
+                      <label htmlFor="delivery-address" className="text-sm font-medium">Delivery address</label>
+                      <Input
+                        id="delivery-address"
+                        placeholder="123 Main St, Sacramento, CA 95814"
+                        value={shippingAddress}
+                        onChange={e => setShippingAddress(e.target.value)}
+                        aria-describedby="delivery-address-example delivery-address-help"
+                        className="rounded-sm bg-background"
+                        data-testid="input-shipping"
+                      />
+                      <p id="delivery-address-example" className="text-xs text-muted-foreground sm:hidden">Example: 123 Main St, Sacramento, CA 95814</p>
+                      <details id="delivery-address-help" className="text-xs text-muted-foreground">
+                        <summary className="w-fit cursor-pointer font-medium text-primary underline underline-offset-2">Address format help</summary>
+                        <p className="mt-1">Use commas after the street address and city: 123 Main St, Sacramento, CA 95814.</p>
+                      </details>
+                    </div>
                   )}
                   {(deliveryMethod === "uber_direct" || deliveryMethod === "csr_delivery") && (
                     <div className="space-y-2">
