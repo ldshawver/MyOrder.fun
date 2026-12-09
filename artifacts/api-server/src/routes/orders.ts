@@ -733,6 +733,24 @@ function checkoutFingerprint(lines: NormalizedCartLine[]): string {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
 
+type CheckoutPlanLine = { catalogItemId: number; quantity: number; optionId: number; inventoryItemId: number; inventoryCatalogItemId: number; baseUnitQuantity: string; locationEvaluation: "PER_LOCATION" | "COMBINED_LOCATIONS" };
+
+async function buildServerCheckoutPlan(tenantId: number, lines: NormalizedCartLine[], selectedOptions: ReadonlyMap<number, number>) {
+  const planLines: CheckoutPlanLine[] = [];
+  for (const line of lines) {
+    const rows = queryRows<{ optionId: number; inventoryItemId: number; inventoryCatalogItemId: number; consumptionQuantity: string; locationEvaluation: string }>(await db.execute(sql`
+      SELECT co.id AS "optionId", co.inventory_item_id AS "inventoryItemId", ii.catalog_item_id AS "inventoryCatalogItemId", co.consumption_quantity AS "consumptionQuantity", cp.location_evaluation AS "locationEvaluation"
+      FROM catalogue_options co JOIN catalogue_products cp ON cp.tenant_id=co.tenant_id AND cp.id=co.product_id AND cp.active=true
+      JOIN inventory_items ii ON ii.tenant_id=co.tenant_id AND ii.id=co.inventory_item_id
+      WHERE co.tenant_id=${tenantId} AND co.catalog_item_id=${line.catalog_item_id} AND co.active=true ORDER BY co.id LIMIT 1
+    `));
+    const option = rows[0];
+    if (!option || (selectedOptions.get(line.catalog_item_id) !== undefined && selectedOptions.get(line.catalog_item_id) !== option.optionId)) throw new OptionSelectionError("Selected option changed or is no longer available");
+    planLines.push({ catalogItemId: line.catalog_item_id, quantity: line.quantity, optionId: option.optionId, inventoryItemId: option.inventoryItemId, inventoryCatalogItemId: option.inventoryCatalogItemId, baseUnitQuantity: quantityText(quantityUnits(option.consumptionQuantity) * BigInt(line.quantity)), locationEvaluation: option.locationEvaluation === "PER_LOCATION" ? "PER_LOCATION" : "COMBINED_LOCATIONS" });
+  }
+  return { lines: planLines };
+}
+
 function sameUberAddress(left: UberAddress, right: UberAddress): boolean {
   return left.street_address.length === right.street_address.length &&
     left.street_address.every((part, index) => part === right.street_address[index]) &&
@@ -1692,6 +1710,9 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
   // In particular, do not confirm cash reservations while the order row is
   // still unpaid: cash is settled by the closeout endpoint below.
   const shouldConfirmReservationImmediately = false;
+  let serverCheckoutPlan: Awaited<ReturnType<typeof buildServerCheckoutPlan>>;
+  try { serverCheckoutPlan = await buildServerCheckoutPlan(houseTenantId, normalizedLines, (req as OptionCheckoutRequest).selectedOptionByCatalog ?? new Map<number, number>()); }
+  catch (error) { if (error instanceof OptionSelectionError) { res.status(409).json({ error: error.message }); return; } throw error; }
 
   let order: typeof ordersTable.$inferSelect;
   let replayed = false;
@@ -1941,7 +1962,7 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
             AND COALESCE((ci.metadata->>'complianceHold')::boolean, false) = false
             AND ci.metadata->>'mergedIntoCatalogItemId' IS NULL LIMIT 1
         `))[0];
-        const selectedOptionId = (req as OptionCheckoutRequest).selectedOptionByCatalog?.get(line.catalog_item_id);
+        const selectedOptionId = serverCheckoutPlan.lines.find(candidate => candidate.catalogItemId === line.catalog_item_id)?.optionId;
         if (selectedOptionId !== undefined && option?.optionId !== selectedOptionId) {
           throw new OptionSelectionError("Selected option changed or is no longer available");
         }
