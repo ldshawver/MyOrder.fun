@@ -112,6 +112,7 @@ import {
   formatUberAddress,
   getUberPickupAction,
   normalizeUberAddress,
+  UberAddressValidationError,
   UberDirectApiError,
   UberDirectConfigError,
   type UberAddress,
@@ -1130,11 +1131,21 @@ router.post("/orders/delivery-quote", async (req, res): Promise<void> => {
     return;
   }
 
+  let normalizedDropoff: UberAddress;
+  try {
+    normalizedDropoff = normalizeUberAddress(body.data.dropoffAddress);
+  } catch (err) {
+    if (err instanceof UberAddressValidationError) {
+      res.status(422).json({ error: "DELIVERY_ADDRESS_FORMAT", message: err.message });
+      return;
+    }
+    throw err;
+  }
+
   try {
     const manifestItems = buildUberManifestItems(normalizedLines);
     const manifestTotalValue = uberManifestTotalValue(normalizedLines);
     const normalizedPickup = normalizeUberAddress(quoteSettings.pickupAddress);
-    const normalizedDropoff = normalizeUberAddress(body.data.dropoffAddress);
     const pickupLocation = await resolvePickupLocation(tenantId, quoteSettings.pickupLocationId);
     const schedule = await loadPickupSchedule(tenantId, quoteSettings.pickupLocationId);
     const selection = validatePickupSelection(schedule, body.data.pickupAt);
@@ -1538,7 +1549,16 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
       eq(uberDeliveryQuotesTable.status, "quoted"),
       gt(uberDeliveryQuotesTable.expiresAt, new Date()),
     )).limit(1);
-    const normalizedAddress = normalizeUberAddress(body.data.shippingAddress);
+    let normalizedAddress: UberAddress;
+    try {
+      normalizedAddress = normalizeUberAddress(body.data.shippingAddress);
+    } catch (err) {
+      if (err instanceof UberAddressValidationError) {
+        res.status(422).json({ error: "DELIVERY_ADDRESS_FORMAT", message: err.message });
+        return;
+      }
+      throw err;
+    }
     if (!quote || !quote.dropoffEta || quote.cartFingerprint !== checkoutFingerprint(normalizedLines) || !sameUberAddress(normalizeUberAddress(quote.dropoffAddress as UberAddress), normalizedAddress)
       || (explicitDeliveryMethod === "uber_direct" && (quote.pickupLocationId !== pickupLocation?.id
         || !quote.pickupAt || (body.data.pickupAt != null && quote.pickupAt.toISOString() !== new Date(body.data.pickupAt).toISOString())))) {
