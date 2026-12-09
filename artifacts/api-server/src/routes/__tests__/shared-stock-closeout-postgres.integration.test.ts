@@ -1,0 +1,84 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+const url = process.env.MYORDER_CHECKOUT_DATABASE_URL;
+// CI sets this guard so a missing fixture becomes a hard failure rather than
+// a green, skipped test run.
+const suite = url || process.env.MYORDER_REQUIRE_SHARED_STOCK_POSTGRES === "1" ? describe : describe.skip;
+
+/**
+ * This deliberately uses the assembled checkout-schema fixture.  The unit
+ * attribution test cannot prove row locks, valuation locks, or transaction
+ * rollback across the reservation and sale ledgers.
+ */
+suite("shared-stock reservations and closeout (PostgreSQL 16)", () => {
+  let model: typeof import("@workspace/db");
+  let reservations: typeof import("../../lib/inventoryReservations");
+
+  beforeAll(async () => {
+    const parsed = new URL(url!);
+    if (!/^(localhost|127\.0\.0\.1|::1)$/.test(parsed.hostname) || !/^myorder_p0_owner_approval_/.test(parsed.pathname.slice(1))) {
+      throw new Error("Shared-stock tests require the disposable checkout PostgreSQL database");
+    }
+    process.env.DATABASE_URL = url;
+    process.env.DB_SSL = "false";
+    model = await import("@workspace/db");
+    reservations = await import("../../lib/inventoryReservations");
+    const version = await model.pool.query<{ version: number }>("SELECT current_setting('server_version_num')::int AS version");
+    expect(version.rows[0]!.version).toBeGreaterThanOrEqual(160000);
+    expect(version.rows[0]!.version).toBeLessThan(170000);
+  });
+  afterAll(async () => { await model?.pool.end(); });
+
+  async function fixture(stock = "7") {
+    const id = randomUUID();
+    return model.db.transaction(async tx => {
+      const [tenant] = await tx.insert(model.tenantsTable).values({ name: `Shared ${id}`, slug: `shared-${id}`, status: "active" }).returning();
+      const [actor] = await tx.insert(model.usersTable).values({ tenantId: tenant.id, clerkId: `shared-${id}`, email: `${id}@invalid.test`, firstName: "Shared", lastName: "Stock", role: "admin", status: "approved", isActive: true }).returning();
+      const [product] = await tx.insert(model.catalogItemsTable).values({ tenantId: tenant.id, name: "Shared grams", category: "Menu", price: "10", isAvailable: true }).returning();
+      const [location] = await tx.insert(model.inventoryLocationsTable).values({ tenantId: tenant.id, type: "storefront", name: `Shared ${id}`, isActive: true }).returning();
+      await tx.insert(model.inventoryBalancesTable).values({ tenantId: tenant.id, productId: product.id, locationId: location.id, quantityOnHand: stock, parLevel: "0" });
+      await model.pool.query("INSERT INTO inventory_valuation_states(tenant_id,inventory_entity_type,catalog_item_id,cost_status,known_quantity,average_unit_cost,inventory_value) VALUES($1,'catalog',$2,'known',$3,2,$3::numeric*2)", [tenant.id, product.id, stock]);
+      const order = async () => {
+        const [row] = await model.db.insert(model.ordersTable).values({ tenantId: tenant.id, customerId: actor.id, status: "ready", fulfillmentStatus: "ready", paymentStatus: "unpaid", paymentMethod: "cash", selectedPaymentMethod: "cash", subtotal: "10", total: "10" }).returning();
+        const [item] = await model.db.insert(model.orderItemsTable).values({ orderId: row.id, catalogItemId: product.id, catalogItemName: product.name, quantity: 1, unitPrice: "10", totalPrice: "10" }).returning();
+        return { row, item };
+      };
+      return { tenant, actor, product, location, order };
+    });
+  }
+
+  it("serializes concurrent reservations so only one of two competing shared-stock holds succeeds", async () => {
+    const f = await fixture("3.5"); const [left, right] = await Promise.all([f.order(), f.order()]);
+    const held = await Promise.all([
+      model.db.transaction(tx => reservations.reserveCheckoutInventoryByOrderType(tx, f.tenant.id, left.row.id, f.product.id, "3.5", "ONLINE", left.item.id, "PER_LOCATION")),
+      model.db.transaction(tx => reservations.reserveCheckoutInventoryByOrderType(tx, f.tenant.id, right.row.id, f.product.id, "3.5", "ONLINE", right.item.id, "PER_LOCATION")),
+    ]);
+    expect(held.filter(Boolean)).toHaveLength(1);
+    expect((await model.pool.query("SELECT COALESCE(SUM(quantity),0)::text AS q FROM inventory_reservations WHERE catalog_item_id=$1 AND status='reserved'", [f.product.id])).rows[0]!.q).toBe("3.500000");
+  });
+
+  it("keeps an expired hold during delayed payment closeout and deducts its 3.5 g exactly once", async () => {
+    const f = await fixture("4"); const order = await f.order();
+    await model.db.transaction(tx => reservations.reserveCheckoutInventoryByOrderType(tx, f.tenant.id, order.row.id, f.product.id, "3.5", "ONLINE", order.item.id, "PER_LOCATION"));
+    await model.pool.query("UPDATE inventory_reservations SET expires_at=now()-interval '1 hour' WHERE order_id=$1", [order.row.id]);
+    await model.pool.query("INSERT INTO payment_attempts(tenant_id,order_id,provider,provider_environment,idempotency_key,requested_amount,requested_currency,state) VALUES($1,$2,'paypal','sandbox',$3,10,'USD','capturing')", [f.tenant.id, order.row.id, `shared-${order.row.id}`]);
+    const actor = { id: f.actor.id, email: f.actor.email, role: "admin" };
+    await model.db.transaction(tx => reservations.confirmInventoryReservationsForOrder(tx, f.tenant.id, order.row.id, actor));
+    await model.db.transaction(tx => reservations.confirmInventoryReservationsForOrder(tx, f.tenant.id, order.row.id, actor));
+    expect((await model.pool.query("SELECT quantity_on_hand::text AS q FROM inventory_balances WHERE tenant_id=$1 AND product_id=$2", [f.tenant.id, f.product.id])).rows[0]!.q).toBe("0.500000");
+    expect((await model.pool.query("SELECT known_quantity::text AS q FROM inventory_valuation_states WHERE tenant_id=$1 AND catalog_item_id=$2", [f.tenant.id, f.product.id])).rows[0]!.q).toBe("0.500000000000");
+    const sales = await model.pool.query("SELECT quantity_delta::text AS q FROM inventory_movements WHERE order_id=$1 AND movement_type='sale'", [order.row.id]);
+    expect(sales.rows).toEqual([{ q: "-3.500000000000" }]);
+  });
+
+  it("rejects a closeout when physical shared stock exceeds recognized valuation and rolls back the hold", async () => {
+    const f = await fixture("440"); const order = await f.order();
+    await model.pool.query("UPDATE inventory_valuation_states SET known_quantity=.5, inventory_value=1, average_unit_cost=2 WHERE tenant_id=$1 AND catalog_item_id=$2", [f.tenant.id, f.product.id]);
+    await model.db.transaction(tx => reservations.reserveCheckoutInventoryByOrderType(tx, f.tenant.id, order.row.id, f.product.id, "3.5", "ONLINE", order.item.id, "PER_LOCATION"));
+    await expect(model.db.transaction(tx => reservations.confirmInventoryReservationsForOrder(tx, f.tenant.id, order.row.id, { id: f.actor.id, email: f.actor.email, role: "admin" }))).rejects.toMatchObject({ status: 409, detail: expect.objectContaining({ requiredQuantity: "3.500000", recognizedQuantity: "0.500000000000" }) });
+    expect((await model.pool.query("SELECT quantity_on_hand::text AS q FROM inventory_balances WHERE tenant_id=$1 AND product_id=$2", [f.tenant.id, f.product.id])).rows[0]!.q).toBe("440.000000");
+    expect((await model.pool.query("SELECT status FROM inventory_reservations WHERE order_id=$1", [order.row.id])).rows).toEqual([{ status: "reserved" }]);
+    expect((await model.pool.query("SELECT count(*)::int AS n FROM inventory_movements WHERE order_id=$1", [order.row.id])).rows[0]!.n).toBe(0);
+  });
+});
