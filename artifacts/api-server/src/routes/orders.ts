@@ -74,6 +74,7 @@ import {
   confirmInventoryReservationsForOrder,
   ensureInventoryReservationsTable,
   inspectCheckoutInventoryAvailability,
+  InventoryReservationValuationError,
   releaseInventoryReservationsForOrder,
   reserveCheckoutInventoryByOrderType,
 } from "../lib/inventoryReservations";
@@ -1923,10 +1924,10 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
       const specialsByCatalog = await loadCheckoutSpecialComponents(tx, houseTenantId, normalizedLines.map(line => line.catalog_item_id));
       // Keep staging variant/compliance checks while attaching immutable tax allocations.
       for (const [lineIndex, line] of normalizedLines.entries()) {
-        const option = queryRows<{ optionId: number; productName: string; label: string; optionValues: Record<string, string>; sku: string | null; barcode: string | null; wooProductId: string | null; wooVariationId: string | null; inventoryItemId: number; inventoryCatalogItemId: number; consumptionQuantity: string; locationEvaluation: string }>(await tx.execute(sql`
+        const option = queryRows<{ optionId: number; productName: string; label: string; optionValues: Record<string, string>; sku: string | null; barcode: string | null; wooProductId: string | null; wooVariationId: string | null; inventoryItemId: number; inventoryCatalogItemId: number; baseUnit: string; consumptionQuantity: string; locationEvaluation: string }>(await tx.execute(sql`
           SELECT co.id AS "optionId", cp.name AS "productName", co.label, co.option_values AS "optionValues", ci.sku, ci.barcode,
             ci.woo_product_id AS "wooProductId", ci.woo_variation_id AS "wooVariationId",
-            co.inventory_item_id AS "inventoryItemId", ii.catalog_item_id AS "inventoryCatalogItemId",
+            co.inventory_item_id AS "inventoryItemId", ii.catalog_item_id AS "inventoryCatalogItemId", ii.base_unit AS "baseUnit",
             co.consumption_quantity AS "consumptionQuantity", cp.location_evaluation AS "locationEvaluation"
           FROM catalogue_options co
           JOIN catalogue_products cp ON cp.tenant_id = co.tenant_id AND cp.id = co.product_id
@@ -1972,6 +1973,16 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
             receiptPricing: line.receiptPricing,
             label: option.label, optionValues: option.optionValues ?? {}, wooProductId: option.wooProductId,
             wooVariationId: option.wooVariationId,
+            // This is server-derived and freezes the physical stock identity
+            // selected for this sale.  Delayed payment capture must never be
+            // redirected by a later catalogue option edit.
+            inventoryStockSnapshot: {
+              inventoryCatalogItemId,
+              inventoryItemId: option.inventoryItemId,
+              locationEvaluation: option.locationEvaluation === "PER_LOCATION" ? "PER_LOCATION" : "COMBINED_LOCATIONS",
+              baseUnit: option.baseUnit,
+              consumptionQuantity: option.consumptionQuantity,
+            },
             ...(isSpecial && special ? { specialComponents: specialComponentSnapshot(special.components) } : {}) } : null,
           skuSnapshot: option?.sku ?? line.merchant_sku,
           inventoryItemId: option?.inventoryItemId ?? null,
@@ -2912,7 +2923,14 @@ router.post("/orders/:id/closeout", requireRole("global_admin", "admin", "superv
     // been committed in this same transaction.  This keeps payment,
     // inventory, and the cash ledger atomic and prevents unpaid orders from
     // creating sale movements.
-    await deductPaidOrderInventory(updated, { actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, ipAddress: req.ip }, tx);
+    try {
+      await deductPaidOrderInventory(updated, { actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, ipAddress: req.ip }, tx);
+    } catch (error) {
+      if (error instanceof InventoryReservationValuationError) {
+        return { status: error.status, error: error.message } as const;
+      }
+      throw error;
+    }
     const [ledger] = await tx.insert(cashLedgerEntriesTable).values({
       tenantId, orderId, shiftId: shift?.id ?? null, generalQueueSessionId: session?.id ?? null,
       csrUserId: actor.id, actorUserId: actor.id, locationId, boxAssignmentId: boxSlug,
