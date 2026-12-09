@@ -484,6 +484,13 @@
       "when": 1799452800000,
       "tag": "0094_payment_review_inventory_recovery",
       "breakpoints": true
+    },
+    {
+      "idx": 69,
+      "version": "7",
+      "when": 1799456400000,
+      "tag": "0095_digital_checkout_attempts",
+      "breakpoints": true
     }
   ]
 }
