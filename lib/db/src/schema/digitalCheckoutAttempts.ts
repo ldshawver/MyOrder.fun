@@ -26,6 +26,10 @@ export const digitalCheckoutAttemptsTable = pgTable("digital_checkout_attempts",
   reconciliationState: text("reconciliation_state").notNull().default("not_required"),
   failureClass: text("failure_class"),
   checkoutSnapshot: jsonb("checkout_snapshot").notNull(),
+  /** Inventory option/location choices re-derived during server preparation. */
+  stockMappingSnapshot: jsonb("stock_mapping_snapshot").notNull().default([]),
+  /** A hold plan owned by this attempt; no order/reservation row exists yet. */
+  reservationSnapshot: jsonb("reservation_snapshot").notNull().default([]),
   finalizedOrderId: integer("finalized_order_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
