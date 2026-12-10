@@ -2050,7 +2050,7 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
               baseUnit: option.baseUnit,
               consumptionQuantity: option.consumptionQuantity,
             },
-            ...(isSpecial && special ? { specialComponents: specialComponentSnapshot(special.components) } : {}) } : null,
+            ...(specialComponents ? { specialComponents: specialComponentSnapshot(specialComponents) } : {}) } : null,
           skuSnapshot: option?.sku ?? line.merchant_sku,
           inventoryItemId: option?.inventoryItemId ?? null,
           inventoryQuantitySnapshot: physicalQuantity,
