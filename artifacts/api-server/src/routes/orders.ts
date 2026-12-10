@@ -102,7 +102,7 @@ import { allocateOrderLineRefundTax } from "../lib/refundAccounting";
 import { CHECKOUT_TAX_QUOTE_TTL_MS, createVerifiedCheckoutConversionToken, requireVerifiedCheckoutConversion, sendCheckoutConversionRequired, CheckoutConversionRequiredError } from "../lib/checkoutConversionGate";
 import { requireOrderCatalogForSale, OrderCatalogUnavailableError } from "../lib/orderCatalogEligibility";
 import { CartItemUnavailableError, requireCartLinesAvailable, WooAvailabilityProviderError } from "../lib/cartAvailability";
-import { groupSpecialReservationDemands, loadCheckoutSpecialComponents, specialComponentSnapshot, syncCatalogStockForInventoryItem } from "../lib/specialComponents";
+import { groupSpecialReservationDemands, loadCheckoutSpecialComponents, specialComponentSnapshot, syncCatalogStockForInventoryItem, type CheckoutComponent, type ReservationDemand } from "../lib/specialComponents";
 import { buildSafeMerchantPayloadLines } from "../lib/merchantPayloadValidator";
 import { buildOrderResponse } from "../lib/orderResponse";
 import { decideRouting, reassignOrder, listActiveCsrs, isShiftOrderRoutable, inventoryLocationNameForBoxAssignment } from "../lib/orderRouting";
@@ -733,6 +733,53 @@ function uberManifestTotalValue(lines: NormalizedCartLine[]): number {
 function checkoutFingerprint(lines: NormalizedCartLine[]): string {
   const value = [...lines].map(line => ({ id: line.catalog_item_id, quantity: line.quantity, price: line.unit_price })).sort((a, b) => a.id - b.id);
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
+}
+
+type CheckoutPlanLine = {
+  catalogItemId: number;
+  quantity: number;
+  optionId: number;
+  inventoryItemId: number;
+  inventoryCatalogItemId: number;
+  baseUnitQuantity: string;
+  locationEvaluation: "PER_LOCATION" | "COMBINED_LOCATIONS";
+  /** A special sells its own catalogue item but consumes these components. */
+  specialComponents: CheckoutComponent[] | null;
+  specialReservationDemands: ReservationDemand[];
+};
+
+async function buildServerCheckoutPlan(tenantId: number, lines: NormalizedCartLine[], selectedOptions: ReadonlyMap<number, number>) {
+  // Resolve components before an order exists. This plan is the authority for
+  // both ordinary lines and specials; downstream code must not independently
+  // re-derive which stock a special consumes.
+  const specialsByCatalog = await loadCheckoutSpecialComponents(db, tenantId, lines.map(line => line.catalog_item_id));
+  const planLines: CheckoutPlanLine[] = [];
+  for (const line of lines) {
+    const rows = queryRows<{ optionId: number; inventoryItemId: number; inventoryCatalogItemId: number; consumptionQuantity: string; locationEvaluation: string }>(await db.execute(sql`
+      SELECT co.id AS "optionId", co.inventory_item_id AS "inventoryItemId", ii.catalog_item_id AS "inventoryCatalogItemId", co.consumption_quantity AS "consumptionQuantity", cp.location_evaluation AS "locationEvaluation"
+      FROM catalogue_options co JOIN catalogue_products cp ON cp.tenant_id=co.tenant_id AND cp.id=co.product_id AND cp.active=true
+      JOIN inventory_items ii ON ii.tenant_id=co.tenant_id AND ii.id=co.inventory_item_id
+      WHERE co.tenant_id=${tenantId} AND co.catalog_item_id=${line.catalog_item_id} AND co.active=true ORDER BY co.id LIMIT 1
+    `));
+    const option = rows[0];
+    if (!option || (selectedOptions.get(line.catalog_item_id) !== undefined && selectedOptions.get(line.catalog_item_id) !== option.optionId)) throw new OptionSelectionError("Selected option changed or is no longer available");
+    const special = specialsByCatalog.get(line.catalog_item_id);
+    if (special?.incomplete) throw new OptionSelectionError("A special component is no longer available");
+    if (special && special.components.length > 0 && line.source_type === "woo") throw new OptionSelectionError("A special cannot be sold through WooCommerce");
+    const specialComponents = special?.components.length ? special.components : null;
+    planLines.push({
+      catalogItemId: line.catalog_item_id,
+      quantity: line.quantity,
+      optionId: option.optionId,
+      inventoryItemId: option.inventoryItemId,
+      inventoryCatalogItemId: option.inventoryCatalogItemId,
+      baseUnitQuantity: quantityText(quantityUnits(option.consumptionQuantity) * BigInt(line.quantity)),
+      locationEvaluation: option.locationEvaluation === "PER_LOCATION" ? "PER_LOCATION" : "COMBINED_LOCATIONS",
+      specialComponents,
+      specialReservationDemands: specialComponents ? groupSpecialReservationDemands(specialComponents, line.quantity) : [],
+    });
+  }
+  return { lines: planLines };
 }
 
 function sameUberAddress(left: UberAddress, right: UberAddress): boolean {
@@ -1713,6 +1760,9 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
   // In particular, do not confirm cash reservations while the order row is
   // still unpaid: cash is settled by the closeout endpoint below.
   const shouldConfirmReservationImmediately = false;
+  let serverCheckoutPlan: Awaited<ReturnType<typeof buildServerCheckoutPlan>>;
+  try { serverCheckoutPlan = await buildServerCheckoutPlan(houseTenantId, normalizedLines, (req as OptionCheckoutRequest).selectedOptionByCatalog ?? new Map<number, number>()); }
+  catch (error) { if (error instanceof OptionSelectionError) { res.status(409).json({ error: error.message }); return; } throw error; }
 
   let order: typeof ordersTable.$inferSelect;
   let replayed = false;
@@ -1941,7 +1991,6 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
       }
 
       const inventoryDeductionAuditEntries: InventoryDeductionAuditEntry[] = [];
-      const specialsByCatalog = await loadCheckoutSpecialComponents(tx, houseTenantId, normalizedLines.map(line => line.catalog_item_id));
       // Keep staging variant/compliance checks while attaching immutable tax allocations.
       for (const [lineIndex, line] of normalizedLines.entries()) {
         const option = queryRows<{ optionId: number; productName: string; label: string; optionValues: Record<string, string>; sku: string | null; barcode: string | null; wooProductId: string | null; wooVariationId: string | null; inventoryItemId: number; inventoryCatalogItemId: number; baseUnit: string; consumptionQuantity: string; locationEvaluation: string }>(await tx.execute(sql`
@@ -1962,7 +2011,9 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
             AND COALESCE((ci.metadata->>'complianceHold')::boolean, false) = false
             AND ci.metadata->>'mergedIntoCatalogItemId' IS NULL LIMIT 1
         `))[0];
-        const selectedOptionId = (req as OptionCheckoutRequest).selectedOptionByCatalog?.get(line.catalog_item_id);
+        const planned = serverCheckoutPlan.lines.find(candidate => candidate.catalogItemId === line.catalog_item_id);
+        if (!planned) throw new OptionSelectionError("Checkout inventory plan is incomplete");
+        const selectedOptionId = planned?.optionId;
         if (selectedOptionId !== undefined && option?.optionId !== selectedOptionId) {
           throw new OptionSelectionError("Selected option changed or is no longer available");
         }
@@ -1971,17 +2022,13 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
         // held/unavailable after cart normalization; legacy catalogItemId carts
         // must not bypass the variant and compliance checks.
         if (!option) throw new OptionSelectionError("Item is no longer available");
-        const special = specialsByCatalog.get(line.catalog_item_id);
-        if (special?.incomplete) throw new OptionSelectionError("A special component is no longer available");
-        if (special && special.components.length > 0 && line.source_type === "woo") {
-          throw new OptionSelectionError("A special cannot be sold through WooCommerce");
-        }
-        const isSpecial = (special?.components.length ?? 0) > 0;
-        const inventoryCatalogItemId = option?.inventoryCatalogItemId ?? line.catalog_item_id;
+        const specialComponents = planned.specialComponents;
+        const isSpecial = specialComponents !== null;
+        const inventoryCatalogItemId = planned.inventoryCatalogItemId;
         // A special charges this line's sale price. Its own stock is not the inventory that moves.
         const physicalQuantity = isSpecial
           ? quantityText(BigInt(line.quantity) * 1_000_000n)
-          : quantityText(quantityUnits(option?.consumptionQuantity ?? "1") * BigInt(line.quantity));
+          : planned.baseUnitQuantity;
         const [orderItem] = await tx.insert(orderItemsTable).values({
           orderId: createdOrder.id,
           fulfillmentGroupId: groupIdByLineIndex.get(lineIndex),
@@ -2023,8 +2070,8 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
         }).returning({ id: orderItemsTable.id });
         lineTaxAllocations[lineIndex] = { ...lineTaxAllocations[lineIndex]!, orderItemId: orderItem.id };
 
-        if (shouldReserveInventory && line.source_type !== "woo" && isSpecial && special) {
-          const demands = groupSpecialReservationDemands(special.components, line.quantity);
+        if (shouldReserveInventory && line.source_type !== "woo" && specialComponents) {
+          const demands = planned.specialReservationDemands;
           const collected: Array<Record<string, unknown>> = [];
           for (const demand of demands) {
             const reservations = await reserveCheckoutInventoryByOrderType(tx, houseTenantId, createdOrder.id,
@@ -2054,7 +2101,7 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
         } else if (shouldReserveInventory && line.source_type !== "woo") {
           const reservations = await reserveCheckoutInventoryByOrderType(tx, houseTenantId, createdOrder.id,
             inventoryCatalogItemId, physicalQuantity, orderType, orderItem.id,
-            option?.locationEvaluation === "PER_LOCATION" ? "PER_LOCATION" : "COMBINED_LOCATIONS");
+            planned.locationEvaluation);
           if (!reservations) {
             const availability = await inspectCheckoutInventoryAvailability(tx, houseTenantId, inventoryCatalogItemId);
             throw new InsufficientInventoryError(

@@ -155,8 +155,12 @@ describe("special checkout wiring", () => {
 
   it("charges the special line price and reserves component inventory", () => {
     expect(orders).toContain("unitPrice: String(line.unit_price.toFixed(2))");
-    expect(orders).toContain("groupSpecialReservationDemands(special.components, line.quantity)");
-    expect(orders).toContain("specialComponentSnapshot(special.components)");
+    // The checkout plan is created before the order transaction and remains
+    // the single inventory authority for the eventual order line.
+    expect(orders).toContain("const specialsByCatalog = await loadCheckoutSpecialComponents(db, tenantId");
+    expect(orders).toContain("specialReservationDemands: specialComponents ? groupSpecialReservationDemands(specialComponents, line.quantity) : []");
+    expect(orders).toContain("specialComponentSnapshot(specialComponents)");
+    expect(orders).toContain("const demands = planned.specialReservationDemands");
     expect(orders).toContain("reserveCheckoutInventoryByOrderType(tx, houseTenantId, createdOrder.id,");
     expect(orders).toContain("inventoryCatalogItemId, physicalQuantity, orderType, orderItem.id,");
     expect(payments).toContain("readSpecialComponentSnapshot(item.variantSnapshot)");

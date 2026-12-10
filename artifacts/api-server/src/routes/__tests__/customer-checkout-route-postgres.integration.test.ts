@@ -68,6 +68,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
   let tenantId: number;
   let otherTenantId: number;
   let catalogItemId: number;
+  let specialCatalogItemId: number;
   let legacyCustomerId: number;
   let disclaimerText: string;
   let pickupLocationId: number;
@@ -182,6 +183,44 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     // inventory item from the catalogue row; checkout requires them active.
     const option = await pool.query("SELECT 1 FROM catalogue_options co JOIN catalogue_products cp ON cp.id = co.product_id WHERE co.tenant_id = $1 AND co.catalog_item_id = $2 AND co.active AND cp.active AND co.inventory_item_id IS NOT NULL", [tenantId, item.id]);
     if (option.rowCount !== 1) throw new Error("Expected an active storefront catalogue option for the checkout fixture item");
+    const [special] = await db.insert(catalogItemsTable).values({
+      tenantId,
+      name: "Checkout Special",
+      description: "A composed checkout item",
+      category: "Internal",
+      sku: "CHK-SPECIAL-1",
+      price: "30.00",
+      stockQuantity: "99",
+      inventoryAmount: "99",
+      isAvailable: true,
+      alavontName: "Checkout Special",
+      alavontDescription: "Customer special description",
+      alavontCategory: "Menu",
+      alavontId: "CHK-SPECIAL-ALV-1",
+      alavontInStock: true,
+      luciferCruzName: "Merchant Checkout Special",
+      luciferCruzDescription: "Merchant-safe special description",
+      luciferCruzCategory: "Merchant Goods",
+      displayName: "Checkout Special",
+      customerSafeName: "Merchant Checkout Special",
+      customerSafeDescription: "Merchant-safe special description",
+      merchantName: "Merchant Checkout Special",
+      merchantDescription: "Merchant-safe special description",
+      merchantCategory: "Merchant Goods",
+      merchantSku: "CHK-SPECIAL-MERCHANT-1",
+      merchantBrand: "alavont",
+      merchantProductSource: "local_mapped",
+      merchantProcessingMode: "mapped_lucifer",
+      receiptName: "Merchant Checkout Special",
+      labelName: "Merchant Checkout Special",
+      labName: "Checkout Special",
+    }).returning();
+    specialCatalogItemId = special.id;
+    const specialOption = await pool.query("SELECT 1 FROM catalogue_options co JOIN catalogue_products cp ON cp.id = co.product_id WHERE co.tenant_id = $1 AND co.catalog_item_id = $2 AND co.active AND cp.active AND co.inventory_item_id IS NOT NULL", [tenantId, special.id]);
+    if (specialOption.rowCount !== 1) throw new Error("Expected an active storefront catalogue option for the special fixture item");
+    const { ensureSpecialComponentsTable } = await import("../../lib/specialComponents");
+    await ensureSpecialComponentsTable();
+    await pool.query("INSERT INTO catalogue_special_components(tenant_id, special_catalog_item_id, component_catalog_item_id, quantity, sort_order) VALUES($1,$2,$3,1,0)", [tenantId, special.id, item.id]);
     // Provide a noon pickup slot every day, including when CI runs at midnight.
     const allDay = Array.from({ length: 7 }, (_, dayOfWeek) => ({ dayOfWeek, intervals: [{ open: "00:00", close: "23:59" }] }));
     await pool.query(
@@ -201,15 +240,12 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
 
   const confirmation = () => ({ acceptedAllSalesFinal: true as const, confirmedAt: new Date().toISOString(), legalDisclaimerText: disclaimerText });
 
-  async function convert(who: keyof typeof identities, quantity = 1) {
-    return as(who).post("/api/cart/convert").send({ items: [{ catalogItemId, quantity }], confirmation: confirmation() });
-  }
-
   /**
    * Mirrors the storefront (platform/src/pages/new-order.tsx): convert the
    * cart, obtain the server tax quote, then POST /api/orders with both tokens.
    */
   async function placeOrder(who: keyof typeof identities, options: {
+    catalogItemId?: number;
     quantity?: number;
     afterQuote?: () => Promise<void>;
     orderQuantity?: number;
@@ -217,19 +253,20 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     confirmation?: Record<string, unknown>;
     extra?: Record<string, unknown>;
   } = {}) {
+    const itemId = options.catalogItemId ?? catalogItemId;
     const quantity = options.quantity ?? 1;
-    const converted = await convert(who, quantity);
+    const converted = await as(who).post("/api/cart/convert").send({ items: [{ catalogItemId: itemId, quantity }], confirmation: confirmation() });
     expect(converted.status, converted.text).toBe(200);
     const now = new Date();
     const pickupAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 12)).toISOString();
     const quote = await as(who).post("/api/checkout/quote").send({
-      items: [{ catalogItemId, quantity }], paymentMethod: "cash", deliveryMethod: "pickup", pickupLocationId, pickupAt,
+      items: [{ catalogItemId: itemId, quantity }], paymentMethod: "cash", deliveryMethod: "pickup", pickupLocationId, pickupAt,
     });
     expect(quote.status, quote.text).toBe(200);
     await options.afterQuote?.();
     const confirmed = { ...confirmation(), paymentMethod: options.paymentMethod ?? "cash", checkoutTaxQuoteToken: quote.body.checkoutTaxQuoteToken, ...options.confirmation };
     return as(who).post("/api/orders").send({
-      items: [{ catalogItemId, quantity: options.orderQuantity ?? quantity }],
+      items: [{ catalogItemId: itemId, quantity: options.orderQuantity ?? quantity }],
       notes: "",
       checkoutConversionToken: converted.body.checkoutConversionToken,
       checkoutConversionSnapshot: converted.body,
@@ -310,6 +347,28 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect(customer.approvedByClerkId).toBeNull();
     expect(customer.approvedAt).toBeNull();
     expect(customer.status).toBe("approved");
+  });
+
+  it("reserves a normal line and a special from the same component stock pool", async () => {
+    const { pool } = dbModule;
+    // Earlier fixture scenarios deliberately hold one unit. Add three so this
+    // test can prove that an ordinary line and the special contend for one
+    // inventory balance rather than the special's cosmetic catalogue stock.
+    await pool.query("UPDATE inventory_balances SET quantity_on_hand = quantity_on_hand + 3 WHERE tenant_id=$1 AND product_id=$2", [tenantId, catalogItemId]);
+    const normal = await placeOrder("legacyCustomer", { catalogItemId, quantity: 1 });
+    expect(normal.status, normal.text).toBe(201);
+    const special = await placeOrder("legacyCustomer", { catalogItemId: specialCatalogItemId, quantity: 2 });
+    expect(special.status, special.text).toBe(201);
+    const rows = await pool.query<{ catalog_item_id: number; quantity: string; order_id: number }>(
+      "SELECT catalog_item_id, quantity::text, order_id FROM inventory_reservations WHERE order_id = ANY($1::int[]) ORDER BY order_id, id",
+      [[normal.body.id, special.body.id]],
+    );
+    expect(rows.rows).toEqual([
+      { catalog_item_id: catalogItemId, quantity: "1.000000", order_id: normal.body.id },
+      { catalog_item_id: catalogItemId, quantity: "2.000000", order_id: special.body.id },
+    ]);
+    const specialLine = await pool.query<{ variant_snapshot: { specialComponents?: unknown[] } }>("SELECT variant_snapshot FROM order_items WHERE order_id=$1", [special.body.id]);
+    expect(specialLine.rows[0]?.variant_snapshot.specialComponents).toHaveLength(1);
   });
 
   describe("order creation still enforces server-side checkout rules", () => {
