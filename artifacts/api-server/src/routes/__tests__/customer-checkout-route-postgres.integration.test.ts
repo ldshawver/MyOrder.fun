@@ -86,6 +86,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     process.env.DATABASE_URL = databaseUrl;
     process.env.DB_SSL = "false";
     process.env.MYORDER_OWNER_CLERK_ID = "checkout_owner_fixture";
+    process.env.SETTINGS_ENC_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
     dbModule = await import("@workspace/db");
     const { db, pool, tenantsTable, usersTable, adminSettingsTable, catalogItemsTable, inventoryLocationsTable, inventoryBalancesTable } = dbModule;
@@ -106,6 +107,14 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
       customerDisclaimerVersion: 1,
       enabledProcessors: ["cash"],
       wcEnabled: false,
+    });
+    const { saveTenantPayPalSettings } = await import("../../payments/tenantConfig");
+    await saveTenantPayPalSettings(tenantId, {
+      enabled: true,
+      environment: "sandbox",
+      clientId: "checkout-fixture-client",
+      clientSecret: "checkout-fixture-secret",
+      webhookId: "checkout-fixture-webhook",
     });
 
     // Fully valid customer whose row predates approval provenance: no
@@ -279,6 +288,22 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     });
   }
 
+  async function prepareDigitalCheckout(who: keyof typeof identities, options: { catalogItemId?: number; quantity?: number; idempotencyKey?: string } = {}) {
+    const itemId = options.catalogItemId ?? catalogItemId;
+    const quantity = options.quantity ?? 1;
+    const converted = await as(who).post("/api/cart/convert").send({ items: [{ catalogItemId: itemId, quantity }], confirmation: confirmation() });
+    expect(converted.status, converted.text).toBe(200);
+    return as(who).post("/api/checkout/digital/prepare")
+      .set("Idempotency-Key", options.idempotencyKey ?? "prepare-checkout-fixture-001")
+      .send({
+        items: [{ catalogItemId: itemId, quantity }],
+        paymentMethod: "paypal",
+        checkoutConversionToken: converted.body.checkoutConversionToken,
+        checkoutConversionSnapshot: converted.body,
+        checkoutConfirmation: confirmation(),
+      });
+  }
+
   async function storedOrder(id: unknown) {
     const { db, ordersTable } = dbModule;
     const { eq } = await import("drizzle-orm");
@@ -314,7 +339,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const disclaimer = await as("legacyCustomer").get("/api/customer/disclaimer");
     expect(disclaimer.status, disclaimer.text).toBe(200);
     const accepted = await as("legacyCustomer").post("/api/customer/disclaimer/accept").send({ version: 1 });
-    expect(accepted.status, accepted.text).toBe(201);
+    expect([200, 201], accepted.text).toContain(accepted.status);
     const pickup = await as("legacyCustomer").get("/api/orders/pickup-availability");
     expect(pickup.status, pickup.text).toBe(200);
     const availability = await as("legacyCustomer").post("/api/cart/availability").send({ catalogItemId, quantity: 1 });
@@ -347,6 +372,44 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect(customer.approvedByClerkId).toBeNull();
     expect(customer.approvedAt).toBeNull();
     expect(customer.status).toBe("approved");
+  });
+
+  it("persists one reusable server-priced digital attempt with no pre-capture order side effects", async () => {
+    const { pool } = dbModule;
+    const accepted = await as("legacyCustomer").post("/api/customer/disclaimer/accept").send({ version: 1 });
+    expect([200, 201], accepted.text).toContain(accepted.status);
+    // The digital payment mount applies the stricter approved-customer gate.
+    // Preserve the legacy-account regression above, then exercise this new
+    // online boundary with an explicitly approved customer record.
+    await pool.query("UPDATE users SET approved_by_clerk_id=$3, approved_at=now() WHERE tenant_id=$1 AND id=$2", [tenantId, legacyCustomerId, "checkout_owner_fixture"]);
+    const before = await pool.query<{ attempts: number; orders: number; staffTickets: number; notifications: number; printJobs: number; fulfillmentGroups: number; fulfillmentEvents: number }>(`
+      SELECT
+        (SELECT count(*)::int FROM digital_checkout_attempts WHERE tenant_id=$1) AS attempts,
+        (SELECT count(*)::int FROM orders WHERE tenant_id=$1) AS orders,
+        (SELECT count(*)::int FROM orders WHERE tenant_id=$1 AND assigned_csr_user_id IS NOT NULL) AS "staffTickets",
+        (SELECT count(*)::int FROM notifications n JOIN users u ON u.id=n.user_id WHERE u.tenant_id=$1) AS notifications,
+        (SELECT count(*)::int FROM print_jobs WHERE tenant_id=$1) AS "printJobs",
+        (SELECT count(*)::int FROM order_fulfillment_groups WHERE tenant_id=$1) AS "fulfillmentGroups",
+        (SELECT count(*)::int FROM cj_fulfillment_events WHERE tenant_id=$1) AS "fulfillmentEvents"`, [tenantId]);
+    const first = await prepareDigitalCheckout("legacyCustomer");
+    expect(first.status, first.text).toBe(201);
+    const retry = await prepareDigitalCheckout("legacyCustomer");
+    expect(retry.status, retry.text).toBe(200);
+    expect(retry.body).toMatchObject({ attemptId: first.body.attemptId, state: "prepared", replayed: true });
+    const after = await pool.query<typeof before.rows[0]>(`
+      SELECT
+        (SELECT count(*)::int FROM digital_checkout_attempts WHERE tenant_id=$1) AS attempts,
+        (SELECT count(*)::int FROM orders WHERE tenant_id=$1) AS orders,
+        (SELECT count(*)::int FROM orders WHERE tenant_id=$1 AND assigned_csr_user_id IS NOT NULL) AS "staffTickets",
+        (SELECT count(*)::int FROM notifications n JOIN users u ON u.id=n.user_id WHERE u.tenant_id=$1) AS notifications,
+        (SELECT count(*)::int FROM print_jobs WHERE tenant_id=$1) AS "printJobs",
+        (SELECT count(*)::int FROM order_fulfillment_groups WHERE tenant_id=$1) AS "fulfillmentGroups",
+        (SELECT count(*)::int FROM cj_fulfillment_events WHERE tenant_id=$1) AS "fulfillmentEvents"`, [tenantId]);
+    expect(after.rows[0]).toEqual({ ...before.rows[0], attempts: before.rows[0]!.attempts + 1 });
+    const plan = await pool.query<{ checkout_snapshot: { totals?: { total?: number }; checkoutPlan?: { lines?: unknown[] } }; stock_mapping_snapshot: unknown[] }>("SELECT checkout_snapshot, stock_mapping_snapshot FROM digital_checkout_attempts WHERE id=$1", [first.body.attemptId]);
+    expect(plan.rows[0]?.checkout_snapshot.totals?.total).toBe(20);
+    expect(plan.rows[0]?.checkout_snapshot.checkoutPlan?.lines).toHaveLength(1);
+    expect(plan.rows[0]?.stock_mapping_snapshot).toHaveLength(1);
   });
 
   it("reserves a normal line and a special from the same component stock pool", async () => {

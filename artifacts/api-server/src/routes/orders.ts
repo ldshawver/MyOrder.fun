@@ -38,6 +38,7 @@ import {
   uberDeliveryFulfillmentsTable,
   checkoutQuotesTable,
   carrierQuotesTable,
+  digitalCheckoutAttemptsTable,
 } from "@workspace/db";
 import {
   ListOrdersQueryParams,
@@ -692,6 +693,25 @@ const CheckoutQuoteBody = z.object({
   shippingAddress: z.string().trim().min(8).max(1000).optional(),
 }).strict();
 
+// An online checkout stops here until the payment provider independently
+// verifies capture. This boundary must not create an order (or anything an
+// order-created trigger would fan out to).
+const DigitalCheckoutPreparationBody = z.object({
+  items: z.array(DeliveryQuoteCartLineInput).min(1),
+  paymentMethod: z.enum(["paypal", "paypal_card"]),
+  checkoutConversionToken: z.string().min(1),
+  checkoutConversionSnapshot: z.unknown(),
+  checkoutConfirmation: z.object({
+    acceptedAllSalesFinal: z.literal(true),
+    confirmedAt: z.string().datetime().optional(),
+    legalDisclaimerText: z.string().min(1).max(1000),
+  }).strict(),
+}).strict();
+
+function digitalPreparationKey(value: unknown): string | null {
+  return typeof value === "string" && /^[A-Za-z0-9._:-]{8,120}$/.test(value) ? value : null;
+}
+
 const CarrierQuoteBody = z.object({
   items: z.array(DeliveryQuoteCartLineInput).min(1),
   destination: z.object({
@@ -1336,6 +1356,84 @@ async function requireSpeedOrderDisclaimer(req: Request, res: Response, next: Ne
   res.locals.speedOrderGuestTermsVersion = terms.version ?? 1;
   next();
 }
+
+// POST /api/checkout/digital/prepare
+// Persist an immutable, server-priced checkout plan before opening provider UI.
+// Do not create an order, reservation, fulfilment group, print job, staff
+// ticket, or notification here: all of those are paid-order side effects.
+router.post("/checkout/digital/prepare", async (req, res): Promise<void> => {
+  const actor = req.dbUser!;
+  const body = DigitalCheckoutPreparationBody.safeParse(req.body);
+  const idempotencyKey = digitalPreparationKey(req.get("Idempotency-Key"));
+  if (!body.success) { res.status(400).json({ error: body.error.message }); return; }
+  if (!idempotencyKey) { res.status(400).json({ error: "A valid Idempotency-Key header is required" }); return; }
+
+  const tenantId = req.authorizedTenantId!;
+  try {
+    const verified = await requireVerifiedCheckoutConversion({
+      tenantId,
+      userId: actor.id,
+      checkoutConversionToken: body.data.checkoutConversionToken,
+      requestedItems: body.data.items,
+      legalDisclaimerAccepted: true,
+      finalConfirmationAt: body.data.checkoutConfirmation.confirmedAt,
+      snapshot: body.data.checkoutConversionSnapshot,
+      isCurrentEmployee: actor.isCurrentEmployee === true,
+    });
+    await requireCartLinesAvailable(verified.lines, tenantId, { includeLocal: false });
+    const plan = await buildServerCheckoutPlan(tenantId, verified.lines, new Map());
+    const requestHash = createHash("sha256").update(JSON.stringify({
+      paymentMethod: body.data.paymentMethod,
+      items: verified.lines.map(line => ({ catalogItemId: line.catalog_item_id, quantity: line.quantity, unitPrice: line.unit_price })),
+    })).digest("hex");
+    const [existing] = await db.select().from(digitalCheckoutAttemptsTable).where(and(
+      eq(digitalCheckoutAttemptsTable.tenantId, tenantId),
+      eq(digitalCheckoutAttemptsTable.customerId, actor.id),
+      eq(digitalCheckoutAttemptsTable.idempotencyKey, idempotencyKey),
+    )).limit(1);
+    if (existing) {
+      if ((existing.checkoutSnapshot as { requestHash?: string }).requestHash !== requestHash) {
+        res.status(409).json({ error: "Idempotency key was already used for a different checkout" });
+        return;
+      }
+      res.status(200).json({ attemptId: existing.id, state: existing.state, replayed: true });
+      return;
+    }
+    const paymentConfig = await loadTenantPaymentConfig(tenantId);
+    if (!paymentConfig.enabled) { res.status(402).json({ error: "Online payments are unavailable" }); return; }
+    const snapshot = {
+      requestHash,
+      conversionToken: body.data.checkoutConversionToken,
+      conversionExpiresAt: verified.conversionExpiresAt.toISOString(),
+      paymentMethod: body.data.paymentMethod,
+      confirmation: body.data.checkoutConfirmation,
+      lines: verified.lines,
+      totals: verified.totals,
+      checkoutPlan: plan,
+    };
+    const [attempt] = await db.insert(digitalCheckoutAttemptsTable).values({
+      tenantId,
+      customerId: actor.id,
+      provider: "paypal",
+      providerEnvironment: paymentConfig.mode,
+      idempotencyKey,
+      requestedAmount: String(verified.totals.total.toFixed(2)),
+      requestedCurrency: "USD",
+      fundingSource: body.data.paymentMethod === "paypal_card" ? "card" : null,
+      state: "prepared",
+      checkoutSnapshot: snapshot,
+      stockMappingSnapshot: plan.lines,
+      reservationSnapshot: [],
+    }).returning({ id: digitalCheckoutAttemptsTable.id, state: digitalCheckoutAttemptsTable.state });
+    res.status(201).json({ attemptId: attempt!.id, state: attempt!.state, replayed: false });
+  } catch (error) {
+    if (sendCartAvailabilityError(res, error)) return;
+    if (error instanceof CheckoutConversionRequiredError) { sendCheckoutConversionRequired(res); return; }
+    if (error instanceof OptionSelectionError) { res.status(409).json({ error: error.message || "Selected option changed or is no longer available" }); return; }
+    logger.error({ error: error instanceof Error ? error.message : "unknown", tenantId }, "Digital checkout preparation failed");
+    res.status(500).json({ error: "Unable to prepare digital checkout" });
+  }
+});
 
 // POST /api/orders
 router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<void> => {
