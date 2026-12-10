@@ -395,8 +395,29 @@ vi.mock("@workspace/db", () => {
     return chain;
   });
 
+  const checkoutOptionRow = {
+    optionId: 17,
+    inventoryItemId: 1,
+    inventoryCatalogItemId: 1,
+    consumptionQuantity: "1",
+    locationEvaluation: "COMBINED_LOCATIONS",
+    productName: "Test product",
+    label: "Standard",
+    optionValues: {},
+    sku: "TEST-1",
+    barcode: null,
+    wooProductId: null,
+    wooVariationId: null,
+    baseUnit: "unit",
+  };
+  const execute = vi.fn((query: { text?: string }) => {
+    const text = query?.text ?? "";
+    if (text.includes('SELECT co.id AS "optionId"')) return Promise.resolve({ rows: [checkoutOptionRow] });
+    return Promise.resolve({ rows: [{ id: "test-event", version: 1 }] });
+  });
+
   return {
-    db: { execute: vi.fn(() => Promise.resolve()), select, insert, update, delete: vi.fn(), transaction: vi.fn(async (fn) => fn({ select, insert, update, execute: vi.fn(() => Promise.resolve({ rows: [{ id: "test-event", version: 1 }] })) })) },
+    db: { execute, select, insert, update, delete: vi.fn(), transaction: vi.fn(async (fn) => fn({ select, insert, update, execute })) },
     ordersTable, usersTable, labTechShiftsTable, adminSettingsTable, tenantsTable, orderItemsTable, catalogItemsTable, inventoryLocationsTable, locationPickupSchedulesTable, inventoryBalancesTable, csrBoxesTable, generalQueueCashSessionsTable, customerDisclaimerAcceptancesTable, orderTaxSnapshotsTable, uberDeliveryQuotesTable, checkoutQuotesTable, orderFulfillmentGroupsTable, carrierQuotesTable, auditLogsTable, paymentAttemptsTable, paymentCapturesTable, paymentWebhookEventsTable, cashLedgerEntriesTable,
     orderNotesTable: { __t: "order_notes" },
   };
@@ -494,6 +515,24 @@ function captureEvents(role: string, userId: number): { received: OrderEvent[]; 
 }
 
 beforeEach(() => {
+  // The server-priced checkout plan resolves the selected catalogue option
+  // before opening its order transaction. Keep this in-memory route fixture
+  // aligned with that production query after each test resets mock behavior.
+  vi.mocked(db.execute).mockImplementation(async (query) => {
+    const text = (query as { text?: string }).text ?? "";
+    if (text.includes('SELECT co.id AS "optionId"')) {
+      return {
+        rows: [{
+          optionId: 17,
+          inventoryItemId: 1,
+          inventoryCatalogItemId: 1,
+          consumptionQuantity: "1",
+          locationEvaluation: "COMBINED_LOCATIONS",
+        }],
+      } as never;
+    }
+    return { rows: [{ id: "test-event", version: 1 }] } as never;
+  });
   closureState.windows = [];
   dbState.orders = [];
   dbState.auditLogs = [];
