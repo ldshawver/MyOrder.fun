@@ -102,8 +102,9 @@ jobs:
       - name: Run PostgreSQL-backed customer checkout route regression
         env:
           MYORDER_CHECKOUT_DATABASE_URL: postgres://myorder_ci@localhost:5432/myorder_p0_owner_approval_checkout_ci
+          MYORDER_REQUIRE_SHARED_STOCK_POSTGRES: "1"
           DB_SSL: "false"
-        run: pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/customer-checkout-route-postgres.integration.test.ts src/routes/__tests__/order-corrections-postgres.integration.test.ts src/routes/__tests__/customer-amounts-owed-postgres.integration.test.ts src/routes/__tests__/payment-review-postgres.integration.test.ts src/routes/__tests__/order-payment-evidence-postgres.integration.test.ts --no-file-parallelism
+        run: pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/customer-checkout-route-postgres.integration.test.ts src/routes/__tests__/order-corrections-postgres.integration.test.ts src/routes/__tests__/customer-amounts-owed-postgres.integration.test.ts src/routes/__tests__/payment-review-postgres.integration.test.ts src/routes/__tests__/order-payment-evidence-postgres.integration.test.ts src/routes/__tests__/shared-stock-closeout-postgres.integration.test.ts --no-file-parallelism
       - name: Apply PayPal recovery migration from its predecessor
         working-directory: lib/db
         env:

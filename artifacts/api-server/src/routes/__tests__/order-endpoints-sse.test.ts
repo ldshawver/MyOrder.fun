@@ -113,6 +113,7 @@ const uberQuoteCalls: Array<Record<string, unknown>> = [];
 let mockUberQuoteSettingsComplete = true;
 vi.mock("../../lib/uberDirect", () => {
   class UberDirectConfigError extends Error {}
+  class UberAddressValidationError extends UberDirectConfigError {}
   class UberDirectApiError extends Error { status = 422; }
   return {
     hasUberDirectConfig: () => true,
@@ -122,9 +123,15 @@ vi.mock("../../lib/uberDirect", () => {
       uberQuoteCalls.push(input);
       return { id: "quote_safe_1", fee: 599, currency_type: "USD", pickup_action: "default", dropoff_eta: new Date(Date.now() + 30 * 60_000).toISOString(), duration: 1800, pickup_duration: 300, expires: new Date(Date.now() + 15 * 60_000).toISOString() };
     },
-    normalizeUberAddress: (value: string) => ({ street_address: [value], city: "Test City", state: "CA", zip_code: "94105", country: "US" }),
+    normalizeUberAddress: (value: string) => {
+      if (value === "3204 Auburn Blvd Sacramento CA 95821") {
+        throw new UberAddressValidationError("Add commas after the street address and city. Example: 123 Main St, Sacramento, CA 95814.");
+      }
+      return { street_address: [value], city: "Test City", state: "CA", zip_code: "94105", country: "US" };
+    },
     formatUberAddress: () => "500 Test Street, Test City, CA 94105, US",
     UberDirectConfigError,
+    UberAddressValidationError,
     UberDirectApiError,
   };
 });
@@ -836,6 +843,28 @@ describe("checkout conversion enforcement on order/provider API routes", () => {
     const payloadText = JSON.stringify(uberQuoteCalls[0]);
     expect(payloadText).not.toContain("Test LC");
     expect(payloadText).not.toContain("LC-TEST");
+  });
+
+  it("POST /api/orders/delivery-quote returns a customer-correctable 422 before calling Uber", async () => {
+    mockActor = dbState.users[0]!;
+    const items = [{ catalogItemId: 1, quantity: 1 }];
+    const confirmation = { acceptedAllSalesFinal: true as const, confirmedAt: new Date().toISOString(), legalDisclaimerText: "All sales are final." };
+    const preview = await supertest(buildApp()).post("/api/orders/preview-conversion").send({ items, confirmation });
+
+    const res = await supertest(buildApp())
+      .post("/api/orders/delivery-quote")
+      .send({
+        items,
+        dropoffAddress: "3204 Auburn Blvd Sacramento CA 95821",
+        checkoutConversionToken: preview.body.checkoutConversionToken,
+        checkoutConversionSnapshot: preview.body,
+        checkoutConfirmation: confirmation,
+        pickupLocationId: 50,
+      });
+
+    expect(res.status).toBe(422);
+    expect(res.body).toMatchObject({ error: "DELIVERY_ADDRESS_FORMAT", message: expect.stringContaining("Add commas") });
+    expect(uberQuoteCalls).toHaveLength(0);
   });
 
   it("POST /api/orders/delivery-quote fails before the provider when authoritative quote configuration is missing", async () => {

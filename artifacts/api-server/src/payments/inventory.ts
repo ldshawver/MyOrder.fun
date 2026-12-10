@@ -12,6 +12,33 @@ export class PaymentInventoryError extends Error {
   constructor(public readonly catalogItemId: number) { super(`Insufficient inventory for catalog item ${catalogItemId}`); this.name = "PaymentInventoryError"; }
 }
 
+/**
+ * The catalogue option is mutable, but an order's stock identity is not.  A
+ * checkout stores this small, server-derived snapshot with the order item so
+ * delayed capture/closeout continues to consume the pool that was selected
+ * when the order was made.  It deliberately contains no client supplied
+ * values.
+ */
+type StockSnapshot = {
+  inventoryCatalogItemId: number;
+  inventoryItemId: number;
+  locationEvaluation: "PER_LOCATION" | "COMBINED_LOCATIONS";
+};
+
+function stockSnapshot(value: unknown): StockSnapshot | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = (value as Record<string, unknown>).inventoryStockSnapshot;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const snapshot = raw as Record<string, unknown>;
+  const inventoryCatalogItemId = Number(snapshot.inventoryCatalogItemId);
+  const inventoryItemId = Number(snapshot.inventoryItemId);
+  const locationEvaluation = snapshot.locationEvaluation;
+  if (!Number.isSafeInteger(inventoryCatalogItemId) || inventoryCatalogItemId <= 0
+    || !Number.isSafeInteger(inventoryItemId) || inventoryItemId <= 0
+    || (locationEvaluation !== "PER_LOCATION" && locationEvaluation !== "COMBINED_LOCATIONS")) return null;
+  return { inventoryCatalogItemId, inventoryItemId, locationEvaluation };
+}
+
 function orderTypeForPaidDeduction(order: typeof ordersTable.$inferSelect): InventoryOrderType {
   const raw = order.orderType;
   if (raw === "WALK_IN" || raw === "CSR" || raw === "ONLINE") return raw;
@@ -49,18 +76,22 @@ export async function ensurePaidOrderInventoryReserved(tx: PaymentTransaction, o
       await tx.update(orderItemsTable).set({ inventoryDeductions: collected }).where(eq(orderItemsTable.id, item.id));
       continue;
     }
-    const source = item.inventoryItemId == null ? undefined : rows<{ catalogItemId: number; locationEvaluation: string }>(await tx.execute(sql`
+    // Prefer the immutable, server-generated checkout snapshot.  Old orders
+    // without one retain the legacy lookup, which is intentionally fail-closed
+    // if the old option relationship can no longer be established.
+    const snapshot = stockSnapshot(item.variantSnapshot);
+    const legacySource = item.inventoryItemId == null ? undefined : rows<{ catalogItemId: number; locationEvaluation: string }>(await tx.execute(sql`
       SELECT ii.catalog_item_id AS "catalogItemId", cp.location_evaluation AS "locationEvaluation"
       FROM inventory_items ii JOIN catalogue_options co ON co.tenant_id = ii.tenant_id AND co.inventory_item_id = ii.id
       JOIN catalogue_products cp ON cp.tenant_id = co.tenant_id AND cp.id = co.product_id
       WHERE ii.tenant_id = ${order.tenantId} AND ii.id = ${item.inventoryItemId} AND co.id = ${item.optionId} LIMIT 1
     `))[0];
-    if (item.inventoryItemId != null && !source) throw new PaymentInventoryError(item.catalogItemId);
-    const inventoryCatalogItemId = source?.catalogItemId ?? item.catalogItemId;
+    if (item.inventoryItemId != null && !snapshot && !legacySource) throw new PaymentInventoryError(item.catalogItemId);
+    const inventoryCatalogItemId = snapshot?.inventoryCatalogItemId ?? legacySource?.catalogItemId ?? item.catalogItemId;
     const physicalQuantity = item.inventoryQuantitySnapshot ?? quantityText(quantityUnits(String(item.quantity)));
     const reservations = await reserveCheckoutInventoryByOrderType(tx, order.tenantId, order.id,
       inventoryCatalogItemId, physicalQuantity, orderTypeForPaidDeduction(order), reservationItemId ?? undefined,
-      source?.locationEvaluation === "PER_LOCATION" ? "PER_LOCATION" : "COMBINED_LOCATIONS");
+      (snapshot?.locationEvaluation ?? legacySource?.locationEvaluation) === "PER_LOCATION" ? "PER_LOCATION" : "COMBINED_LOCATIONS");
     if (!reservations) throw new PaymentInventoryError(item.catalogItemId);
     await tx.update(orderItemsTable).set({ inventoryDeductions: reservations }).where(eq(orderItemsTable.id, item.id));
   }

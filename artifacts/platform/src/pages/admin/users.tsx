@@ -8,6 +8,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Search, Mail, CheckCircle2, XCircle, ShieldAlert, Upload } from "lucide-react";
 import { assignableRolesForActor, canAssignRoleFromUserManagement, canEditMemberProfileFromUserManagement } from "@/lib/userManagementPolicy";
 import { approvalMutationFailureMessage, ApprovalMutationError, isApprovalReverificationHint, requestUserApproval } from "@/lib/userApprovalMutation";
@@ -43,6 +44,14 @@ function normalizeRole(role: string | undefined): RoleFilter {
     return "csr";
   }
   return "user";
+}
+
+function userInitials(user: { firstName?: string | null; lastName?: string | null; email?: string | null }): string {
+  const initials = [user.firstName, user.lastName]
+    .map((name) => name?.trim().charAt(0) ?? "")
+    .join("")
+    .toUpperCase();
+  return initials || user.email?.trim().charAt(0).toUpperCase() || "U";
 }
 
 function StatusBadge({ status }: { status?: UserProfileStatus }) {
@@ -677,7 +686,15 @@ export default function AdminUsers() {
                         data-testid={`row-user-${user.id}`}
                       >
                         <TableCell className="font-medium text-sm">
-                          {user.firstName} {user.lastName}
+                          <div className="flex items-center gap-2.5">
+                            <Avatar className="h-8 w-8 border border-border/50" data-testid={`user-avatar-${user.id}`}>
+                              {user.avatarUrl ? <AvatarImage src={user.avatarUrl} alt="" className="object-cover" /> : null}
+                              <AvatarFallback className="bg-muted text-[10px] font-semibold text-muted-foreground" delayMs={0}>
+                                {userInitials(user)}
+                              </AvatarFallback>
+                            </Avatar>
+                            <span>{[user.firstName, user.lastName].filter(Boolean).join(" ") || user.email || `User ${user.id}`}</span>
+                          </div>
                         </TableCell>
                         <TableCell className="text-muted-foreground font-mono text-xs">
                           {user.email}

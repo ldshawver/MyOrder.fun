@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { buildUberQuotePayload, cancelUberDelivery, createUberDelivery, createUberDeliveryQuote, getUberDelivery, listUberDeliveries, UberDirectApiError, UberDirectConfigError, normalizeUberAddress, verifyUberWebhookSignature, verifyUberWebhookSignatureForSecret } from "../uberDirect";
+import { buildUberQuotePayload, cancelUberDelivery, createUberDelivery, createUberDeliveryQuote, getUberDelivery, listUberDeliveries, UberAddressValidationError, UberDirectApiError, UberDirectConfigError, normalizeUberAddress, verifyUberWebhookSignature, verifyUberWebhookSignatureForSecret } from "../uberDirect";
 import { validateUberQuoteSettings } from "../uberDirectConfig";
 import { logger } from "../logger";
 
@@ -57,6 +57,18 @@ describe("Uber Direct security boundaries", () => {
     expect(normalizeUberAddress("500 Test Street, Testville, CA 94105")).toEqual({
       street_address: ["500 Test Street"], city: "Testville", state: "CA", zip_code: "94105", country: "US",
     });
+  });
+
+  it("gives the customer a specific correction for common delivery-address format errors", () => {
+    expect(normalizeUberAddress("3204 Auburn Blvd, Sacramento, CA 95821")).toEqual({
+      street_address: ["3204 Auburn Blvd"], city: "Sacramento", state: "CA", zip_code: "95821", country: "US",
+    });
+    expect(() => normalizeUberAddress("3204 Auburn Blvd Sacramento CA 95821"))
+      .toThrow(new UberAddressValidationError("Add commas after the street address and city. Example: 123 Main St, Sacramento, CA 95814."));
+    expect(() => normalizeUberAddress("3204 Auburn Blvd, Sacramento, California 95821"))
+      .toThrow(new UberAddressValidationError("Abbreviate the state, for example CA."));
+    expect(() => normalizeUberAddress("3204 Auburn Blvd, Sacramento, CA"))
+      .toThrow(new UberAddressValidationError("Enter the ZIP code after the state abbreviation, for example CA 95814."));
   });
 
   it("rejects unknown structured address fields and incomplete client addresses", () => {

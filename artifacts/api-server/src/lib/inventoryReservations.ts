@@ -2,7 +2,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db, inventoryLocationsTable, inventoryMovementsTable, inventoryReservationsTable, ordersTable } from "@workspace/db";
 import { type CheckoutInventoryLocationDeduction, type InventoryOrderType } from "./inventoryBalances";
 import { assertKernelCatalogItemId, executeTransaction, reservationIdempotencyKey } from "./inventoryKernel";
-import { postInventoryMovement, type InventoryMovementActor } from "./inventoryMovementLedger";
+import { InventoryMovementError, postInventoryMovement, type InventoryMovementActor } from "./inventoryMovementLedger";
 import { quantityText, quantityUnits } from "./exactQuantity";
 
 type ReservationTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -28,6 +28,16 @@ export type CheckoutInventoryAvailability = {
   hasInventoryRows: boolean;
   available: number;
 };
+
+/** Safe operational detail for authorized closeout views. */
+export class InventoryReservationValuationError extends Error {
+  readonly status = 409;
+  constructor(readonly detail: { catalogItemId: number; itemName: string | null; locationName: string | null; requiredQuantity: string; recognizedQuantity: string }) {
+    const item = detail.itemName ? `${detail.itemName}: ` : "";
+    super(`Cannot close this order. ${item}shared stock at ${detail.locationName ?? "the selected location"} has ${detail.recognizedQuantity} with a recognized cost, but this order requires ${detail.requiredQuantity}.`);
+    this.name = "InventoryReservationValuationError";
+  }
+}
 
 function rowsFrom<T>(result: unknown): T[] {
   if (Array.isArray(result)) return result as T[];
@@ -256,15 +266,38 @@ export async function confirmInventoryReservationsForOrder(
   const [order] = await tx.select({ tenantId: ordersTable.tenantId }).from(ordersTable).where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId))).limit(1);
   if (!order) throw new Error(`Order ${orderId} was not found while confirming inventory`);
   for (const reservation of reservations) {
+    const item = reservation.orderItemId == null ? undefined : rowsFrom<{ name: string | null }>(await tx.execute(sql`
+      SELECT catalog_item_name AS "name" FROM order_items WHERE id = ${reservation.orderItemId} AND order_id = ${orderId}
+    `))[0];
+    const valuation = rowsFrom<{ knownQuantity: unknown }>(await tx.execute(sql`
+      SELECT known_quantity AS "knownQuantity"
+      FROM inventory_valuation_states
+      WHERE tenant_id = ${tenantId} AND catalog_item_id = ${reservation.productId}
+      FOR UPDATE
+    `))[0];
     await tx.update(inventoryReservationsTable)
       .set({ status: "confirmed", updatedAt: new Date() })
       .where(and(eq(inventoryReservationsTable.id, reservation.id), eq(inventoryReservationsTable.status, "reserved")));
-    const movement = await postInventoryMovement(tx, {
-      tenantId: order.tenantId, actor, entityType: "catalog", itemId: reservation.productId, locationId: reservation.locationId,
-      movementType: "sale", quantity: String(reservation.quantity), sourceType: "order", sourceId: String(orderId), orderId,
-      orderItemId: reservation.orderItemId,
-      reasonCode: "sale", reasonText: "Completed order inventory consumption", idempotencyKey: `sale:${orderId}:${reservation.id}`,
-    });
+    let movement: Awaited<ReturnType<typeof postInventoryMovement>>;
+    try {
+      movement = await postInventoryMovement(tx, {
+        tenantId: order.tenantId, actor, entityType: "catalog", itemId: reservation.productId, locationId: reservation.locationId,
+        movementType: "sale", quantity: String(reservation.quantity), sourceType: "order", sourceId: String(orderId), orderId,
+        orderItemId: reservation.orderItemId,
+        reasonCode: "sale", reasonText: "Completed order inventory consumption", idempotencyKey: `sale:${orderId}:${reservation.id}`,
+      });
+    } catch (error) {
+      if (error instanceof InventoryMovementError && error.message === "Insufficient recognized inventory valuation") {
+        throw new InventoryReservationValuationError({
+          catalogItemId: reservation.productId,
+          itemName: item?.name ?? null,
+          locationName: reservation.locationName,
+          requiredQuantity: String(reservation.quantity),
+          recognizedQuantity: String(valuation?.knownQuantity ?? "0"),
+        });
+      }
+      throw error;
+    }
     deductions.push({
       productId: reservation.productId,
       orderItemId: reservation.orderItemId,
