@@ -396,6 +396,9 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const retry = await prepareDigitalCheckout("legacyCustomer");
     expect(retry.status, retry.text).toBe(200);
     expect(retry.body).toMatchObject({ attemptId: first.body.attemptId, state: "prepared", replayed: true });
+    const conflictingRetry = await prepareDigitalCheckout("legacyCustomer", { quantity: 2 });
+    expect(conflictingRetry.status, conflictingRetry.text).toBe(409);
+    expect(conflictingRetry.body.error).toContain("Idempotency key");
     const after = await pool.query<typeof before.rows[0]>(`
       SELECT
         (SELECT count(*)::int FROM digital_checkout_attempts WHERE tenant_id=$1) AS attempts,
