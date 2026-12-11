@@ -737,8 +737,14 @@ test("isolated restore accepts each exact 0077-0081 predecessor, including produ
     assert.equal(assertPreReleaseSchemaInvariantDiagnostics(passing, ledgerRows), true);
   }
 
-  assert.deepEqual(migrationsForRestoredLedger(51).map(([migration]) => migration.tag), [
-    "0077_catalogue_inventory_reconciliation",
+  const post0092 = [
+    "0093_crawler_visibility_policies",
+    "0094_payment_review_inventory_recovery",
+    "0095_digital_checkout_attempts",
+    "0096_digital_checkout_attempt_inventory_snapshots",
+  ];
+  assert.deepEqual(migrationsForRestoredLedger(51).map(([migration]) => migration.tag).slice(-4), post0092);
+  assert.deepEqual(migrationsForRestoredLedger(52).map(([migration]) => migration.tag).slice(0, -4), [
     "0078_inventory_history_baseline_repair",
     "0079_verified_zero_opening_counts",
     "0080_csr_delivery_closeout_accounting",
@@ -755,8 +761,7 @@ test("isolated restore accepts each exact 0077-0081 predecessor, including produ
     "0091_customer_amounts_owed",
     "0092_shift_inventory_override_codes",
   ]);
-  assert.deepEqual(migrationsForRestoredLedger(52).map(([migration]) => migration.tag), [
-    "0078_inventory_history_baseline_repair",
+  assert.deepEqual(migrationsForRestoredLedger(53).map(([migration]) => migration.tag).slice(0, -4), [
     "0079_verified_zero_opening_counts",
     "0080_csr_delivery_closeout_accounting",
     "0081_csr_inventory_accountability",
@@ -772,8 +777,7 @@ test("isolated restore accepts each exact 0077-0081 predecessor, including produ
     "0091_customer_amounts_owed",
     "0092_shift_inventory_override_codes",
   ]);
-  assert.deepEqual(migrationsForRestoredLedger(53).map(([migration]) => migration.tag), [
-    "0079_verified_zero_opening_counts",
+  assert.deepEqual(migrationsForRestoredLedger(54).map(([migration]) => migration.tag).slice(0, -4), [
     "0080_csr_delivery_closeout_accounting",
     "0081_csr_inventory_accountability",
     "0082_location_pickup_scheduling",
@@ -788,8 +792,7 @@ test("isolated restore accepts each exact 0077-0081 predecessor, including produ
     "0091_customer_amounts_owed",
     "0092_shift_inventory_override_codes",
   ]);
-  assert.deepEqual(migrationsForRestoredLedger(54).map(([migration]) => migration.tag), [
-    "0080_csr_delivery_closeout_accounting",
+  assert.deepEqual(migrationsForRestoredLedger(55).map(([migration]) => migration.tag).slice(0, -4), [
     "0081_csr_inventory_accountability",
     "0082_location_pickup_scheduling",
     "0083_uber_quote_authoritative_settings",
@@ -803,8 +806,7 @@ test("isolated restore accepts each exact 0077-0081 predecessor, including produ
     "0091_customer_amounts_owed",
     "0092_shift_inventory_override_codes",
   ]);
-  assert.deepEqual(migrationsForRestoredLedger(55).map(([migration]) => migration.tag), [
-    "0081_csr_inventory_accountability",
+  assert.deepEqual(migrationsForRestoredLedger(56).map(([migration]) => migration.tag).slice(0, -4), [
     "0082_location_pickup_scheduling",
     "0083_uber_quote_authoritative_settings",
     "0084_durable_checkout_quotes",
@@ -817,20 +819,7 @@ test("isolated restore accepts each exact 0077-0081 predecessor, including produ
     "0091_customer_amounts_owed",
     "0092_shift_inventory_override_codes",
   ]);
-  assert.deepEqual(migrationsForRestoredLedger(56).map(([migration]) => migration.tag), [
-    "0082_location_pickup_scheduling",
-    "0083_uber_quote_authoritative_settings",
-    "0084_durable_checkout_quotes",
-    "0085_order_fulfillment_groups",
-    "0086_carrier_quotes",
-    "0087_cj_fulfillment_events",
-    "0088_storefront_closures",
-    "0089_holiday_decorations",
-    "0090_staff_active_sessions",
-    "0091_customer_amounts_owed",
-    "0092_shift_inventory_override_codes",
-  ]);
-  assert.deepEqual(migrationsForRestoredLedger(58).map(([migration]) => migration.tag), [
+  assert.deepEqual(migrationsForRestoredLedger(58).map(([migration]) => migration.tag).slice(0, -4), [
     "0084_durable_checkout_quotes",
     "0085_order_fulfillment_groups",
     "0086_carrier_quotes",
@@ -842,15 +831,19 @@ test("isolated restore accepts each exact 0077-0081 predecessor, including produ
     "0092_shift_inventory_override_codes",
   ]);
   assert.deepEqual(
-    migrationsForRestoredLedger(62).map(([migration]) => migration.tag),
+    migrationsForRestoredLedger(62).map(([migration]) => migration.tag).slice(0, -4),
     ["0088_storefront_closures", "0089_holiday_decorations", "0090_staff_active_sessions", "0091_customer_amounts_owed", "0092_shift_inventory_override_codes"],
   );
-  assert.deepEqual(migrationsForRestoredLedger(63).map(([migration]) => migration.tag), ["0089_holiday_decorations", "0090_staff_active_sessions", "0091_customer_amounts_owed", "0092_shift_inventory_override_codes"]);
-  assert.deepEqual(migrationsForRestoredLedger(64).map(([migration]) => migration.tag), ["0090_staff_active_sessions", "0091_customer_amounts_owed", "0092_shift_inventory_override_codes"]);
-  assert.deepEqual(migrationsForRestoredLedger(65).map(([migration]) => migration.tag), ["0091_customer_amounts_owed", "0092_shift_inventory_override_codes"]);
-  assert.deepEqual(migrationsForRestoredLedger(66).map(([migration]) => migration.tag), ["0092_shift_inventory_override_codes"]);
-  assert.deepEqual(migrationsForRestoredLedger(67), []);
-  for (const unsupported of [50, 57, 61, 68]) {
+  assert.deepEqual(migrationsForRestoredLedger(63).map(([migration]) => migration.tag).slice(0, -4), ["0089_holiday_decorations", "0090_staff_active_sessions", "0091_customer_amounts_owed", "0092_shift_inventory_override_codes"]);
+  assert.deepEqual(migrationsForRestoredLedger(64).map(([migration]) => migration.tag).slice(0, -4), ["0090_staff_active_sessions", "0091_customer_amounts_owed", "0092_shift_inventory_override_codes"]);
+  assert.deepEqual(migrationsForRestoredLedger(65).map(([migration]) => migration.tag).slice(0, -4), ["0091_customer_amounts_owed", "0092_shift_inventory_override_codes"]);
+  assert.deepEqual(migrationsForRestoredLedger(66).map(([migration]) => migration.tag).slice(0, -4), ["0092_shift_inventory_override_codes"]);
+  assert.deepEqual(migrationsForRestoredLedger(67).map(([migration]) => migration.tag), post0092);
+  assert.deepEqual(migrationsForRestoredLedger(68).map(([migration]) => migration.tag), post0092.slice(1));
+  assert.deepEqual(migrationsForRestoredLedger(69).map(([migration]) => migration.tag), post0092.slice(2));
+  assert.deepEqual(migrationsForRestoredLedger(70).map(([migration]) => migration.tag), post0092.slice(3));
+  assert.deepEqual(migrationsForRestoredLedger(71), []);
+  for (const unsupported of [50, 57, 61, 72]) {
     assert.throws(() => migrationsForRestoredLedger(unsupported), /not a recognized release predecessor/);
   }
 });
@@ -1267,20 +1260,20 @@ test("production rollback baseline matches the verified current production image
   assert.equal(PRESERVED_SNAPSHOT.rehearsalWorkflowRun, "39771000177");
   assert.deepEqual(Object.keys(APPROVED_RELEASE.manifests).sort(), ["api", "migrate", "platform"]);
   assert.deepEqual(Object.keys(APPROVED_RELEASE.configs).sort(), ["api", "migrate", "platform"]);
-  assert.equal(APPROVED_RELEASE.sha, "6c90d581cd6dcc011d579766ea429a55a7c5ad94");
-  assert.equal(APPROVED_RELEASE.tree, "a0dd09ccd98240db3b0c4fe2a88bfa227043f2f3");
-  assert.equal(APPROVED_RELEASE.manifests.api, "sha256:aed28e4445c2bda0f3409de3189dbc7f021ba571de04ca470d599ff6cf9bd8d4");
-  assert.equal(APPROVED_RELEASE.manifests.migrate, "sha256:44e55096541741a64ff3b415521d42ea77b22b2731ead50c49bda70a04484176");
-  assert.equal(APPROVED_RELEASE.manifests.platform, "sha256:7288a5dee1efdbbbb6ef403c51c55c5c177af0d8b6531281072a37cd8d8df40d");
-  assert.equal(APPROVED_RELEASE.configs.api, "sha256:3caa94f056f73e10b57057c8ba648f9dc0f9f0c304a794b8c4c9060fd6eaddd5");
-  assert.equal(APPROVED_RELEASE.configs.migrate, "sha256:656ec39a73b914c6c79bbe4b2f034a9da2838b6498a9ae85a8b6c2e1f4f9f68c");
-  assert.equal(APPROVED_RELEASE.configs.platform, "sha256:207fb67a20bf8231fdcebf1c61f5ceeba1d9d248187dbe0de609ae6907a8109b");
+  assert.equal(APPROVED_RELEASE.sha, "c2579ec29d650fdce864b67a5d7bdfe7a9998b22");
+  assert.equal(APPROVED_RELEASE.tree, "9da78bad4cfb49fb478f00a688f42e7a944ab663");
+  assert.equal(APPROVED_RELEASE.manifests.api, "sha256:e91eb2fd21834bcabab527e26dc88c19c146b9515b1c9d9cb93f59ff7598e392");
+  assert.equal(APPROVED_RELEASE.manifests.migrate, "sha256:05496fb358c3d5c7e852c5a5f31a799b0062b7b2c0d0c168028610f3b58b537a");
+  assert.equal(APPROVED_RELEASE.manifests.platform, "sha256:499d11ce894d2abfbc3927947f9ec869b6af754ab2dbe90168812040963d5ae2");
+  assert.equal(APPROVED_RELEASE.configs.api, "sha256:eaad3c5ba2dfaff341e50756f9a6852d57e860a437a0d5e6a27a829289a27a16");
+  assert.equal(APPROVED_RELEASE.configs.migrate, "sha256:366c3e1b8b92cf92740a107e4d396608ff857c56c0a75e3ef2f715d3477f77d1");
+  assert.equal(APPROVED_RELEASE.configs.platform, "sha256:dec4a425655677ce62fef322d3d218c7578c81ba739c479a17df1bed52e2e77e");
   assert.equal(APPROVED_RELEASE.revisions.api, APPROVED_RELEASE.sha);
   assert.equal(APPROVED_RELEASE.revisions.platform, APPROVED_RELEASE.sha);
   assert.equal(APPROVED_RELEASE.revisions.migrate, APPROVED_RELEASE.sha);
-  assert.equal(APPROVED_RELEASE.references.api, "ghcr.io/ldshawver/myorder-api@sha256:aed28e4445c2bda0f3409de3189dbc7f021ba571de04ca470d599ff6cf9bd8d4");
-  assert.equal(APPROVED_RELEASE.references.migrate, "ghcr.io/ldshawver/myorder-migrate@sha256:44e55096541741a64ff3b415521d42ea77b22b2731ead50c49bda70a04484176");
-  assert.equal(APPROVED_RELEASE.references.platform, "ghcr.io/ldshawver/myorder-platform@sha256:7288a5dee1efdbbbb6ef403c51c55c5c177af0d8b6531281072a37cd8d8df40d");
+  assert.equal(APPROVED_RELEASE.references.api, "ghcr.io/ldshawver/myorder-api@sha256:e91eb2fd21834bcabab527e26dc88c19c146b9515b1c9d9cb93f59ff7598e392");
+  assert.equal(APPROVED_RELEASE.references.migrate, "ghcr.io/ldshawver/myorder-migrate@sha256:05496fb358c3d5c7e852c5a5f31a799b0062b7b2c0d0c168028610f3b58b537a");
+  assert.equal(APPROVED_RELEASE.references.platform, "ghcr.io/ldshawver/myorder-platform@sha256:499d11ce894d2abfbc3927947f9ec869b6af754ab2dbe90168812040963d5ae2");
   assert.deepEqual(EXPECTED_PRODUCTION_MIGRATIONS, [
     "0084_durable_checkout_quotes",
     "0085_order_fulfillment_groups",
@@ -1291,6 +1284,10 @@ test("production rollback baseline matches the verified current production image
     "0090_staff_active_sessions",
     "0091_customer_amounts_owed",
     "0092_shift_inventory_override_codes",
+    "0093_crawler_visibility_policies",
+    "0094_payment_review_inventory_recovery",
+    "0095_digital_checkout_attempts",
+    "0096_digital_checkout_attempt_inventory_snapshots",
   ]);
   assert.equal(MIGRATION_0077.timestamp, "1792440000000");
   assert.equal(MIGRATION_0077.sha256, "29b98289bd97b1c4781495a93d3d034f03a0daa503a96adfda035d2a3aeecd6b");
@@ -1337,20 +1334,20 @@ test("candidate builder is frozen to the exact source selected for immutable ima
   assert.match(workflow, /\$\{\{ github\.run_id \}\}-\$\{\{ github\.run_attempt \}\}/);
 });
 
-test("migration lineage accepts only the reviewed 0092 continuation", () => {
+test("migration lineage accepts only the reviewed 0092–0096 continuation", () => {
   const ledger = (applied, pending, counts) => [
     ...applied.map(tag => `[migration-ledger] APPLIED ${tag} hash`),
     ...pending.map(tag => `[migration-ledger] PENDING ${tag} hash`),
     `[migration-ledger] recognized lineage preserved: ${counts}`,
   ].join("\n") + "\n";
   const tags = EXPECTED_PRODUCTION_MIGRATIONS;
-  const predecessor = tags.slice(0, -1);
-  const migration = tags.slice(-1);
-  assert.equal(classifyMigrationLineage(ledger(tags, [], "67/67")), "applied");
-  assert.equal(classifyMigrationLineage(ledger(predecessor, migration, "66/67")), "pending");
-  assert.throws(() => classifyMigrationLineage(ledger([], tags, "58/67")), /exact 66-row/);
-  assert.throws(() => classifyMigrationLineage(ledger(predecessor, [], "66/67")), /exact 66-row/);
-  assert.throws(() => classifyMigrationLineage(ledger(predecessor.slice(1), migration, "66/67")), /exact 66-row/);
+  const predecessor = tags.slice(0, -5);
+  const migrations = tags.slice(-5);
+  assert.equal(classifyMigrationLineage(ledger(tags, [], "71/71")), "applied");
+  assert.equal(classifyMigrationLineage(ledger(predecessor, migrations, "66/71")), "pending");
+  assert.throws(() => classifyMigrationLineage(ledger([], tags, "58/71")), /exact 66-row/);
+  assert.throws(() => classifyMigrationLineage(ledger(predecessor, [], "66/71")), /exact 66-row/);
+  assert.throws(() => classifyMigrationLineage(ledger(predecessor.slice(1), migrations, "66/71")), /exact 66-row/);
 });
 
 test("approved image gate keeps manifest, repository, config and metadata identities separate", () => {
@@ -1436,7 +1433,7 @@ test("approved P0 patch identity and rerun semantics are verified without changi
   assert.doesNotMatch(sql, /drizzle\.__drizzle_migrations/);
 });
 
-test("migration verifier checks physical 0077-through-0092 effects and release gates bind the exact lineage", () => {
+test("migration verifier checks physical 0077-through-0096 effects and release gates bind the exact lineage", () => {
   const validator = readFileSync(new URL("../lib/db/scripts/validate-migration-ledger.ts", import.meta.url), "utf8");
   const controller = readFileSync(new URL("./production-release.mjs", import.meta.url), "utf8");
   const guard = readFileSync(new URL("./safe-compose.mjs", import.meta.url), "utf8");
@@ -1447,8 +1444,8 @@ test("migration verifier checks physical 0077-through-0092 effects and release g
   assert.match(validator, /0076 WooCommerce webhook physical effects/);
   assert.match(validator, /woocommerce_webhook_events_pkey/);
   assert.match(controller, /verifyP0Schema\(compose\)/);
-  assert.match(controller, /recognized lineage preserved: 66\/67/);
-  assert.match(controller, /recognized lineage preserved: 67\/67/);
+  assert.match(controller, /recognized lineage preserved: 66\/71/);
+  assert.match(controller, /recognized lineage preserved: 71\/71/);
   assert.match(controller, /Migration 0077 reconciliation schema/);
   assert.match(controller, /Migration 0078 repair evidence schema/);
   assert.match(controller, /Migration 0079 verified zero opening-count constraint/);
@@ -1588,8 +1585,8 @@ test("production SSH uses an ephemeral Tailscale route and pinned SSH host ident
   );
   assert.match(workflow, /RELEASE_TREE: \$\{\{ inputs\.release_tree \}\}/);
   const globalEnv = workflow.match(/^env:\n((?:[ \t]+.*\n|\n)*)/m)?.[1] ?? "";
-  assert.equal(APPROVED_RELEASE.sha, "6c90d581cd6dcc011d579766ea429a55a7c5ad94");
-  assert.equal(APPROVED_RELEASE.tree, "a0dd09ccd98240db3b0c4fe2a88bfa227043f2f3");
+  assert.equal(APPROVED_RELEASE.sha, "c2579ec29d650fdce864b67a5d7bdfe7a9998b22");
+  assert.equal(APPROVED_RELEASE.tree, "9da78bad4cfb49fb478f00a688f42e7a944ab663");
   for (const [key, value] of [["SHA", APPROVED_RELEASE.sha], ["TREE", APPROVED_RELEASE.tree]]) {
     const pin = `PINNED_RELEASE_${key}`;
     assert.deepEqual(globalEnv.match(new RegExp(`^  ${pin}: ([a-f0-9]{40})$`, "gm")), [`  ${pin}: ${value}`]);
