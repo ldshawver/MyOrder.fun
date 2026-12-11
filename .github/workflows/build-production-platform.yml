@@ -17,21 +17,19 @@ jobs:
     timeout-minutes: 60
     environment: production
     env:
-      # PR #376 corrected the required override-audit write so it is committed
-      # in the same transaction as the code redemption and shift creation.
-      # The earlier 68bcdf9f candidate is retained in registry history but is
-      # explicitly superseded and must not be used for a production deployment.
-      SOURCE_SHA: 6c90d581cd6dcc011d579766ea429a55a7c5ad94
-      SOURCE_TREE: a0dd09ccd98240db3b0c4fe2a88bfa227043f2f3
+      # Approved production candidate. The SHA and tree are both checked
+      # before a build can use protected production credentials.
+      SOURCE_SHA: c2579ec29d650fdce864b67a5d7bdfe7a9998b22
+      SOURCE_TREE: 9da78bad4cfb49fb478f00a688f42e7a944ab663
       CLERK_PROXY_URL: https://myorder.fun/api/__clerk
-      API_IMAGE_TAG: ghcr.io/ldshawver/myorder-api:production-6c90d581cd6dcc011d579766ea429a55a7c5ad94-${{ github.run_id }}-${{ github.run_attempt }}
-      MIGRATE_IMAGE_TAG: ghcr.io/ldshawver/myorder-migrate:production-6c90d581cd6dcc011d579766ea429a55a7c5ad94-${{ github.run_id }}-${{ github.run_attempt }}
-      PLATFORM_IMAGE_TAG: ghcr.io/ldshawver/myorder-platform:production-6c90d581cd6dcc011d579766ea429a55a7c5ad94-${{ github.run_id }}-${{ github.run_attempt }}
+      API_IMAGE_TAG: ghcr.io/ldshawver/myorder-api:production-c2579ec29d650fdce864b67a5d7bdfe7a9998b22-${{ github.run_id }}-${{ github.run_attempt }}
+      MIGRATE_IMAGE_TAG: ghcr.io/ldshawver/myorder-migrate:production-c2579ec29d650fdce864b67a5d7bdfe7a9998b22-${{ github.run_id }}-${{ github.run_attempt }}
+      PLATFORM_IMAGE_TAG: ghcr.io/ldshawver/myorder-platform:production-c2579ec29d650fdce864b67a5d7bdfe7a9998b22-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout frozen candidate source
         uses: actions/checkout@v4
         with:
-          ref: 6c90d581cd6dcc011d579766ea429a55a7c5ad94
+          ref: c2579ec29d650fdce864b67a5d7bdfe7a9998b22
           fetch-depth: 1
 
       - name: Verify frozen source identity and production key
