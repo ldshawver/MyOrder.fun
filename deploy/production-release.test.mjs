@@ -1457,7 +1457,7 @@ test("migration verifier checks physical 0077-through-0096 effects and release g
   assert.match(controller, /FOREIGN KEY \(actor_user_id\) REFERENCES users\(id\)/);
   assert.match(controller, /Isolated migration \$\{migration\.tag\.slice\(0, 4\)\} rehearsal failed/);
   assert.match(controller, /--single-transaction/);
-  assert.match(controller, /Migration 0077-through-0092 rehearsal changed representative production data counts/);
+  assert.match(controller, /Migration 0077-through-0096 rehearsal changed representative production data counts/);
   assert.match(guard, /recognized lineage preserved: 49\/51/);
   assert.match(guard, /appliedMigrations\.length === 51/);
   assert.match(guard, /hasPendingMigrations/);
@@ -1750,7 +1750,7 @@ test("post-migration resume accepts only exact approved runtime identities", () 
     controller,
     /runtimeAlreadyAdvanced && migrationState !== "applied"/,
   );
-  assert.match(controller, /exact 67-row migration lineage is applied/);
+  assert.match(controller, /exact 71-row migration lineage is applied/);
 });
 
 

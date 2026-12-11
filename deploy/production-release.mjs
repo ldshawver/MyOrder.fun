@@ -1633,7 +1633,7 @@ function createSnapshot(compose, backupRoot, baseline) {
   );
   if (![PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS].includes(ledger.split("\n").length))
     throw new Error(
-      "Expected the recognized 66-row predecessor or 67-row applied production ledger",
+      "Expected the recognized 66-row predecessor or 71-row applied production ledger",
     );
   const counts = query(
     compose,
@@ -1902,7 +1902,7 @@ function restoreSnapshotInIsolation(snapshot) {
       );
     const ledgerRows = recoveredLedger.trim().split("\n").filter(Boolean).length;
     if (!VERIFIED_RESTORE_LEDGER_ROWS.includes(ledgerRows))
-      throw new Error("Isolated restore does not have a recognized 0077-through-0092 predecessor lineage");
+      throw new Error("Isolated restore does not have a recognized 0077-through-0096 predecessor lineage");
     const invariantJson = run("docker", [
       "exec",
       name,
@@ -2033,14 +2033,14 @@ function restoreSnapshotInIsolation(snapshot) {
         AND (SELECT count(*) FROM drizzle.__drizzle_migrations)=${ledgerRows}`,
     ]).trim();
     if (rehearsalVerified !== "t")
-      throw new Error("Isolated 0077-through-0092 rehearsal schema verification failed");
+      throw new Error("Isolated 0077-through-0096 rehearsal schema verification failed");
     const countsAfterRehearsal = run("docker", [
       "exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery",
       "-X", "-v", "ON_ERROR_STOP=1", "-Atc",
       "SELECT 'orders='||(SELECT count(*) FROM orders)||';inventory_transaction_log='||(SELECT count(*) FROM inventory_transaction_log)||';inventory_reservations='||(SELECT count(*) FROM inventory_reservations)||';inventory_balances='||(SELECT count(*) FROM inventory_balances)||';catalog_items='||(SELECT count(*) FROM catalog_items)||';order_items='||(SELECT count(*) FROM order_items)",
     ]).trim();
     if (countsAfterRehearsal !== snapshot.counts.trim())
-      throw new Error("Migration 0077-through-0092 rehearsal changed representative production data counts");
+      throw new Error("Migration 0077-through-0096 rehearsal changed representative production data counts");
     const isolation = JSON.parse(run("docker", ["inspect", name]))[0];
     if (
       isolation.HostConfig.NetworkMode !== "none" ||
@@ -2575,7 +2575,7 @@ async function main() {
         );
       });
       if (runtimeAlreadyAdvanced && migrationState !== "applied")
-        throw new Error("Approved runtime image cannot be resumed before the exact 67-row migration lineage is applied");
+        throw new Error("Approved runtime image cannot be resumed before the exact 71-row migration lineage is applied");
     },
     "verify-writer-inventory": async () => {
       const current = verifyWriterSet(compose);
@@ -2618,7 +2618,7 @@ async function main() {
     },
     migrate: async () => {
       if (migrationState === "applied") {
-        console.log("production resume: exact 67-row migration lineage is already applied");
+        console.log("production resume: exact 71-row migration lineage is already applied");
         return;
       }
       migrationStarted = true;
