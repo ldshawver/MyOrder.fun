@@ -100,6 +100,7 @@ import { requireCurrentCustomerDisclaimerAcceptance } from "../lib/customerDiscl
 import { CheckoutCouponError, couponAdjustedMerchandise, resolvePharmacyCoupon } from "../lib/pharmacyCoupon";
 import { allocateOrderLineRefundTax } from "../lib/refundAccounting";
 import { CHECKOUT_TAX_QUOTE_TTL_MS, createVerifiedCheckoutConversionToken, requireVerifiedCheckoutConversion, sendCheckoutConversionRequired, CheckoutConversionRequiredError } from "../lib/checkoutConversionGate";
+import { checkoutQuoteFailureCategory } from "../lib/checkoutQuoteDiagnostics";
 import { requireOrderCatalogForSale, OrderCatalogUnavailableError } from "../lib/orderCatalogEligibility";
 import { CartItemUnavailableError, requireCartLinesAvailable, WooAvailabilityProviderError } from "../lib/cartAvailability";
 import { groupSpecialReservationDemands, loadCheckoutSpecialComponents, specialComponentSnapshot, syncCatalogStockForInventoryItem, type CheckoutComponent, type ReservationDemand } from "../lib/specialComponents";
@@ -1067,9 +1068,14 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
     res.json({ merchandiseSubtotal: amount(merchandiseCents), availableCustomerCredit: amount(available.available), appliedCustomerCredit: amount(creditCents), remainingMerchandiseAmount: amount(Math.max(0, merchandiseCents - creditCents)), taxableDigitalBase: financial.taxSnapshot.customerTaxableTenderBase, effectiveTaxRate: taxSettings.taxRate, customerTax: amount(taxCents), deliveryFee: amount(deliveryFeeCents), deliveryEta, pickup, fulfillmentGroups, tipAmount: amount(tipCents), finalAmountDue: amount(totalCents), tenderDue: amount(dueCents), tenderAllocation: { customerCredit: amount(creditCents), externalTender: amount(dueCents), selectedTender: tender }, checkoutTaxQuoteToken, expiresAt: expiresAt.toISOString(), ...(coupon ? { coupon: { code: coupon.code, discount: amount(coupon.amountCents) } } : parsed.data.applyCouponIfEligible && parsed.data.couponCode ? { couponPending: true } : {}) });
   } catch (error) {
     if (error instanceof CheckoutCouponError) { res.status(422).json({ error: error.message }); return; }
+    const requestId = `checkout-quote-${randomUUID()}`;
+    const category = checkoutQuoteFailureCategory(error);
+    // Do not record cart contents, price inputs, addresses, or customer IDs:
+    // the request ID links support to one safe, coarse failure category.
+    logger.warn({ requestId, tenantId, category }, "Checkout quote rejected");
     const pickupCode = error instanceof Error && error.message.startsWith("PICKUP_") ? error.message : null;
     const pickupMessage = pickupCode ? pickupSelectionErrorMessage(pickupCode) : null;
-    res.status(error instanceof CustomerCreditError ? error.status : pickupCode === "PICKUP_LOCATION_UNAVAILABLE" ? 404 : 422).json({ error: error instanceof CustomerCreditError ? error.code : pickupCode ?? "CHECKOUT_QUOTE_UNAVAILABLE", ...(pickupMessage ? { message: pickupMessage } : {}) });
+    res.status(error instanceof CustomerCreditError ? error.status : pickupCode === "PICKUP_LOCATION_UNAVAILABLE" ? 404 : 422).json({ error: error instanceof CustomerCreditError ? error.code : pickupCode ?? "CHECKOUT_QUOTE_UNAVAILABLE", requestId, ...(pickupMessage ? { message: pickupMessage } : {}) });
   }
 });
 
