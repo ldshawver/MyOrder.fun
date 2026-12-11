@@ -13,6 +13,7 @@ import twilioVoiceRouter from "./routes/twilio-voice";
 import twilioSmsRouter from "./routes/twilio-sms";
 import { logger } from "./lib/logger";
 import { loadPaymentConfig } from "./payments/config";
+import { createOnboardingRateLimiters } from "./lib/onboardingRateLimits";
 
 // Validate once at startup. Invalid/contradictory payment configuration must
 // stop the application before it can accept traffic.
@@ -68,16 +69,10 @@ const mfaLimiter = rateLimit({
   message: { error: "MFA attempts rate-limited. Try again in 1 minute." },
 });
 
-const onboardingLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000,
-  max: 5,
-  message: { error: "Onboarding request rate-limited." },
-});
+const { onboardingSubmission: onboardingSubmissionLimiter, profileImageUpload: profileImageUploadLimiter, profileImageRead: profileImageReadLimiter } = createOnboardingRateLimiters();
 
 app.use("/api", apiReadLimiter, apiWriteLimiter);
 app.use("/api/admin/mfa", mfaLimiter);
-app.use("/api/onboarding/request", onboardingLimiter);
-app.use("/api/profile-images", onboardingLimiter);
 
 // ── Security headers + deploy SHA ───────────────────────────────────────────
 const DEPLOY_SHA = process.env["DEPLOY_SHA"] ?? "unknown";
@@ -193,6 +188,13 @@ app.use(clerkSessionBoundary(clerkMiddleware({
     ? { proxyUrl: _clerkProxyUrl }
     : {}),
 })));
+
+// These must be mounted after Clerk so authenticated uploads/submissions are
+// budgeted per account rather than sharing a NAT/IP bucket. Reads stay public
+// and intentionally have their own, much broader abuse guard.
+app.use("/api/onboarding/request", onboardingSubmissionLimiter);
+app.post("/api/profile-images", profileImageUploadLimiter);
+app.get("/api/profile-images/:id", profileImageReadLimiter);
 
 // ── Test-only routes (exercise the real middleware chain in vitest) ─────────
 // These are mounted ONLY when NODE_ENV === "test" so they cannot be hit in
