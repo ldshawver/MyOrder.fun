@@ -19,6 +19,11 @@ describe("supervisor/admin CSR shift controls", () => {
     expect(source).toContain('eq(labTechShiftsTable.status, "active"))).returning()');
   });
 
+  it("uses the queue claim capability for reassignment destinations", () => {
+    expect(source).toContain('defaultHasPermission(targetUser.role, "queue.claim")');
+    expect(source).not.toContain('TARGET_SHIFT_NOT_CSR');
+  });
+
   it("keeps finalized shifts out of the management path and audits both actions", () => {
     expect(source).toContain('action: "SHIFT_ORDERS_REASSIGNED"');
     expect(source).toContain('action: "SHIFT_ADMIN_TERMINATED"');
