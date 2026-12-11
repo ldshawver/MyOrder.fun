@@ -156,7 +156,7 @@ describe.skipIf(!url)("closed PayPal payment recovery (PostgreSQL)", () => {
   it("requires pickup confirmation and completes the review once without PayPal calls", async () => {
     const f = await fixture(); await f.send(f.admin.clerkId); const stock = await f.stock(true);
     expect((await f.complete(f.user.clerkId)).status).toBe(403);
-    expect((await f.complete(f.admin.clerkId, { reason: "missing pickup" })).status).toBe(502);
+    expect((await f.complete(f.admin.clerkId, { reason: "missing pickup" })).status).toBe(400);
     const results = await Promise.all([f.complete(f.admin.clerkId), f.complete(f.admin.clerkId)]);
     expect(results.map(result => result.status)).toEqual([200, 200]);
     const movement = await model.pool.query("SELECT count(*)::int AS n FROM inventory_movements WHERE order_id=$1 AND movement_type='sale'", [f.order.id]);

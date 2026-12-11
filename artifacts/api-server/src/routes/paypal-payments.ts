@@ -185,7 +185,10 @@ export function createPayPalRecoveryRouter(factory: RecoveryProviderFactory = lo
   /** Completes stock only after an administrator explicitly confirms pickup. */
   recoveryRouter.post("/admin/payments/paypal/orders/:orderId/complete-inventory-review", ...adminAuth, requirePermission("inventory.manage"), async (req, res) => {
     try {
-      const orderId = Id.parse(req.params.orderId); const body = CompleteInventoryReview.parse(req.body); const actor = req.dbUser!; const tenantId = req.authorizedTenantId!;
+      const orderId = Id.parse(req.params.orderId);
+      const parsed = CompleteInventoryReview.safeParse(req.body);
+      if (!parsed.success) throw new PaymentServiceError(400, "PICKUP_CONFIRMATION_REQUIRED", "Explicit pickup confirmation and an audit reason are required");
+      const body = parsed.data; const actor = req.dbUser!; const tenantId = req.authorizedTenantId!;
       const result = await db.transaction(async tx => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${orderId})`);
         const [order] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).limit(1);
