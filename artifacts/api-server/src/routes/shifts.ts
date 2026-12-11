@@ -37,7 +37,7 @@ import {
 } from "@workspace/db";
 import { getAuth } from "@clerk/express";
 import { requireAuth, loadDbUser, requireDbUser, requireRole, evaluateAccountApproval, writeAuditLog, normalizeRole } from "../lib/auth";
-import { requirePermission } from "../lib/roles";
+import { defaultHasPermission, requirePermission } from "../lib/roles";
 import { ensureInventoryBalanceClassificationSchema, INVENTORY_KIND_SELLABLE, sellableBalanceWhere } from "../lib/inventoryHealth";
 import { quantityText, quantityUnits } from "../lib/exactQuantity";
 import { formatMoneyCents, moneyNumber, requiredMoneyCents, requiredNonNegativeMoneyCents, ShiftCloseoutConflictError, ShiftCloseoutSerializationError, withSerializableRetry } from "../lib/shiftCloseoutFinancials";
@@ -1964,7 +1964,9 @@ router.post("/shifts/:id/reassign", requireRole("global_admin", "admin", "superv
     if (!source || source.status !== "active") return { error: "SOURCE_SHIFT_NOT_ACTIVE" as const };
     if (!target) return { error: "TARGET_SHIFT_NOT_ACTIVE" as const };
     const [targetUser] = await tx.select({ id: usersTable.id, role: usersTable.role }).from(usersTable).where(and(eq(usersTable.id, target.techId), eq(usersTable.tenantId, tenantId), eq(usersTable.isActive, true))).limit(1);
-    if (!targetUser || normalizeRole(targetUser.role) !== "csr") return { error: "TARGET_SHIFT_NOT_CSR" as const };
+    if (!targetUser || !defaultHasPermission(targetUser.role, "queue.claim")) {
+      return { error: "Select an active shift for a staff member who can claim orders" as const };
+    }
     const moved = await tx.update(ordersTable).set({ assignedCsrUserId: target.techId, assignedShiftId: target.id, routeSource: "supervisor_override", routedTo: "csr_shift", updatedAt: new Date() }).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.assignedShiftId, source.id), notInArray(ordersTable.status, [...TERMINAL_ORDER_STATUSES]))).returning({ id: ordersTable.id });
     await tx.insert(auditLogsTable).values({ tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role, action: "SHIFT_ORDERS_REASSIGNED", resourceType: "lab_tech_shift", resourceId: String(source.id), metadata: { sourceShiftId: source.id, targetShiftId: target.id, targetTechId: target.techId, orderIds: moved.map(order => order.id), reason: parsed.data.reason }, ipAddress: req.ip });
     return { sourceShiftId: source.id, targetShiftId: target.id, movedOrderIds: moved.map(order => order.id) };
