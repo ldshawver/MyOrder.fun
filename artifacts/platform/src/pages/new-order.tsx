@@ -170,6 +170,7 @@ export default function NewOrder() {
   const [csrStatus, setCsrStatus] = useState<CsrDeliveryStatus | null>(null);
   const prevCartRef = useRef("");
   const preloaded = useRef(false);
+  const digitalPreparationKey = useRef<string | null>(null);
   const { getToken } = useAuth();
   const queryClient = useQueryClient();
   const [orderSubmitError, setOrderSubmitError] = useState<string | null>(null);
@@ -218,6 +219,7 @@ export default function NewOrder() {
       : Math.round(tipBase * (Number(tipMode) / 100) * 100) / 100;
 
   useEffect(() => {
+    digitalPreparationKey.current = null;
     setConversionPreview(null);
     setConversionError(null);
     setCheckoutQuote(null);
@@ -511,6 +513,30 @@ export default function NewOrder() {
       throw error;
     }
   }, [cart, checkoutQuote, conversionPreview, createOrderMutation, deliveryBlocked, deliveryMethod, deliveryQuote, notes, pickupChoice, pickupLocationId, selectedPaymentMethod, selectedPickupLocation, shippingAddress, tipAmount, tipMode, restartConversion]);
+
+  // Digital checkout has a different durable boundary from cash/credit: this
+  // records the verified server price, but does not create an order until the
+  // provider reports a completed capture.
+  const prepareDigitalCheckout = useCallback(async (): Promise<number> => {
+    if (cart.length === 0 || !conversionPreview || !checkoutQuote) throw new Error("Checkout quote is not ready.");
+    const token = await getToken();
+    const response = await fetch("/api/checkout/digital/prepare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": digitalPreparationKey.current ??= `digital-prepare:${crypto.randomUUID()}`, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({
+        items: checkoutOptionLines(cart), paymentMethod: "paypal",
+        checkoutConversionToken: conversionPreview.checkoutConversionToken ?? conversionPreview.conversionToken,
+        checkoutConversionSnapshot: checkoutSnapshotFromConversion(conversionPreview),
+        checkoutConfirmation: { acceptedAllSalesFinal: true, confirmedAt: conversionPreview.confirmation.confirmedAt, legalDisclaimerText: conversionPreview.confirmation.legalDisclaimerText },
+      }),
+    });
+    const body = await response.json() as { attemptId?: number; error?: string };
+    if (!response.ok || !Number.isSafeInteger(body.attemptId)) {
+      const message = body.error ?? "Checkout could not be prepared.";
+      setOrderSubmitError(message); throw new Error(message);
+    }
+    return body.attemptId!;
+  }, [cart, checkoutQuote, conversionPreview, getToken]);
 
   const finishCheckout = useCallback(async (orderId: number) => {
     notifyOrderPlaced(orderId, user?.firstName || undefined);
@@ -1079,7 +1105,7 @@ export default function NewOrder() {
                   <p className="text-sm font-semibold">Pay digitally</p>
                   <p className="text-xs text-muted-foreground">Choose Venmo, a debit card, a credit card, Apple Pay, or Google Pay. PayPal processes the payment. Your order is created only after you start a provider-controlled payment.</p>
                   <PayPalCheckoutButton
-                    createOrder={() => createCheckoutOrder("paypal")}
+                    prepareAttempt={prepareDigitalCheckout}
                     eligibilityAmount={checkoutQuote?.tenderDue}
                     getToken={getToken}
                     disabled={!canSubmit || !selectedMethodAvailable}
