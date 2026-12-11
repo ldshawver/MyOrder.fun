@@ -58,3 +58,20 @@ it("checks a review-closed payment without sending a new checkout or capture", a
   expect(host.textContent).toContain("PayPal: COMPLETED");
   expect(host.textContent).toContain("no settlement was recorded");
 });
+
+it("requires explicit pickup confirmation before an eligible paid review can complete", async () => {
+  const request = vi.fn(async () => new Response(JSON.stringify({ replayed: false }), { status: 200 }));
+  vi.stubGlobal("fetch", request);
+  host = document.createElement("div"); document.body.append(host); root = createRoot(host);
+  await act(async () => root!.render(createElement(PaymentReviewStatus, { order: { ...order, paymentStatus: "paid" } as Order, getToken: async () => "token" })));
+  const reason = host.querySelector('input[type="text"],input:not([type])')!;
+  await enterReason(reason);
+  const action = [...host.querySelectorAll("button")].find(button => button.textContent?.includes("Confirm pickup"))!;
+  expect(action.disabled).toBe(true);
+  const pickup = host.querySelector<HTMLInputElement>('fieldset[aria-label="Complete inventory review"] input[type="checkbox"]')!;
+  await act(async () => pickup.click()); expect(action.disabled).toBe(false);
+  await act(async () => action.click());
+  const [url, init] = request.mock.calls[0] as unknown as [string, RequestInit];
+  expect(url).toBe("/api/admin/payments/paypal/orders/42/complete-inventory-review");
+  expect(JSON.parse(init.body as string)).toEqual({ pickupConfirmed: true, reason: "Review pending payment" });
+});

@@ -168,4 +168,27 @@ describe.skipIf(!url)("closed PayPal payment recovery (PostgreSQL)", () => {
     expect(f.provider.createOrder).not.toHaveBeenCalled(); expect(f.provider.captureOrder).not.toHaveBeenCalled(); expect(f.provider.refundCapture).not.toHaveBeenCalled();
     expect((await model.pool.query("SELECT quantity_on_hand::text AS q FROM inventory_balances WHERE tenant_id=$1 AND product_id=$2", [f.tenant.id, stock.product.id])).rows[0]!.q).toBe("4.000000");
   });
+
+  it("does not let another tenant complete a review or change its stock", async () => {
+    const f = await fixture(); const other = await fixture(); await f.send(f.admin.clerkId); const stock = await f.stock();
+    expect((await f.complete(other.admin.clerkId)).status).toBe(409);
+    expect((await model.pool.query("SELECT status,fulfillment_status FROM orders WHERE id=$1", [f.order.id])).rows[0]).toEqual({ status: "closed_for_payment_review", fulfillment_status: "ready" });
+    expect((await model.pool.query("SELECT quantity_on_hand::text AS q FROM inventory_balances WHERE tenant_id=$1 AND product_id=$2", [f.tenant.id, stock.product.id])).rows[0]!.q).toBe("5.000000");
+    expect((await model.pool.query("SELECT count(*)::int AS n FROM audit_logs WHERE tenant_id=$1 AND action='PAYPAL_PAYMENT_REVIEW_INVENTORY_COMPLETED'", [f.tenant.id])).rows[0]!.n).toBe(0);
+  });
+
+  it("rolls back the movement, balance, review, order, and audit if completion audit write fails, then retries", async () => {
+    const f = await fixture(); await f.send(f.admin.clerkId); const stock = await f.stock();
+    const constraint = "test_inventory_review_completion_audit_failure";
+    await model.pool.query(`ALTER TABLE audit_logs ADD CONSTRAINT ${constraint} CHECK (action <> 'PAYPAL_PAYMENT_REVIEW_INVENTORY_COMPLETED') NOT VALID`);
+    try {
+      expect((await f.complete(f.admin.clerkId)).status).toBe(502);
+      expect((await model.pool.query("SELECT count(*)::int AS n FROM inventory_movements WHERE order_id=$1 AND movement_type='sale'", [f.order.id])).rows[0]!.n).toBe(0);
+      expect((await model.pool.query("SELECT quantity_on_hand::text AS q FROM inventory_balances WHERE tenant_id=$1 AND product_id=$2", [f.tenant.id, stock.product.id])).rows[0]!.q).toBe("5.000000");
+      expect((await model.pool.query("SELECT status,fulfillment_status FROM orders WHERE id=$1", [f.order.id])).rows[0]).toEqual({ status: "closed_for_payment_review", fulfillment_status: "ready" });
+      expect((await model.pool.query("SELECT state FROM payment_recovery_inventory_reviews WHERE order_id=$1", [f.order.id])).rows[0]).toEqual({ state: "pending" });
+    } finally { await model.pool.query(`ALTER TABLE audit_logs DROP CONSTRAINT ${constraint}`); }
+    expect((await f.complete(f.admin.clerkId)).status).toBe(200);
+    expect((await model.pool.query("SELECT count(*)::int AS n FROM inventory_movements WHERE order_id=$1 AND movement_type='sale'", [f.order.id])).rows[0]!.n).toBe(1);
+  });
 });
