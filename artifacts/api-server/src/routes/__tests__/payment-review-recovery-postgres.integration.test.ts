@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import express from "express";
 import supertest from "supertest";
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ProviderCapture, ProviderOrder } from "../../payments/provider";
 
@@ -80,6 +81,20 @@ describe.skipIf(!url)("closed PayPal payment recovery (PostgreSQL)", () => {
       if (subject) request.set("x-test-subject", subject);
       return request.send({ reason: "Verified existing PayPal capture" });
     };
+    const complete = (subject?: string, body: Record<string, unknown> = { pickupConfirmed: true, reason: "Pickup confirmed in person" }, orderId = order.id) => {
+      const request = supertest(app).post(`/admin/payments/paypal/orders/${orderId}/complete-inventory-review`);
+      if (subject) request.set("x-test-subject", subject);
+      return request.send(body);
+    };
+    const stock = async (confirmed = false) => {
+      const [product] = await model.db.insert(model.catalogItemsTable).values({ tenantId: tenant.id, name: `Review stock ${key}`, category: "Menu", price: "1", isAvailable: true }).returning();
+      const [location] = await model.db.insert(model.inventoryLocationsTable).values({ tenantId: tenant.id, type: "storefront", name: `Review ${key}`, isActive: true }).returning();
+      await model.db.insert(model.inventoryBalancesTable).values({ tenantId: tenant.id, productId: product.id, locationId: location.id, quantityOnHand: "5", parLevel: "0" });
+      await model.db.execute(sql`INSERT INTO inventory_valuation_states(tenant_id,inventory_entity_type,catalog_item_id,cost_status,known_quantity,average_unit_cost,inventory_value) VALUES(${tenant.id},'catalog',${product.id},'known',5,2,10)`);
+      const [item] = await model.db.insert(model.orderItemsTable).values({ orderId: order.id, catalogItemId: product.id, catalogItemName: product.name, quantity: 1, unitPrice: "1", totalPrice: "1" }).returning();
+      await model.db.execute(sql`INSERT INTO inventory_reservations(order_id,order_item_id,catalog_item_id,location_id,quantity,status,idempotency_key,expires_at) VALUES(${order.id},${item.id},${product.id},${location.id},1,${confirmed ? "confirmed" : "reserved"},${`review:${key}`},now()+interval '1 hour')`);
+      return { product, location, item };
+    };
     const snapshot = async () => (await model.pool.query(
       `SELECT status, payment_status, fulfillment_status,
          (SELECT count(*)::int FROM payment_captures WHERE tenant_id = $1) AS captures,
@@ -87,7 +102,7 @@ describe.skipIf(!url)("closed PayPal payment recovery (PostgreSQL)", () => {
          (SELECT count(*)::int FROM audit_logs WHERE tenant_id = $1 AND action = 'PAYPAL_PAYMENT_REVIEW_RECOVERED') AS audits
        FROM orders WHERE tenant_id = $1 AND id = $2`, [tenant.id, order.id],
     )).rows[0];
-    return { tenant, order, admin, user, remote, provider, factory, send, snapshot };
+    return { tenant, order, admin, user, remote, provider, factory, send, complete, stock, snapshot };
   }
 
   it("records one payment, inventory review and audit across concurrent requests", async () => {
@@ -136,5 +151,21 @@ describe.skipIf(!url)("closed PayPal payment recovery (PostgreSQL)", () => {
     } finally {
       await model.pool.query(`ALTER TABLE audit_logs DROP CONSTRAINT ${constraint}`);
     }
+  });
+
+  it("requires pickup confirmation and completes the review once without PayPal calls", async () => {
+    const f = await fixture(); await f.send(f.admin.clerkId); const stock = await f.stock(true);
+    expect((await f.complete(f.user.clerkId)).status).toBe(403);
+    expect((await f.complete(f.admin.clerkId, { reason: "missing pickup" })).status).toBe(502);
+    const results = await Promise.all([f.complete(f.admin.clerkId), f.complete(f.admin.clerkId)]);
+    expect(results.map(result => result.status)).toEqual([200, 200]);
+    const movement = await model.pool.query("SELECT count(*)::int AS n FROM inventory_movements WHERE order_id=$1 AND movement_type='sale'", [f.order.id]);
+    expect(movement.rows[0]!.n).toBe(1);
+    const order = await model.pool.query("SELECT status,fulfillment_status FROM orders WHERE id=$1", [f.order.id]);
+    expect(order.rows[0]).toEqual({ status: "completed", fulfillment_status: "completed" });
+    expect(f.provider.getOrder).toHaveBeenCalledTimes(1);
+    expect(f.provider.getCapture).toHaveBeenCalledTimes(1);
+    expect(f.provider.createOrder).not.toHaveBeenCalled(); expect(f.provider.captureOrder).not.toHaveBeenCalled(); expect(f.provider.refundCapture).not.toHaveBeenCalled();
+    expect((await model.pool.query("SELECT quantity_on_hand::text AS q FROM inventory_balances WHERE tenant_id=$1 AND product_id=$2", [f.tenant.id, stock.product.id])).rows[0]!.q).toBe("4.000000");
   });
 });

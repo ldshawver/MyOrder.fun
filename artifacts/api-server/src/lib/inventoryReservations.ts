@@ -252,6 +252,25 @@ export async function confirmInventoryReservationsForOrder(
       .from(inventoryReservationsTable)
       .innerJoin(inventoryLocationsTable, and(eq(inventoryLocationsTable.id, inventoryReservationsTable.locationId), eq(inventoryLocationsTable.tenantId, tenantId)))
       .where(and(eq(inventoryReservationsTable.orderId, orderId), eq(inventoryReservationsTable.status, "confirmed")));
+    const missingSales = [] as typeof confirmedReservations;
+    for (const reservation of confirmedReservations) {
+      const sale = rowsFrom<{ id: number }>(await tx.execute(sql`
+        SELECT id FROM inventory_movements
+        WHERE tenant_id=${tenantId} AND order_id=${orderId} AND order_item_id IS NOT DISTINCT FROM ${reservation.orderItemId}
+          AND catalog_item_id=${reservation.productId} AND location_id=${reservation.locationId} AND movement_type='sale'
+        LIMIT 1
+      `))[0];
+      if (!sale) missingSales.push(reservation);
+    }
+    // A prior transaction may have marked a hold confirmed before the ledger
+    // write failed. Restore only those orphaned holds inside this transaction;
+    // the normal idempotent sale path below will then post each missing sale.
+    if (missingSales.length) {
+      await tx.update(inventoryReservationsTable).set({ status: "reserved", updatedAt: new Date() })
+        .where(and(eq(inventoryReservationsTable.orderId, orderId), eq(inventoryReservationsTable.status, "confirmed"),
+          sql`${inventoryReservationsTable.id} IN (${sql.join(missingSales.map(row => sql`${row.id}`), sql`, `)})`));
+      return confirmInventoryReservationsForOrder(tx, tenantId, orderId, actor);
+    }
     return confirmedReservations.map(reservation => ({
       productId: reservation.productId,
       orderItemId: reservation.orderItemId,

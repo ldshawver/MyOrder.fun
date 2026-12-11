@@ -27,6 +27,7 @@ const Capture = z.object({ attemptId: z.number().int().positive() }).strict();
 const Cancel = z.object({ attemptId: z.number().int().positive() }).strict();
 const Refund = z.object({ amount: z.string().regex(/^\d+\.\d{2}$/).optional(), reason: z.string().trim().min(3).max(500) }).strict();
 const Recovery = z.object({ reason: z.string().trim().min(3).max(500) }).strict();
+const CompleteInventoryReview = z.object({ pickupConfirmed: z.literal(true), reason: z.string().trim().min(3).max(500) }).strict();
 
 function key(value: unknown): string {
   if (typeof value !== "string" || !/^[A-Za-z0-9._:-]{8,120}$/.test(value)) throw new PaymentServiceError(400, "INVALID_IDEMPOTENCY_KEY", "A valid Idempotency-Key header is required");
@@ -179,6 +180,29 @@ export function createPayPalRecoveryRouter(factory: RecoveryProviderFactory = lo
         return { replayed: false };
       });
       res.json({ status: result.replayed ? "already_recorded" : "recorded", paymentStatus: "paid", inventoryReviewState: "pending", fulfillmentStatus: "closed_for_payment_review" });
+    } catch (error) { fail(res, error); }
+  });
+  /** Completes stock only after an administrator explicitly confirms pickup. */
+  recoveryRouter.post("/admin/payments/paypal/orders/:orderId/complete-inventory-review", ...adminAuth, requirePermission("inventory.manage"), async (req, res) => {
+    try {
+      const orderId = Id.parse(req.params.orderId); const body = CompleteInventoryReview.parse(req.body); const actor = req.dbUser!; const tenantId = req.authorizedTenantId!;
+      const result = await db.transaction(async tx => {
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${orderId})`);
+        const [order] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).limit(1);
+        const [review] = await tx.select().from(paymentRecoveryInventoryReviewsTable).where(and(eq(paymentRecoveryInventoryReviewsTable.tenantId, tenantId), eq(paymentRecoveryInventoryReviewsTable.orderId, orderId))).limit(1);
+        if (!order || !review || order.paymentStatus !== "paid") throw new PaymentServiceError(409, "INVENTORY_REVIEW_NOT_ELIGIBLE", "A paid payment-review order with a pending inventory review is required");
+        if (review.state === "resolved") return { replayed: true, order };
+        if (order.status !== "closed_for_payment_review") throw new PaymentServiceError(409, "INVENTORY_REVIEW_NOT_ELIGIBLE", "A paid payment-review order with a pending inventory review is required");
+        if (review.state !== "pending") throw new PaymentServiceError(409, "INVENTORY_REVIEW_NOT_ELIGIBLE", "Inventory review is not pending");
+        await deductPaidOrderInventory(order, { actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, ipAddress: req.ip }, tx);
+        const [updated] = await tx.update(ordersTable).set({ status: "completed", fulfillmentStatus: "completed", completedAt: new Date(), completedByUserId: actor.id, routingStatus: "closed", updatedAt: new Date() })
+          .where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId), eq(ordersTable.status, "closed_for_payment_review"))).returning();
+        if (!updated) throw new PaymentServiceError(409, "INVENTORY_REVIEW_NOT_ELIGIBLE", "Order changed during inventory review");
+        await tx.update(paymentRecoveryInventoryReviewsTable).set({ state: "resolved", resolvedAt: new Date(), updatedAt: new Date() }).where(eq(paymentRecoveryInventoryReviewsTable.id, review.id));
+        await tx.insert(auditLogsTable).values({ tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role, action: "PAYPAL_PAYMENT_REVIEW_INVENTORY_COMPLETED", resourceType: "order", resourceId: String(orderId), metadata: { pickupConfirmed: body.pickupConfirmed, reason: body.reason, paymentOperation: "none", fulfillmentOperation: "pickup_completion" }, ipAddress: req.ip ?? null });
+        return { replayed: false, order: updated };
+      });
+      res.json({ status: result.replayed ? "already_completed" : "completed", paymentStatus: "paid", fulfillmentStatus: result.order.fulfillmentStatus, inventoryReviewState: result.replayed ? "resolved" : "resolved" });
     } catch (error) { fail(res, error); }
   });
   return recoveryRouter;
