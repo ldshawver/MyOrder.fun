@@ -9,13 +9,14 @@ import { PayPalProvider, PayPalProviderError } from "../payments/paypal";
 import { PaymentService, PaymentServiceError } from "../payments/service";
 import type { PayPalTransmissionHeaders } from "../payments/provider";
 import { deductPaidOrderInventory } from "../payments/inventory";
-import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, paymentRefundsTable, paymentRecoveryInventoryReviewsTable, auditLogsTable } from "@workspace/db";
+import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, paymentRefundsTable, paymentRecoveryInventoryReviewsTable, auditLogsTable, digitalCheckoutAttemptsTable, paymentWebhookEventsTable } from "@workspace/db";
 import { and, eq, sql } from "drizzle-orm";
 import { releaseCustomerCredit } from "../payments/customerCredit";
 import { queueUberDeliveryForPaidOrder } from "../lib/uberFulfillment";
 import { logger } from "../lib/logger";
 import { requireTenantContext } from "../lib/tenantContext";
 import { releaseInventoryReservationsForOrder } from "../lib/inventoryReservations";
+import { createDigitalProviderOrder, finalizeDigitalCheckoutAttempt, finalizeDigitalCheckoutFromProvider } from "../payments/digitalCheckoutFinalizer";
 
 const router: IRouter = Router();
 const limiter = rateLimit({ windowMs: 60_000, max: 30, standardHeaders: true, legacyHeaders: false, message: { error: "Payment requests rate-limited" } });
@@ -49,12 +50,14 @@ async function webhookTenant(event: { resource?: Record<string, unknown> }): Pro
   for (const id of ids) {
     const attempts = await db.select({ tenantId: paymentAttemptsTable.tenantId, environment: paymentAttemptsTable.providerEnvironment }).from(paymentAttemptsTable)
       .where(and(eq(paymentAttemptsTable.provider, "paypal"), eq(paymentAttemptsTable.providerOrderId, id)));
+    const digitalAttempts = await db.select({ tenantId: digitalCheckoutAttemptsTable.tenantId, environment: digitalCheckoutAttemptsTable.providerEnvironment }).from(digitalCheckoutAttemptsTable)
+      .where(and(eq(digitalCheckoutAttemptsTable.provider, "paypal"), eq(digitalCheckoutAttemptsTable.providerOrderId, id)));
     const captures = await db.select({ tenantId: paymentCapturesTable.tenantId, environment: paymentCapturesTable.providerEnvironment }).from(paymentCapturesTable)
       .where(and(eq(paymentCapturesTable.provider, "paypal"), eq(paymentCapturesTable.providerCaptureId, id)));
     const refunds = await db.select({ tenantId: paymentRefundsTable.tenantId, environment: paymentCapturesTable.providerEnvironment }).from(paymentRefundsTable)
       .innerJoin(paymentCapturesTable, eq(paymentRefundsTable.paymentCaptureId, paymentCapturesTable.id))
       .where(eq(paymentRefundsTable.providerRefundId, id));
-    for (const match of [...attempts, ...captures, ...refunds]) matches.set(`${match.tenantId}:${match.environment}`, match);
+    for (const match of [...attempts, ...digitalAttempts, ...captures, ...refunds]) matches.set(`${match.tenantId}:${match.environment}`, match);
   }
   return matches.size === 1 ? [...matches.values()][0] : null;
 }
@@ -63,6 +66,46 @@ router.get("/payments/config", ...customerAuth, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
   try { const config = await loadTenantPaymentConfig(req.authorizedTenantId!); res.json(config.enabled ? { enabled: true, provider: "paypal", mode: config.mode, clientId: config.clientId, currency: "USD", countryCode: "US" } : { enabled: false, provider: "paypal", mode: "disabled" }); }
   catch { res.status(503).json({ enabled: false, provider: "paypal", mode: "disabled" }); }
+});
+
+// Attempt-native checkout deliberately has no /orders/:id before capture.
+// These endpoints coexist with the legacy order-first endpoints for recovery
+// of historical orders only; new storefront checkout must use these paths.
+router.post("/payments/paypal/attempts/:attemptId", ...customerAuth, async (req, res) => {
+  try {
+    const attemptId = Id.parse(req.params.attemptId);
+    const result = await createDigitalProviderOrder({ tenantId: req.authorizedTenantId!, customerId: req.dbUser!.id, attemptId, provider: new PayPalProvider(requireOnlinePayments(await loadTenantPaymentConfig(req.authorizedTenantId!))) });
+    res.status(result.replayed ? 200 : 201).json(result);
+  } catch (error) { fail(res, error); }
+});
+
+router.post("/payments/paypal/attempts/:attemptId/capture", ...customerAuth, async (req, res) => {
+  try {
+    const attemptId = Id.parse(req.params.attemptId);
+    const tenantId = req.authorizedTenantId!;
+    const actor = req.dbUser!;
+    const [attempt] = await db.select().from(digitalCheckoutAttemptsTable).where(and(
+      eq(digitalCheckoutAttemptsTable.id, attemptId), eq(digitalCheckoutAttemptsTable.tenantId, tenantId), eq(digitalCheckoutAttemptsTable.customerId, actor.id),
+    )).limit(1);
+    if (!attempt?.providerOrderId) throw new PaymentServiceError(409, "PAYMENT_NOT_READY", "Digital checkout is not ready for capture");
+    const config = requireOnlinePayments(await loadTenantPaymentConfig(tenantId));
+    if (attempt.providerEnvironment !== config.environment) throw new PaymentServiceError(409, "PAYMENT_ENVIRONMENT_MISMATCH", "Digital checkout requires its original provider environment");
+    const provider = new PayPalProvider(config);
+    // Replays after a committed finalization are local only. A callback retry
+    // cannot issue another provider capture.
+    if (attempt.finalizedOrderId) { res.json({ orderId: attempt.finalizedOrderId, replayed: true }); return; }
+    // PayPal's order representation binds the capture to the tenant's
+    // configured merchant; a browser cannot choose a different payee.
+    const expectedMerchantId = await loadTenantPayPalMerchantId(tenantId, config.environment);
+    const authoritative = await provider.getOrder(attempt.providerOrderId);
+    if (authoritative.id !== attempt.providerOrderId || authoritative.payeeMerchantId !== expectedMerchantId
+      || String(authoritative.amount.value) !== String(attempt.requestedAmount) || authoritative.amount.currency !== attempt.requestedCurrency) {
+      throw new PaymentServiceError(409, "CAPTURE_MISMATCH", "Provider order does not match this checkout");
+    }
+    const capture = await provider.captureOrder(attempt.providerOrderId, `digital-capture-${attempt.id}`);
+    const finalized = await finalizeDigitalCheckoutAttempt({ tenantId, attemptId, capture, actor: { id: actor.id, email: actor.email, role: actor.role, ipAddress: req.ip } });
+    res.json({ orderId: finalized.order.id, replayed: finalized.replayed });
+  } catch (error) { fail(res, error); }
 });
 
 router.post("/payments/paypal/orders/:orderId", ...customerAuth, async (req, res) => {
@@ -130,6 +173,18 @@ router.post("/admin/payments/paypal/orders/:orderId/refund", ...adminAuth, requi
 router.get("/admin/payments/paypal/orders/:orderId/reconciliation", ...adminAuth, requirePermission("orders.refund"), async (req, res) => {
   try { const orderId = Id.parse(req.params.orderId); const actor = req.dbUser!; const result = await (await service(req.authorizedTenantId!)).reconcile({ tenantId: req.authorizedTenantId!, orderId, finalize: (order, tx) => deductPaidOrderInventory(order, { actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, ipAddress: req.ip }, tx) }); if (result.localState === "captured") await queueUberDeliveryForPaidOrder(req.authorizedTenantId!, orderId).catch(error => logger.warn({ tenantId: req.authorizedTenantId!, orderId, error: error instanceof Error ? error.message : "unknown" }, "Uber Direct handoff will require recovery")); res.json(result); }
   catch (error) { fail(res, error); }
+});
+
+router.post("/admin/payments/paypal/attempts/:attemptId/reconcile", ...adminAuth, requirePermission("orders.refund"), async (req, res) => {
+  try {
+    const tenantId = req.authorizedTenantId!; const actor = req.dbUser!; const attemptId = Id.parse(req.params.attemptId);
+    const [attempt] = await db.select().from(digitalCheckoutAttemptsTable).where(and(eq(digitalCheckoutAttemptsTable.id, attemptId), eq(digitalCheckoutAttemptsTable.tenantId, tenantId))).limit(1);
+    if (!attempt) throw new PaymentServiceError(404, "DIGITAL_ATTEMPT_NOT_FOUND", "Digital checkout attempt not found");
+    const config = requireOnlinePayments(await loadTenantPaymentConfig(tenantId));
+    if (config.environment !== attempt.providerEnvironment) throw new PaymentServiceError(409, "PAYMENT_ENVIRONMENT_MISMATCH", "Digital checkout requires its original provider environment");
+    const result = await finalizeDigitalCheckoutFromProvider({ tenantId, attemptId, provider: new PayPalProvider(config), merchantId: await loadTenantPayPalMerchantId(tenantId, config.environment), actor: { id: actor.id, email: actor.email, role: actor.role, ipAddress: req.ip } });
+    res.json({ orderId: result.order.id, replayed: result.replayed });
+  } catch (error) { fail(res, error); }
 });
 
 /** Records an already-completed PayPal capture without creating a charge or reopening fulfilment. */
@@ -217,11 +272,41 @@ router.post("/webhooks/paypal", limiter, async (req, res) => {
     const config = requireOnlinePayments(await loadTenantPaymentConfig(identity.tenantId));
     if (config.environment !== identity.environment) throw new PaymentServiceError(400, "INVALID_WEBHOOK_SIGNATURE", "PayPal environment mismatch");
     stage = "verification_and_persistence";
-    const result = await new PaymentService(config, new PayPalProvider(config)).verifyAndRecordWebhook(headers, event);
+    const provider = new PayPalProvider(config);
+    const relatedIds = (event.resource?.supplementary_data as { related_ids?: { order_id?: unknown } } | undefined)?.related_ids;
+    const providerOrderId = typeof relatedIds?.order_id === "string" ? relatedIds.order_id : undefined;
+    const [digitalAttempt] = providerOrderId ? await db.select().from(digitalCheckoutAttemptsTable).where(and(
+      eq(digitalCheckoutAttemptsTable.tenantId, identity.tenantId), eq(digitalCheckoutAttemptsTable.provider, "paypal"),
+      eq(digitalCheckoutAttemptsTable.providerEnvironment, identity.environment), eq(digitalCheckoutAttemptsTable.providerOrderId, providerOrderId),
+    )).limit(1) : [];
+    if (digitalAttempt && (event.event_type === "CHECKOUT.ORDER.APPROVED" || event.event_type === "PAYMENT.CAPTURE.COMPLETED")) {
+      if (!await provider.verifyWebhook(headers, event)) throw new PaymentServiceError(400, "INVALID_WEBHOOK_SIGNATURE", "Invalid webhook signature");
+      const recorded = await db.insert(paymentWebhookEventsTable).values({ provider: "paypal", providerEnvironment: identity.environment, providerEventId: event.id, eventType: event.event_type, tenantId: identity.tenantId, providerOrderId, processingState: "verified" }).onConflictDoNothing().returning({ id: paymentWebhookEventsTable.id });
+      // A verified event is an idempotency record, not a promise that the
+      // local finalization committed.  If the process failed after inserting
+      // it, the provider retry must run the finalizer again rather than strand
+      // a completed capture behind a duplicate-event early return.
+      const webhookEventId = recorded[0]?.id ?? (await db.select({ id: paymentWebhookEventsTable.id }).from(paymentWebhookEventsTable).where(and(
+        eq(paymentWebhookEventsTable.provider, "paypal"),
+        eq(paymentWebhookEventsTable.providerEnvironment, identity.environment),
+        eq(paymentWebhookEventsTable.providerEventId, event.id),
+      )).limit(1))[0]?.id;
+      if (!webhookEventId) throw new Error("Verified PayPal webhook was not persisted");
+      if (event.event_type === "CHECKOUT.ORDER.APPROVED") {
+        await db.update(digitalCheckoutAttemptsTable).set({ state: "approved" }).where(and(eq(digitalCheckoutAttemptsTable.id, digitalAttempt.id), eq(digitalCheckoutAttemptsTable.state, "created")));
+      } else {
+        const result = await finalizeDigitalCheckoutFromProvider({ tenantId: identity.tenantId, attemptId: digitalAttempt.id, provider, merchantId: await loadTenantPayPalMerchantId(identity.tenantId, config.environment), actor: { id: digitalAttempt.customerId, role: "customer" } });
+        await db.update(paymentWebhookEventsTable).set({ processingState: "processed", processedAt: new Date() }).where(eq(paymentWebhookEventsTable.id, webhookEventId));
+        logger.info({ attemptId: digitalAttempt.id, orderId: result.order.id, replayed: result.replayed }, "Digital checkout finalized from verified PayPal webhook");
+      }
+      res.status(200).json({ received: true, replayed: false }); return;
+    }
+    const result = await new PaymentService(config, provider).verifyAndRecordWebhook(headers, event);
     res.status(200).json({ received: true, replayed: result.replayed });
   } catch (error) {
     const known = error as { code?: string; failureClass?: string };
-    logger.warn({ stage, code: known.code ?? "UNCLASSIFIED", providerFailureClass: known.failureClass ?? null }, "PayPal webhook rejected");
+    logger.warn({ stage, code: known.code ?? "UNCLASSIFIED", providerFailureClass: known.failureClass ?? null,
+      error: error instanceof Error ? error.message : "unknown" }, "PayPal webhook rejected");
     fail(res, error);
   }
 });

@@ -68,6 +68,8 @@ type Props = {
   orderId?: number;
   /** Called only after the buyer presses a provider-controlled payment action. */
   createOrder?: () => Promise<number>;
+  /** New checkout boundary: persists a priced attempt but never an order. */
+  prepareAttempt?: () => Promise<number>;
   /** Server-generated quote amount used only for provider eligibility messaging. */
   eligibilityAmount?: number;
   getToken: () => Promise<string | null>;
@@ -90,7 +92,7 @@ function readPending(): unknown { try { return JSON.parse(sessionStorage.getItem
  * publishable client ID.  Advanced Card Fields deliberately stay hidden until
  * the merchant's v6 eligibility and hosted-fields integration are confirmed.
  */
-export function PayPalCheckoutButton({ orderId, createOrder, eligibilityAmount, getToken, onCaptured, onAbandoned, disabled = false }: Props) {
+export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eligibilityAmount, getToken, onCaptured, onAbandoned, disabled = false }: Props) {
   const walletContainer = useRef<HTMLDivElement>(null);
   const internalOrderId = useRef<number | undefined>(orderId);
   const sessions = useRef<Partial<Record<Method, WalletSession>>>({}); const attempt = useRef<{ id: number; providerOrderId: string; fundingSource?: "google_pay" } | undefined>(undefined);
@@ -103,31 +105,34 @@ export function PayPalCheckoutButton({ orderId, createOrder, eligibilityAmount, 
   const authHeaders = useCallback(async (): Promise<Record<string, string>> => { const token = await getToken(); return token ? { Authorization: `Bearer ${token}` } : {}; }, [getToken]);
   const resolveInternalOrder = useCallback(async () => {
     if (internalOrderId.current) return internalOrderId.current;
+    if (prepareAttempt) { const prepared = await prepareAttempt(); internalOrderId.current = prepared; return prepared; }
     if (!createOrder) throw new Error("Checkout order is not ready");
     const created = await createOrder(); internalOrderId.current = created; return created;
-  }, [createOrder]);
+  }, [createOrder, prepareAttempt]);
   const createProviderOrder = useCallback(async (fundingSource?: "google_pay") => {
     if (attempt.current) {
       if (attempt.current.fundingSource !== fundingSource) throw new Error("Resolve the current payment attempt before changing payment methods");
       return attempt.current;
     }
     const checkoutOrderId = await resolveInternalOrder();
-    const response = await fetch(`/api/payments/paypal/orders/${checkoutOrderId}`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey(`paypal-create-${checkoutOrderId}${fundingSource ? "-google-pay" : ""}`), ...await authHeaders() }, body: JSON.stringify(fundingSource ? { fundingSource } : {}) });
+    const response = await fetch(prepareAttempt ? `/api/payments/paypal/attempts/${checkoutOrderId}` : `/api/payments/paypal/orders/${checkoutOrderId}`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey(`paypal-create-${checkoutOrderId}${fundingSource ? "-google-pay" : ""}`), ...await authHeaders() }, body: JSON.stringify(fundingSource ? { fundingSource } : {}) });
     const body = await response.json() as { attemptId?: number; providerOrderId?: string; error?: string };
     if (!response.ok || !body.attemptId || !body.providerOrderId) throw new Error(body.error ?? "Could not create PayPal order");
     attempt.current = { id: body.attemptId, providerOrderId: body.providerOrderId, fundingSource };
     savePending({ orderId: checkoutOrderId, ...attempt.current });
     return attempt.current;
-  }, [authHeaders, resolveInternalOrder]);
+  }, [authHeaders, prepareAttempt, resolveInternalOrder]);
   const capture = useCallback(async (providerOrderId: string) => {
     const current = attempt.current; const checkoutOrderId = await resolveInternalOrder();
     if (!current || current.providerOrderId !== providerOrderId) throw new Error("Payment attempt mismatch");
-    const response = await fetch(`/api/payments/paypal/orders/${checkoutOrderId}/capture`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": `paypal-capture-${checkoutOrderId}-${providerOrderId}`, ...await authHeaders() }, body: JSON.stringify({ attemptId: current.id }) });
-    const body = await response.json() as { error?: string };
+    const response = await fetch(prepareAttempt ? `/api/payments/paypal/attempts/${checkoutOrderId}/capture` : `/api/payments/paypal/orders/${checkoutOrderId}/capture`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": `paypal-capture-${checkoutOrderId}-${providerOrderId}`, ...await authHeaders() }, body: JSON.stringify(prepareAttempt ? {} : { attemptId: current.id }) });
+    const body = await response.json() as { error?: string; orderId?: number };
     if (!response.ok) throw new Error(body.error ?? "PayPal capture requires reconciliation");
     clearPending();
-    setMessage("PayPal payment captured and verified."); onCaptured(checkoutOrderId);
-  }, [authHeaders, onCaptured, resolveInternalOrder]);
+    const completedOrderId = prepareAttempt ? body.orderId : checkoutOrderId;
+    if (!Number.isSafeInteger(completedOrderId)) throw new Error("PayPal capture did not return an order");
+    setMessage("PayPal payment captured and verified."); onCaptured(completedOrderId!);
+  }, [authHeaders, onCaptured, prepareAttempt, resolveInternalOrder]);
   const readWalletOrderInfo = useCallback(async (): Promise<WalletOrderInfo> => {
     const id = await resolveInternalOrder();
     const response = await fetch(`/api/orders/${id}`, { headers: await authHeaders(), credentials: "same-origin", cache: "no-store" });
@@ -412,7 +417,7 @@ export function PayPalCheckoutButton({ orderId, createOrder, eligibilityAmount, 
     }
     start().catch(() => { if (!disposed) { setWalletEligible(false); setMessage("Online PayPal checkout is unavailable."); } });
     return () => { disposed = true; };
-  }, [authHeaders, cancelAfterBuyerCancellation, capture, createProviderOrder, eligibilityAmount, orderId, readWalletOrderInfo, startApplePay, startGooglePay, startWallet, submitCardFields]);
+  }, [authHeaders, cancelAfterBuyerCancellation, capture, createProviderOrder, eligibilityAmount, orderId, prepareAttempt, readWalletOrderInfo, startApplePay, startGooglePay, startWallet, submitCardFields]);
 
   return <div className="space-y-3" aria-busy={busy}>
     <div ref={walletContainer} data-testid="paypal-wallet-container" aria-label="PayPal Wallet" />
