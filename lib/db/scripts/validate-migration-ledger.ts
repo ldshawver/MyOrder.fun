@@ -330,11 +330,20 @@ async function validateAppliedPrefix(local: LocalMigration[]): Promise<void> {
           UNION ALL SELECT 'column', table_name||'.'||column_name,
             ordinal_position||'|'||udt_name||'|'||is_nullable||'|'||COALESCE(column_default,'<none>')
             FROM information_schema.columns WHERE table_schema='public' AND table_name IN (SELECT name FROM affected)
-              AND NOT (${appliedJournalIndices.has(49) ? "(table_name='catalogue_options' AND column_name='option_values') OR (table_name='catalog_items' AND column_name='barcode') OR (table_name='order_items' AND column_name='variant_snapshot')" : "false"})
+              AND NOT (${[
+                appliedJournalIndices.has(49) ? "(table_name='catalogue_options' AND column_name='option_values') OR (table_name='catalog_items' AND column_name='barcode') OR (table_name='order_items' AND column_name='variant_snapshot')" : "false",
+                // 0080 adds closeout-commission snapshots after the historical
+                // 0064–0066 schema. Exclude only its verified additive fields
+                // when projecting that frozen historical fingerprint.
+                appliedJournalIndices.has(54) ? "(table_name='catalog_items' AND column_name='commission_eligibility') OR (table_name='order_items' AND column_name IN ('commission_eligibility_snapshot','commission_gross_amount','commission_discount_amount'))" : "false",
+              ].join(" OR ")})
           UNION ALL SELECT 'constraint', c.relname||'.'||k.conname, pg_get_constraintdef(k.oid,true)
             FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE n.nspname='public' AND c.relname IN (SELECT name FROM affected)
-              AND (${appliedJournalIndices.has(49) ? "k.conname NOT IN ('catalogue_options_option_values_object','catalogue_options_product_values_unique')" : "true"})
+              AND (${[
+                appliedJournalIndices.has(49) ? "k.conname NOT IN ('catalogue_options_option_values_object','catalogue_options_product_values_unique')" : "true",
+                appliedJournalIndices.has(54) ? "k.conname NOT IN ('catalog_items_commission_eligibility_check','order_items_commission_amounts_check','order_items_commission_eligibility_snapshot_check')" : "true",
+              ].join(" AND ")})
           UNION ALL SELECT 'index', tablename||'.'||indexname, indexdef
             FROM pg_indexes WHERE schemaname='public' AND tablename IN (SELECT name FROM affected)
               AND (${appliedJournalIndices.has(49) ? "indexname NOT IN ('catalogue_options_product_values_unique','catalog_items_tenant_woo_variation_unique','catalog_items_tenant_sku_ci_unique')" : "true"})
