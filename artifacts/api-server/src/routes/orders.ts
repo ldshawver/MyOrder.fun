@@ -157,6 +157,21 @@ type OptionCheckoutRequest = Request & { selectedOptionByCatalog?: Map<number, n
 
 class UberQuoteConsumedError extends Error {}
 
+type CheckoutQuoteFailureCategory = "pickup_validation" | "server_pricing" | "tax_configuration" | "unknown";
+
+function checkoutQuoteFailure(error: unknown): { category: CheckoutQuoteFailureCategory; message: string } {
+  if (error instanceof TaxConfigurationError) {
+    return { category: "tax_configuration", message: "Tax could not be calculated for this checkout. Contact staff with the request ID." };
+  }
+  if (error instanceof CheckoutMappingError) {
+    return { category: "server_pricing", message: "A current server price is unavailable for one or more items. Refresh your cart or contact staff with the request ID." };
+  }
+  if (error instanceof Error && error.message.startsWith("PICKUP_")) {
+    return { category: "pickup_validation", message: pickupSelectionErrorMessage(error.message) ?? "The selected pickup option is unavailable. Choose another available pickup time." };
+  }
+  return { category: "unknown", message: "Checkout quote could not be prepared. Contact staff with the request ID." };
+}
+
 function sendCartAvailabilityError(res: Response, error: unknown): boolean {
   if (error instanceof CartItemUnavailableError || error instanceof WooAvailabilityProviderError) {
     res.status(error.status).json({
@@ -1087,9 +1102,17 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
     res.json({ merchandiseSubtotal: amount(merchandiseCents), availableCustomerCredit: amount(available.available), appliedCustomerCredit: amount(creditCents), remainingMerchandiseAmount: amount(Math.max(0, merchandiseCents - creditCents)), taxableDigitalBase: financial.taxSnapshot.customerTaxableTenderBase, effectiveTaxRate: taxSettings.taxRate, customerTax: amount(taxCents), deliveryFee: amount(deliveryFeeCents), deliveryEta, pickup, fulfillmentGroups, tipAmount: amount(tipCents), finalAmountDue: amount(totalCents), tenderDue: amount(dueCents), tenderAllocation: { customerCredit: amount(creditCents), externalTender: amount(dueCents), selectedTender: tender }, checkoutTaxQuoteToken, expiresAt: expiresAt.toISOString(), ...(coupon ? { coupon: { code: coupon.code, discount: amount(coupon.amountCents) } } : parsed.data.applyCouponIfEligible && parsed.data.couponCode ? { couponPending: true } : {}) });
   } catch (error) {
     if (error instanceof CheckoutCouponError) { res.status(422).json({ error: error.message }); return; }
+    if (error instanceof CustomerCreditError) { res.status(error.status).json({ error: error.code }); return; }
+    const failure = checkoutQuoteFailure(error);
+    const requestId = String(req.id ?? "unknown");
+    logger.warn({ requestId, tenantId, failureCategory: failure.category, errorName: error instanceof Error ? error.name : typeof error }, "Checkout quote unavailable");
     const pickupCode = error instanceof Error && error.message.startsWith("PICKUP_") ? error.message : null;
-    const pickupMessage = pickupCode ? pickupSelectionErrorMessage(pickupCode) : null;
-    res.status(error instanceof CustomerCreditError ? error.status : pickupCode === "PICKUP_LOCATION_UNAVAILABLE" ? 404 : 422).json({ error: error instanceof CustomerCreditError ? error.code : pickupCode ?? "CHECKOUT_QUOTE_UNAVAILABLE", ...(pickupMessage ? { message: pickupMessage } : {}) });
+    res.status(pickupCode === "PICKUP_LOCATION_UNAVAILABLE" ? 404 : 422).json({
+      error: pickupCode ?? "CHECKOUT_QUOTE_UNAVAILABLE",
+      requestId,
+      failureCategory: failure.category,
+      message: failure.message,
+    });
   }
 });
 

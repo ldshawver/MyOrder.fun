@@ -390,6 +390,24 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect(allowed.status,allowed.text).toBe(201);
   });
 
+  it("returns a safe request ID and pickup-validation category for an unavailable pickup slot", async () => {
+    const unavailablePickupAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+    const quote = await as("legacyCustomer").post("/api/checkout/quote").send({
+      items: [{ catalogItemId, quantity: 1 }],
+      paymentMethod: "cash",
+      deliveryMethod: "pickup",
+      pickupLocationId,
+      pickupAt: unavailablePickupAt,
+    });
+    expect(quote.status, quote.text).toBe(422);
+    expect(quote.body).toMatchObject({
+      error: "PICKUP_TIME_UNAVAILABLE",
+      failureCategory: "pickup_validation",
+    });
+    expect(quote.body.requestId).toEqual(expect.any(String));
+    expect(quote.body.message).toContain("pickup time");
+  });
+
   it("lets a fully valid customer without approval provenance or Clerk org claims complete checkout", async () => {
     const disclaimer = await as("legacyCustomer").get("/api/customer/disclaimer");
     expect(disclaimer.status, disclaimer.text).toBe(200);
