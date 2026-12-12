@@ -1,0 +1,102 @@
+name: Staging order incident audit
+
+# Read-only, staging-only evidence collection for one order. This never writes
+# the database, starts containers, or reads credential-bearing configuration.
+on:
+  workflow_dispatch:
+    inputs:
+      order_id:
+        description: Numeric staging order ID to inspect
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: staging-order-incident-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: staging
+    env:
+      ORDER_ID: ${{ inputs.order_id }}
+      STAGING_VPS_TAILSCALE_HOST: ${{ vars.STAGING_VPS_TAILSCALE_HOST }}
+      STAGING_VPS_USER: ${{ vars.STAGING_VPS_USER }}
+      STAGING_VPS_PORT: ${{ vars.STAGING_VPS_PORT || '22' }}
+      STAGING_VPS_HOST_KEY_ALIAS: ${{ secrets.STAGING_VPS_HOST_KEY_ALIAS }}
+      STAGING_VPS_KNOWN_HOSTS: ${{ secrets.STAGING_VPS_KNOWN_HOSTS }}
+      STAGING_VPS_SSH_KEY: ${{ secrets.STAGING_VPS_SSH_KEY }}
+    steps:
+      - name: Validate read-only audit input and staging access
+        env:
+          STAGING_TS_OAUTH_CLIENT_ID: ${{ secrets.STAGING_TS_OAUTH_CLIENT_ID }}
+          STAGING_TS_OAUTH_SECRET: ${{ secrets.STAGING_TS_OAUTH_SECRET }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$ORDER_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::order_id must be a positive integer"; exit 1; }
+          for name in STAGING_TS_OAUTH_CLIENT_ID STAGING_TS_OAUTH_SECRET STAGING_VPS_SSH_KEY STAGING_VPS_KNOWN_HOSTS STAGING_VPS_HOST_KEY_ALIAS STAGING_VPS_TAILSCALE_HOST STAGING_VPS_USER; do
+            [ -n "${!name:-}" ] || { echo "::error::Missing staging-only configuration: $name"; exit 1; }
+          done
+          [[ "$STAGING_VPS_TAILSCALE_HOST" =~ ^100\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || { echo "::error::Staging host must be a Tailscale 100.x address"; exit 1; }
+          [[ "$STAGING_VPS_PORT" =~ ^[0-9]{1,5}$ ]] || { echo "::error::Invalid staging SSH port"; exit 1; }
+
+      - name: Install pinned staging SSH identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$STAGING_VPS_SSH_KEY" > ~/.ssh/staging_audit_key
+          printf '%s\n' "$STAGING_VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/staging_audit_key ~/.ssh/known_hosts
+          ssh-keygen -y -f ~/.ssh/staging_audit_key >/dev/null
+          ssh-keygen -F "$STAGING_VPS_HOST_KEY_ALIAS" -f ~/.ssh/known_hosts >/dev/null
+
+      - name: Connect to Tailscale as the staging audit identity
+        uses: tailscale/github-action@v4
+        with:
+          oauth-client-id: ${{ secrets.STAGING_TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.STAGING_TS_OAUTH_SECRET }}
+          tags: tag:github-actions-staging
+
+      - name: Collect read-only order, queue, and print evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          ssh -i ~/.ssh/staging_audit_key -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o "HostKeyAlias=${STAGING_VPS_HOST_KEY_ALIAS}" -o ServerAliveInterval=30 -o ConnectTimeout=20 -p "$STAGING_VPS_PORT" \
+            "${STAGING_VPS_USER}@${STAGING_VPS_TAILSCALE_HOST}" "ORDER_ID='$ORDER_ID' bash -s" <<'REMOTE'
+          set -euo pipefail
+          [[ "$ORDER_ID" =~ ^[1-9][0-9]*$ ]]
+          db_id="$(docker ps -q --filter label=com.docker.compose.service=db)"
+          api_id="$(docker ps -q --filter label=com.docker.compose.service=api)"
+          [ "$(printf '%s\n' "$db_id" | sed '/^$/d' | wc -l)" -eq 1 ]
+          [ "$(printf '%s\n' "$api_id" | sed '/^$/d' | wc -l)" -eq 1 ]
+          db_user="$(docker exec "$db_id" sh -ceu 'printf %s "$POSTGRES_USER"')"
+          db_name="$(docker exec "$db_id" sh -ceu 'printf %s "$POSTGRES_DB"')"
+          query() { docker exec -i "$db_id" psql -X -v ON_ERROR_STOP=1 -U "$db_user" -d "$db_name" -v order_id="$ORDER_ID" -P pager=off -c "$1"; }
+          echo '=== ORDER (read-only) ==='
+          query "SELECT id, tenant_id, status, fulfillment_status, payment_status, payment_method, selected_payment_method, route_source, routed_to, assigned_csr_user_id, assigned_shift_id, created_at, routed_at, accepted_at, completed_at, updated_at FROM orders WHERE id = :'order_id'::integer;"
+          echo '=== REASSIGNMENT AUDIT (read-only; no actor PII) ==='
+          query "SELECT created_at, action, actor_role, metadata->>'assignedCsrUserId' AS target_csr_id FROM audit_logs WHERE resource_type='order' AND resource_id=:'order_id' AND action IN ('ORDER_REASSIGNED','ORDER_ACCEPTED','ORDER_MARKED_READY','ORDER_COMPLETED') ORDER BY created_at;"
+          echo '=== SHIFT AT ORDER TIME (read-only) ==='
+          query "SELECT s.id AS shift_id, s.tech_id AS csr_user_id, s.status, s.box_assignment_id, s.clocked_in_at, s.clocked_out_at FROM lab_tech_shifts s JOIN orders o ON o.id=:'order_id'::integer AND o.tenant_id=s.tenant_id WHERE s.clocked_in_at <= o.created_at AND (s.clocked_out_at IS NULL OR s.clocked_out_at >= o.created_at) ORDER BY s.id;"
+          echo '=== CASH CLOSEOUT CONTEXT (read-only) ==='
+          query "SELECT entry_type, box_assignment_id, location_id, shift_id, created_at FROM cash_ledger_entries WHERE order_id=:'order_id'::integer ORDER BY created_at;"
+          echo '=== RECEIPT JOB AND DRAWER INTENT (read-only) ==='
+          query "SELECT j.id, j.job_output, j.status, j.render_format, j.printer_id, p.name AS printer_name, p.connection_type, p.supports_cash_drawer, COALESCE((j.payload_json->>'openCashDrawer')::boolean,false) AS drawer_requested, COALESCE((j.payload_json->>'drawerPulseAttempted')::boolean,false) AS drawer_pulse_attempted, COALESCE((j.payload_json->>'drawerPulseQueued')::boolean,false) AS drawer_pulse_queued, j.submission_attempts, j.printed_via, j.created_at, j.printed_at, (j.error_message IS NOT NULL OR j.failure_reason IS NOT NULL) AS dispatch_error_recorded FROM print_jobs j LEFT JOIN print_printers p ON p.id=j.printer_id AND p.tenant_id=j.tenant_id WHERE j.order_id=:'order_id'::integer ORDER BY j.created_at;"
+          echo '=== RECEIPT ATTEMPTS (read-only; no payloads) ==='
+          query "SELECT a.print_job_id, a.attempt_number, a.route_used, a.success, a.created_at, (a.error_message IS NOT NULL) AS error_recorded FROM print_job_attempts a JOIN print_jobs j ON j.id=a.print_job_id AND j.tenant_id=a.tenant_id WHERE j.order_id=:'order_id'::integer ORDER BY a.print_job_id, a.attempt_number;"
+          echo '=== API REQUEST MARKERS (read-only) ==='
+          docker logs "$api_id" --since 30d 2>&1 | grep -F "/api/orders/$ORDER_ID/reassign" || true
+          REMOTE
+
+      - name: Remove staging SSH material
+        if: ${{ always() }}
+        shell: bash
+        run: rm -f ~/.ssh/staging_audit_key ~/.ssh/known_hosts
