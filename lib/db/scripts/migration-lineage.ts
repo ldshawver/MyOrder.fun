@@ -95,6 +95,17 @@ export const historicalStagingInventory = Object.freeze({
   forwardIndices: [39, 40, 41, 42, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70],
 });
 
+// This row was applied on the verified staging lineage after its canonical
+// 0083 entry. It is not a c257 journal entry and must never be aliased to
+// c257's distinct 0084_durable_checkout_quotes migration.
+export const historicalStagingScreenPrivacy = Object.freeze({
+  appliedPosition: 56,
+  tag: "0084_screen_privacy_mode",
+  when: 1794484800000,
+  hash: "bb1f62ffa7daeac57c84ac0ea0b7a0a2f8b588279a1aff2a27bd22d33b2e12ea",
+  firstPendingJournalIndex: 58,
+});
+
 export type HistoricalStaging0047SchemaEvidence = Record<
   (typeof historicalStaging0047SchemaChecks)[number],
   boolean
@@ -119,6 +130,7 @@ export interface AppliedLineageResult {
   historicalStaging0047Recognized: boolean;
   historicalStaging0058Recognized: boolean;
   historicalStagingInventoryRecognized: boolean;
+  historicalStagingScreenPrivacyRecognized: boolean;
 }
 
 function matchesHistoricalStaging0047(
@@ -187,14 +199,23 @@ export function validateAppliedLineage(
     });
   if (hasHistoricalInventory) {
     const prefix = validateAppliedLineage(local, applied.slice(0, staging.prefixLength));
+    const privacy = historicalStagingScreenPrivacy;
+    const privacyRow = applied[privacy.appliedPosition];
+    const hasHistoricalScreenPrivacy = privacyRow !== undefined &&
+      privacyRow.id === privacy.appliedPosition + 1 &&
+      privacyRow.hash === privacy.hash && privacyRow.created_at === String(privacy.when);
     if (!prefix.historicalStaging0047Recognized || !prefix.historicalStaging0058Recognized ||
-        applied.length > staging.prefixLength + historicalRows.length + staging.forwardIndices.length) {
+        applied.length > staging.prefixLength + historicalRows.length + staging.forwardIndices.length +
+          (hasHistoricalScreenPrivacy ? 1 : 0)) {
       throw new Error("[migration-ledger] unexpected staging lineage prefix or suffix");
     }
     const appliedJournalIndices = new Set(prefix.appliedJournalIndices);
     for (const row of historicalRows) appliedJournalIndices.add(row.canonicalIndex);
     for (let position = staging.prefixLength + historicalRows.length; position < applied.length; position++) {
-      const index = staging.forwardIndices[position - staging.prefixLength - historicalRows.length];
+      if (hasHistoricalScreenPrivacy && position === privacy.appliedPosition) continue;
+      const index = hasHistoricalScreenPrivacy && position > privacy.appliedPosition
+        ? privacy.firstPendingJournalIndex + (position - privacy.appliedPosition - 1)
+        : staging.forwardIndices[position - staging.prefixLength - historicalRows.length];
       const expected = local[index];
       const actual = applied[position];
       if (!expected || actual.id <= applied[position - 1].id ||
@@ -203,7 +224,12 @@ export function validateAppliedLineage(
       }
       appliedJournalIndices.add(index);
     }
-    return { ...prefix, appliedJournalIndices, historicalStagingInventoryRecognized: true };
+    return {
+      ...prefix,
+      appliedJournalIndices,
+      historicalStagingInventoryRecognized: true,
+      historicalStagingScreenPrivacyRecognized: hasHistoricalScreenPrivacy,
+    };
   }
 
   const legacyIndices = new Set<number>();
@@ -292,5 +318,6 @@ export function validateAppliedLineage(
     historicalStaging0047Recognized,
     historicalStaging0058Recognized,
     historicalStagingInventoryRecognized: false,
+    historicalStagingScreenPrivacyRecognized: false,
   };
 }

@@ -14,8 +14,12 @@ export const historicalInventoryFingerprints = {
 };
 export function assertHistoricalInventorySchema(objects: SchemaObject[], reconciliationApplied: boolean): void {
   const expected = reconciliationApplied ? historicalInventoryFingerprints.after0077 : historicalInventoryFingerprints.before0077;
-  if (objects.length !== 308 || schemaFingerprint(objects) !== expected) {
-    throw new Error("[migration-ledger] historical staging 0064-0066 resulting schema does not match the verified snapshot");
+  const actual = schemaFingerprint(objects);
+  if (objects.length !== 308 || actual !== expected) {
+    throw new Error(
+      `[migration-ledger] historical staging 0064-0066 resulting schema does not match the verified snapshot ` +
+      `(objects=${objects.length} fingerprint=${actual})`,
+    );
   }
 }
 
