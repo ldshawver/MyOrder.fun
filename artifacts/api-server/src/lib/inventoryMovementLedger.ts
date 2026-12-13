@@ -211,6 +211,26 @@ async function updateValuationState(tx: LedgerExecutor, stateId: number, state: 
     return { preAverage, postAverage: null, extendedCost: null };
   }
   if (state.costStatus !== "known") {
+    // An unknown opening balance must not erase the cost evidence on a later
+    // supplier receipt.  known_quantity deliberately tracks only receipt-backed
+    // stock: the older physical quantity remains unvalued, while a sale can use
+    // the documented receipt quantity exactly once.
+    if (direction === "increase" && movementType === "receipt" && effectiveUnitCost != null) {
+      const updated = rows<{ averageUnitCost: unknown; extendedCost: unknown }>(await tx.execute(sql`
+        UPDATE inventory_valuation_states
+        SET cost_status = 'known',
+            known_quantity = known_quantity + ${quantity}::numeric,
+            inventory_value = round(COALESCE(inventory_value, 0) + (${quantity}::numeric * ${effectiveUnitCost}::numeric), 12),
+            average_unit_cost = round((COALESCE(inventory_value, 0) + (${quantity}::numeric * ${effectiveUnitCost}::numeric)) / NULLIF(known_quantity + ${quantity}::numeric, 0), 12),
+            last_purchase_unit_cost = ${effectiveUnitCost}::numeric,
+            last_purchase_at = now(),
+            updated_at = now()
+        WHERE id = ${stateId}
+        RETURNING average_unit_cost AS "averageUnitCost", round(${quantity}::numeric * ${effectiveUnitCost}::numeric, 12) AS "extendedCost"
+      `))[0];
+      if (!updated) throw new Error("Could not recognize receipt valuation");
+      return { preAverage, postAverage: asNullableDecimal(updated.averageUnitCost), extendedCost: asNullableDecimal(updated.extendedCost) };
+    }
     const updated = rows<{ averageUnitCost: unknown }>(await tx.execute(sql`
       UPDATE inventory_valuation_states
       SET last_purchase_unit_cost = CASE WHEN ${movementType} = 'receipt' THEN ${effectiveUnitCost}::numeric ELSE last_purchase_unit_cost END,

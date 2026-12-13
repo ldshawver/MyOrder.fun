@@ -41,6 +41,7 @@ export function PaymentReviewStatus({ order, getToken }: { order: Order; getToke
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [reason, setReason] = useState("");
+  const [pickupConfirmed, setPickupConfirmed] = useState(false);
   async function check() {
     setBusy(true); setResult(null);
     try {
@@ -64,10 +65,31 @@ export function PaymentReviewStatus({ order, getToken }: { order: Order; getToke
     } catch (error) { setResult(error instanceof Error ? error.message : "Could not record verified payment."); }
     finally { setBusy(false); }
   }
+  async function completeInventoryReview() {
+    if (!pickupConfirmed || reason.trim().length < 3) return;
+    setBusy(true); setResult(null);
+    try {
+      const token = await getToken(); if (!token) throw new Error("Please sign in again.");
+      const response = await fetch(`/api/admin/payments/paypal/orders/${order.id}/complete-inventory-review`, {
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ pickupConfirmed: true, reason: reason.trim() }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(body.error ?? "Could not complete the inventory review.");
+      setResult(body.replayed ? "Inventory review was already completed." : "Pickup confirmed. Inventory review and fulfillment are complete.");
+    } catch (error) { setResult(error instanceof Error ? error.message : "Could not complete the inventory review."); }
+    finally { setBusy(false); }
+  }
   return <div className="space-y-2">
     <button type="button" disabled={busy} className="rounded border px-3 py-2 text-sm" onClick={() => void check()}>{busy ? "Checking payment status…" : "Check PayPal status (read only)"}</button>
     <label className="block text-sm">Recovery audit reason<input value={reason} onChange={event => setReason(event.target.value)} maxLength={500} className="mt-1 w-full rounded border bg-background p-2" /></label>
     <button type="button" disabled={busy || reason.trim().length < 3} className="rounded border border-amber-500/50 px-3 py-2 text-sm" onClick={() => void recover()}>{busy ? "Recording…" : "Record verified PayPal payment"}</button>
+    {order.paymentStatus === "paid" && <fieldset className="space-y-2 rounded border border-emerald-500/40 p-3" aria-label="Complete inventory review">
+      <legend className="text-sm font-semibold">Complete inventory review</legend>
+      <p className="text-xs">Use only after pickup actually occurred. This records the missing reservation-backed stock sale once and completes fulfillment; it never charges PayPal again.</p>
+      <label className="flex items-start gap-2 text-sm"><input type="checkbox" checked={pickupConfirmed} onChange={event => setPickupConfirmed(event.target.checked)} />I explicitly confirm the customer has picked up this order.</label>
+      <button type="button" disabled={busy || !pickupConfirmed || reason.trim().length < 3} className="rounded border border-emerald-500/50 px-3 py-2 text-sm" onClick={() => void completeInventoryReview()}>{busy ? "Completing…" : "Confirm pickup and complete inventory review"}</button>
+    </fieldset>}
     {result && <p role="status" className="text-sm">{result}</p>}
   </div>;
 }

@@ -15,6 +15,7 @@ const suite = url || process.env.MYORDER_REQUIRE_SHARED_STOCK_POSTGRES === "1" ?
 suite("shared-stock reservations and closeout (PostgreSQL 16)", () => {
   let model: typeof import("@workspace/db");
   let reservations: typeof import("../../lib/inventoryReservations");
+  let ledger: typeof import("../../lib/inventoryMovementLedger");
 
   beforeAll(async () => {
     const parsed = new URL(url!);
@@ -25,6 +26,7 @@ suite("shared-stock reservations and closeout (PostgreSQL 16)", () => {
     process.env.DB_SSL = "false";
     model = await import("@workspace/db");
     reservations = await import("../../lib/inventoryReservations");
+    ledger = await import("../../lib/inventoryMovementLedger");
     const version = await model.pool.query<{ version: number }>("SELECT current_setting('server_version_num')::int AS version");
     expect(version.rows[0]!.version).toBeGreaterThanOrEqual(160000);
     expect(version.rows[0]!.version).toBeLessThan(170000);
@@ -84,5 +86,26 @@ suite("shared-stock reservations and closeout (PostgreSQL 16)", () => {
     expect((await model.pool.query("SELECT quantity_on_hand::text AS q FROM inventory_balances WHERE tenant_id=$1 AND product_id=$2", [f.tenant.id, f.product.id])).rows[0]!.q).toBe("440.000000");
     expect((await model.pool.query("SELECT status FROM inventory_reservations WHERE order_id=$1", [order.row.id])).rows).toEqual([{ status: "reserved" }]);
     expect((await model.pool.query("SELECT count(*)::int AS n FROM inventory_movements WHERE order_id=$1", [order.row.id])).rows[0]!.n).toBe(0);
+  });
+
+  it("uses a costed receipt for closeout without assigning a cost to older unknown stock", async () => {
+    const f = await fixture("440");
+    await model.pool.query("UPDATE inventory_valuation_states SET cost_status='unknown_baseline', known_quantity=0, average_unit_cost=NULL, inventory_value=NULL WHERE tenant_id=$1 AND catalog_item_id=$2", [f.tenant.id, f.product.id]);
+    const actor = { id: f.actor.id, email: f.actor.email, role: "admin" };
+    await model.db.transaction(tx => ledger.postInventoryReceipt(tx, {
+      tenantId: f.tenant.id, actor, entityType: "catalog", itemId: f.product.id, locationId: f.location.id,
+      quantity: "336", unitCost: "3.24", reference: "documented 336 g receipt", idempotencyKey: `receipt-${f.product.id}`,
+    }));
+    const valuation = await model.pool.query("SELECT known_quantity::text AS q, average_unit_cost::text AS cost, inventory_value::text AS value FROM inventory_valuation_states WHERE tenant_id=$1 AND catalog_item_id=$2", [f.tenant.id, f.product.id]);
+    expect(valuation.rows[0]).toEqual({ q: "336.000000000000", cost: "3.240000000000", value: "1088.640000000000" });
+    expect((await model.pool.query("SELECT quantity_on_hand::text AS q FROM inventory_balances WHERE tenant_id=$1 AND product_id=$2", [f.tenant.id, f.product.id])).rows[0]!.q).toBe("776.000000");
+
+    const order = await f.order();
+    await model.db.transaction(tx => reservations.reserveCheckoutInventoryByOrderType(tx, f.tenant.id, order.row.id, f.product.id, "3.5", "ONLINE", order.item.id, "PER_LOCATION"));
+    await model.db.transaction(tx => reservations.confirmInventoryReservationsForOrder(tx, f.tenant.id, order.row.id, actor));
+    await model.db.transaction(tx => reservations.confirmInventoryReservationsForOrder(tx, f.tenant.id, order.row.id, actor));
+    expect((await model.pool.query("SELECT known_quantity::text AS q FROM inventory_valuation_states WHERE tenant_id=$1 AND catalog_item_id=$2", [f.tenant.id, f.product.id])).rows[0]!.q).toBe("332.500000000000");
+    expect((await model.pool.query("SELECT quantity_on_hand::text AS q FROM inventory_balances WHERE tenant_id=$1 AND product_id=$2", [f.tenant.id, f.product.id])).rows[0]!.q).toBe("772.500000");
+    expect((await model.pool.query("SELECT count(*)::int AS n FROM inventory_movements WHERE order_id=$1 AND movement_type='sale'", [order.row.id])).rows[0]!.n).toBe(1);
   });
 });

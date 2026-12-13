@@ -51,10 +51,13 @@ export type PaymentTransaction = Parameters<Parameters<typeof db.transaction>[0]
 export async function ensurePaidOrderInventoryReserved(tx: PaymentTransaction, order: typeof ordersTable.$inferSelect): Promise<void> {
   const items = await tx.select().from(orderItemsTable).where(eq(orderItemsTable.orderId, order.id));
   for (const item of items) {
-    const reservationItemId = item.inventoryItemId == null ? null : item.id;
     const consumed = rows<{ id: number }>(await tx.execute(sql`
       SELECT id FROM inventory_reservations WHERE order_id = ${order.id}
-        AND (order_item_id = ${item.id} OR (${reservationItemId === null} AND order_item_id IS NULL AND catalog_item_id = ${item.catalogItemId}))
+        -- Older reservations may be order-item scoped even when the current
+        -- catalogue item no longer has an inventory_item_id.  Treat either
+        -- durable identity as the same consumed hold; otherwise recovery can
+        -- create a second reservation and sale for one order item.
+        AND (order_item_id = ${item.id} OR (order_item_id IS NULL AND catalog_item_id = ${item.catalogItemId}))
         AND status = 'confirmed' LIMIT 1
     `));
     if (consumed.length) continue;
@@ -90,7 +93,10 @@ export async function ensurePaidOrderInventoryReserved(tx: PaymentTransaction, o
     const inventoryCatalogItemId = snapshot?.inventoryCatalogItemId ?? legacySource?.catalogItemId ?? item.catalogItemId;
     const physicalQuantity = item.inventoryQuantitySnapshot ?? quantityText(quantityUnits(String(item.quantity)));
     const reservations = await reserveCheckoutInventoryByOrderType(tx, order.tenantId, order.id,
-      inventoryCatalogItemId, physicalQuantity, orderTypeForPaidDeduction(order), reservationItemId ?? undefined,
+      // Order-item identity, unlike the mutable inventory-item reference, is
+      // always durable.  Keep retry reservations scoped to it so a recovered
+      // legacy item cannot acquire a second anonymous hold.
+      inventoryCatalogItemId, physicalQuantity, orderTypeForPaidDeduction(order), item.id,
       (snapshot?.locationEvaluation ?? legacySource?.locationEvaluation) === "PER_LOCATION" ? "PER_LOCATION" : "COMBINED_LOCATIONS");
     if (!reservations) throw new PaymentInventoryError(item.catalogItemId);
     await tx.update(orderItemsTable).set({ inventoryDeductions: reservations }).where(eq(orderItemsTable.id, item.id));
