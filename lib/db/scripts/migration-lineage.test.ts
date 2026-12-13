@@ -7,6 +7,7 @@ import {
   historicalStaging0047,
   historicalStaging0058,
   historicalStagingInventory,
+  historicalStagingScreenPrivacy,
   validateAppliedLineage,
 } from "./migration-lineage.js";
 
@@ -44,6 +45,31 @@ test("exact historical staging lineage and ordered forward continuation", () => 
     assert.equal(validateAppliedLineage(local, continued).historicalStagingInventoryRecognized, true);
   }
   assert.equal(validateAppliedLineage(local, continued).appliedJournalIndices.size, local.length);
+});
+
+test("recognizes only the verified legacy screen-privacy row and leaves durable quotes pending", () => {
+  const beforePrivacy = [
+    ...staging,
+    ...historicalStagingInventory.forwardIndices.slice(0, 16).map((index, offset) => ({
+      id: staging.length + offset + 1,
+      hash: local[index].hash,
+      created_at: String(local[index].when),
+    })),
+  ];
+  assert.equal(beforePrivacy.length, historicalStagingScreenPrivacy.appliedPosition);
+  const applied = [...beforePrivacy, {
+    id: historicalStagingScreenPrivacy.appliedPosition + 1,
+    hash: historicalStagingScreenPrivacy.hash,
+    created_at: String(historicalStagingScreenPrivacy.when),
+  }];
+  const verified = validateAppliedLineage(local, applied);
+  assert.equal(verified.historicalStagingScreenPrivacyRecognized, true);
+  assert.equal(verified.appliedJournalIndices.has(historicalStagingScreenPrivacy.firstPendingJournalIndex), false);
+  assert.equal(local[historicalStagingScreenPrivacy.firstPendingJournalIndex].tag, "0084_durable_checkout_quotes");
+  assert.throws(() => validateAppliedLineage(local, [...beforePrivacy, { ...applied.at(-1)!, hash: "0".repeat(64) }]));
+  assert.throws(() => validateAppliedLineage(local, [...beforePrivacy, { ...applied.at(-1)!, created_at: String(historicalStagingScreenPrivacy.when + 1) }]));
+  const canonical = [...beforePrivacy, { id: historicalStagingScreenPrivacy.appliedPosition + 1, hash: local[58].hash, created_at: String(local[58].when) }];
+  assert.equal(validateAppliedLineage(local, canonical).historicalStagingScreenPrivacyRecognized, false);
 });
 
 test("unknown, missing, reordered and fabricated historical rows fail", () => {

@@ -12,6 +12,7 @@ import {
   historicalStaging0047,
   historicalStaging0058,
   historicalStagingInventory,
+  historicalStagingScreenPrivacy,
   type HistoricalStaging0047SchemaEvidence,
   legacyDev0038,
   validateAppliedLineage,
@@ -309,8 +310,89 @@ async function validateAppliedPrefix(local: LocalMigration[]): Promise<void> {
       historicalStaging0047Recognized,
       historicalStaging0058Recognized,
       historicalStagingInventoryRecognized,
+      historicalStagingScreenPrivacyRecognized,
     } = validateAppliedLineage(local, applied);
     await validateCandidateTailSchema(client, appliedJournalIndices);
+
+    if (historicalStagingScreenPrivacyRecognized) {
+      const privacy = await client.query<{ healthy: boolean }>(`
+        SELECT
+          EXISTS (
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='admin_settings'
+              AND column_name='screen_privacy_mode' AND udt_name='text'
+              AND is_nullable='NO' AND column_default LIKE '%off%'
+          )
+          AND EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conrelid='public.admin_settings'::regclass
+              AND conname='admin_settings_screen_privacy_mode_check'
+              AND contype='c' AND convalidated
+              AND pg_get_constraintdef(oid, true) LIKE '%screen_privacy_mode%'
+              AND pg_get_constraintdef(oid, true) LIKE '%off%'
+              AND pg_get_constraintdef(oid, true) LIKE '%sensitive%'
+              AND pg_get_constraintdef(oid, true) LIKE '%all%'
+          ) AS healthy
+      `);
+      if (privacy.rows[0]?.healthy !== true) {
+        fail("historical staging 0084_screen_privacy_mode schema is absent or partial");
+      }
+      console.log(
+        `[migration-ledger] HISTORICAL-LINEAGE ${historicalStagingScreenPrivacy.tag} ` +
+        `sha256=${historicalStagingScreenPrivacy.hash} ledger_mutated=false`,
+      );
+    }
+
+    // The verified 57-row staging snapshot also contains the historical
+    // shared-stock reconciliation effects. They have no c257 journal alias,
+    // so require their exact schema before projecting them out of the frozen
+    // 0064–0066 fingerprint below.
+    const projectVerifiedSharedStock = historicalStagingScreenPrivacyRecognized;
+    if (projectVerifiedSharedStock) {
+      const sharedStock = await client.query<{ healthy: boolean }>(`
+        SELECT
+          (SELECT count(*) FROM information_schema.columns WHERE table_schema='public'
+            AND ((table_name='catalogue_options' AND column_name='base_units_per_variant' AND udt_name='numeric' AND is_nullable='YES' AND column_default IS NULL)
+              OR (table_name='catalogue_options' AND column_name='is_base_variant' AND udt_name='bool' AND is_nullable='NO' AND column_default='false')
+              OR (table_name='catalogue_products' AND column_name='base_unit' AND udt_name='text' AND is_nullable='NO' AND column_default='''each''::text')
+              OR (table_name='catalogue_products' AND column_name='cost_per_base_unit' AND udt_name='numeric' AND is_nullable='YES' AND column_default IS NULL)
+              OR (table_name='inventory_reservations' AND column_name='variant_id' AND udt_name='int4' AND is_nullable='YES' AND column_default IS NULL))) = 5
+          AND (SELECT count(*) FROM pg_constraint WHERE conname IN (
+            'catalogue_options_base_units_positive',
+            'catalogue_products_cost_per_base_unit_nonnegative',
+            'inventory_reservations_variant_id_fkey'
+          ) AND convalidated) = 3
+          AND EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+            WHERE c.relname='catalogue_options_one_base_variant_per_product' AND i.indisunique AND i.indisvalid AND i.indisready)
+          AND EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+            WHERE c.relname='inventory_reservations_variant_location_active_idx' AND NOT i.indisunique AND i.indisvalid AND i.indisready) AS healthy
+      `);
+      if (sharedStock.rows[0]?.healthy !== true) {
+        fail("verified staging shared-stock schema is absent or partial");
+      }
+    }
+
+    if (appliedJournalIndices.has(historicalStagingScreenPrivacy.firstPendingJournalIndex)) {
+      const durableQuotes = await client.query<{ healthy: boolean }>(`
+        SELECT
+          to_regclass('public.checkout_quotes') IS NOT NULL
+          AND (SELECT count(*) FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='checkout_quotes'
+              AND column_name IN ('id','tenant_id','customer_id','cart_fingerprint','location_id',
+                'tax_configuration_id','quote_snapshot','status','expires_at','consumed_at','created_at')) = 11
+          AND EXISTS (SELECT 1 FROM pg_constraint
+            WHERE conrelid='public.checkout_quotes'::regclass
+              AND conname='checkout_quotes_status_check' AND contype='c' AND convalidated
+              AND pg_get_constraintdef(oid, true) LIKE '%quoted%'
+              AND pg_get_constraintdef(oid, true) LIKE '%consumed%')
+          AND EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+            WHERE c.relname='checkout_quotes_checkout_lookup_idx'
+              AND i.indisvalid AND i.indisready) AS healthy
+      `);
+      if (durableQuotes.rows[0]?.healthy !== true) {
+        fail("0084_durable_checkout_quotes schema is absent or partial");
+      }
+    }
 
     if (historicalStagingInventoryRecognized) {
       // This is the verified result of historical staging 0064-0066. Compare
@@ -330,14 +412,35 @@ async function validateAppliedPrefix(local: LocalMigration[]): Promise<void> {
           UNION ALL SELECT 'column', table_name||'.'||column_name,
             ordinal_position||'|'||udt_name||'|'||is_nullable||'|'||COALESCE(column_default,'<none>')
             FROM information_schema.columns WHERE table_schema='public' AND table_name IN (SELECT name FROM affected)
-              AND NOT (${appliedJournalIndices.has(49) ? "(table_name='catalogue_options' AND column_name='option_values') OR (table_name='catalog_items' AND column_name='barcode') OR (table_name='order_items' AND column_name='variant_snapshot')" : "false"})
+              AND NOT (${[
+                appliedJournalIndices.has(49) && "(table_name='catalogue_options' AND column_name='option_values')",
+                appliedJournalIndices.has(49) && "(table_name='catalog_items' AND column_name='barcode')",
+                appliedJournalIndices.has(49) && "(table_name='order_items' AND column_name='variant_snapshot')",
+                // 0080 adds closeout-commission snapshots after the historical
+                // 0064–0066 schema. Exclude only its verified additive fields
+                // when projecting that frozen historical fingerprint.
+                appliedJournalIndices.has(54) && "(table_name='catalog_items' AND column_name='commission_eligibility')",
+                appliedJournalIndices.has(54) && "(table_name='order_items' AND column_name IN ('commission_eligibility_snapshot','commission_gross_amount','commission_discount_amount'))",
+                projectVerifiedSharedStock && "(table_name='catalogue_options' AND column_name IN ('base_units_per_variant','is_base_variant'))",
+                projectVerifiedSharedStock && "(table_name='catalogue_products' AND column_name IN ('base_unit','cost_per_base_unit'))",
+                projectVerifiedSharedStock && "(table_name='inventory_reservations' AND column_name='variant_id')",
+                appliedJournalIndices.has(59) && "(table_name='order_items' AND column_name='fulfillment_group_id')",
+              ].filter(Boolean).join(" OR ") || "false"})
           UNION ALL SELECT 'constraint', c.relname||'.'||k.conname, pg_get_constraintdef(k.oid,true)
             FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE n.nspname='public' AND c.relname IN (SELECT name FROM affected)
-              AND (${appliedJournalIndices.has(49) ? "k.conname NOT IN ('catalogue_options_option_values_object','catalogue_options_product_values_unique')" : "true"})
+              AND (${[
+                appliedJournalIndices.has(49) && "k.conname NOT IN ('catalogue_options_option_values_object','catalogue_options_product_values_unique')",
+                appliedJournalIndices.has(54) && "k.conname NOT IN ('catalog_items_commission_eligibility_check','order_items_commission_amounts_check','order_items_commission_eligibility_snapshot_check')",
+                projectVerifiedSharedStock && "k.conname NOT IN ('catalogue_options_base_units_positive','catalogue_products_cost_per_base_unit_nonnegative','inventory_reservations_variant_id_fkey')",
+                appliedJournalIndices.has(59) && "k.conname <> 'order_items_fulfillment_group_order_fk'",
+              ].filter(Boolean).join(" AND ") || "true"})
           UNION ALL SELECT 'index', tablename||'.'||indexname, indexdef
             FROM pg_indexes WHERE schemaname='public' AND tablename IN (SELECT name FROM affected)
-              AND (${appliedJournalIndices.has(49) ? "indexname NOT IN ('catalogue_options_product_values_unique','catalog_items_tenant_woo_variation_unique','catalog_items_tenant_sku_ci_unique')" : "true"})
+              AND (${[
+                appliedJournalIndices.has(49) && "indexname NOT IN ('catalogue_options_product_values_unique','catalog_items_tenant_woo_variation_unique','catalog_items_tenant_sku_ci_unique')",
+                projectVerifiedSharedStock && "indexname NOT IN ('catalogue_options_one_base_variant_per_product','inventory_reservations_variant_location_active_idx')",
+              ].filter(Boolean).join(" AND ") || "true"})
           UNION ALL SELECT 'trigger', c.relname||'.'||t.tgname, pg_get_triggerdef(t.oid,true)
             FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
             WHERE n.nspname='public' AND c.relname IN (SELECT name FROM affected) AND NOT t.tgisinternal

@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import pg from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { readMigrationFiles } from "drizzle-orm/migrator";
-import { historicalStagingInventory, validateAppliedLineage } from "./migration-lineage.js";
+import { historicalStagingInventory, historicalStagingScreenPrivacy, validateAppliedLineage } from "./migration-lineage.js";
 
 const migrationsFolder = resolve(import.meta.dirname, "..", "drizzle");
 const journal = JSON.parse(readFileSync(resolve(migrationsFolder, "meta/_journal.json"), "utf8"));
@@ -44,7 +44,12 @@ async function main(): Promise<void> {
     if (result.historicalStagingInventoryRecognized) {
       const forward = historicalStagingInventory.forwardIndices;
       const completed = applied.length - 40;
-      if (JSON.stringify(pendingIndices) !== JSON.stringify(forward.slice(completed))) {
+      const expectedPending = result.historicalStagingScreenPrivacyRecognized
+        ? Array.from({ length: local.length - historicalStagingScreenPrivacy.firstPendingJournalIndex },
+          (_, offset) => historicalStagingScreenPrivacy.firstPendingJournalIndex + offset)
+          .slice(applied.length - (historicalStagingScreenPrivacy.appliedPosition + 1))
+        : forward.slice(completed);
+      if (JSON.stringify(pendingIndices) !== JSON.stringify(expectedPending)) {
         throw new Error("[migration] unexpected historical staging pending sequence");
       }
     } else {
@@ -68,6 +73,13 @@ async function main(): Promise<void> {
         after.length !== applied.length + pendingIndices.length) {
       throw new Error("[migration] ledger changed unexpectedly");
     }
+    // Re-run the guarded validator against the upgraded schema while the same
+    // deployment lock is still held. This proves that the legacy privacy
+    // schema remains intact and that durable checkout quotes were actually
+    // installed rather than merely entered in the ledger.
+    execFileSync(process.execPath, ["--import", "tsx", resolve(import.meta.dirname, "validate-migration-ledger.ts")], {
+      cwd: resolve(import.meta.dirname, ".."), env: process.env, stdio: "inherit",
+    });
     console.log(`[migration] success ledger=${after.length} applied=${pendingIndices.length}`);
   } finally {
     if (locked) {
