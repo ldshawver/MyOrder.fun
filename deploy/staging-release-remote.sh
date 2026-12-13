@@ -63,7 +63,25 @@ mkdir -p -- "$WORKTREES_ROOT"
 [ "$(realpath -- "$WORKTREES_ROOT")" = "$WORKTREES_ROOT" ] && [ -O "$WORKTREES_ROOT" ] || fail "Staging worktree directory must be owned by the deployment user and use its canonical path"
 [ ! -L "$WT" ] || fail "Refusing a symlinked release worktree"
 if [ -e "$WT" ]; then
-  git -C "$SOURCE_REPO" worktree list --porcelain | grep -qxF "worktree $WT" || fail "Existing $WT is not a registered worktree of the staging source repository"
+  if git -C "$SOURCE_REPO" worktree list --porcelain | grep -qxF "worktree $WT"; then
+    # Repair only registered metadata. The repaired worktree is still required
+    # to prove the exact commit/tree and a clean status below.
+    if ! git -C "$WT" rev-parse --git-dir >/dev/null 2>&1; then
+      git -C "$SOURCE_REPO" worktree repair "$WT" >/dev/null 2>&1 || fail "Registered staging worktree metadata could not be repaired"
+      git -C "$WT" rev-parse --git-dir >/dev/null 2>&1 || fail "Registered staging worktree remains unreadable after repair"
+      echo "STAGING_WORKTREE_METADATA_REPAIRED=${SHA:0:12}"
+    fi
+  else
+    # An unregistered path cannot be an active release worktree for this
+    # repository. Still reject it if an active process references the exact
+    # path, and preserve it by moving—not deleting—it under this owned root.
+    pgrep -f -- "$WT" >/dev/null 2>&1 && fail "Unregistered staging worktree is referenced by an active process"
+    quarantine="$WORKTREES_ROOT/quarantine/staging-release-${SHA:0:12}-$(date -u +%Y%m%dT%H%M%SZ)"
+    mkdir -p -- "$WORKTREES_ROOT/quarantine"
+    [ "$(realpath -- "$WORKTREES_ROOT/quarantine")" = "$WORKTREES_ROOT/quarantine" ] && [ -O "$WORKTREES_ROOT/quarantine" ] || fail "Staging quarantine directory is not safe"
+    mv -- "$WT" "$quarantine" || fail "Could not quarantine unregistered staging worktree"
+    echo "STAGING_WORKTREE_QUARANTINED=${SHA:0:12}"
+  fi
 else
   git -C "$SOURCE_REPO" worktree add --quiet --detach "$WT" "$SHA"
 fi

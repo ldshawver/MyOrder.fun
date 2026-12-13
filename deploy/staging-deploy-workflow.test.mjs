@@ -72,6 +72,15 @@ test("host script only drives the staging guard and refuses production paths", (
   assert.match(remote, /unset [^\n]*PRODUCTION_DEPLOY_CONFIRMATION/);
 });
 
+test("staging worktree recovery repairs only registered metadata or quarantines an inactive orphan", () => {
+  assert.match(remote, /git -C "\$SOURCE_REPO" worktree list --porcelain/);
+  assert.match(remote, /git -C "\$SOURCE_REPO" worktree repair "\$WT"/);
+  assert.match(remote, /pgrep -f -- "\$WT"/);
+  assert.match(remote, /mv -- "\$WT" "\$quarantine"/);
+  assert.match(remote, /STAGING_WORKTREE_QUARANTINED=/);
+  assert.doesNotMatch(remote, /\brm\s+-rf\b/);
+});
+
 test("verifies staging origin health and exact release identity before checking public Access", () => {
   assert.match(remote, /j\.status==="ok"&&j\.sha===process\.argv\[1\]/);
   const originHealth = remote.indexOf('j.status==="ok"&&j.sha===process.argv[1]');
