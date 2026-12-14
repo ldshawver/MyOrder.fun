@@ -62,6 +62,16 @@ WT="$WORKTREES_ROOT/staging-release-${SHA:0:12}"
 mkdir -p -- "$WORKTREES_ROOT"
 [ "$(realpath -- "$WORKTREES_ROOT")" = "$WORKTREES_ROOT" ] && [ -O "$WORKTREES_ROOT" ] || fail "Staging worktree directory must be owned by the deployment user and use its canonical path"
 [ ! -L "$WT" ] || fail "Refusing a symlinked release worktree"
+active_container_uses_worktree() {
+  local container path
+  while IFS= read -r container; do
+    [ -n "$container" ] || continue
+    while IFS= read -r path; do
+      [ "$path" = "$WT" ] || [[ "$path" == "$WT/"* ]] && return 0
+    done < <(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}{{with index .Config.Labels "com.docker.compose.project.working_dir"}}{{println .}}{{end}}' "$container" 2>/dev/null)
+  done < <(docker ps -q)
+  return 1
+}
 if [ -e "$WT" ]; then
   if git -C "$SOURCE_REPO" worktree list --porcelain | grep -qxF "worktree $WT"; then
     # Repair only registered metadata. The repaired worktree is still required
@@ -76,6 +86,7 @@ if [ -e "$WT" ]; then
     # repository. Still reject it if an active process references the exact
     # path, and preserve it by moving—not deleting—it under this owned root.
     pgrep -f -- "$WT" >/dev/null 2>&1 && fail "Unregistered staging worktree is referenced by an active process"
+    active_container_uses_worktree && fail "Unregistered staging worktree is used by an active container"
     quarantine="$WORKTREES_ROOT/quarantine/staging-release-${SHA:0:12}-$(date -u +%Y%m%dT%H%M%SZ)"
     mkdir -p -- "$WORKTREES_ROOT/quarantine"
     [ "$(realpath -- "$WORKTREES_ROOT/quarantine")" = "$WORKTREES_ROOT/quarantine" ] && [ -O "$WORKTREES_ROOT/quarantine" ] || fail "Staging quarantine directory is not safe"

@@ -65,7 +65,9 @@ test("synthetic bootstrap is confirmation-gated and only drives the staging guar
 test("host script only drives the staging guard and refuses production paths", () => {
   const nodeCalls = remote.match(/node deploy\/safe-compose\.mjs[^\n]*/g) ?? [];
   assert.deepEqual(nodeCalls, ['node deploy/safe-compose.mjs staging "$@"; }']);
-  assert.doesNotMatch(remote, /\bdocker\b|\bpsql\b|safe-compose\.mjs production/);
+  assert.doesNotMatch(remote, /\bpsql\b|safe-compose\.mjs production/);
+  assert.match(remote, /docker ps -q/);
+  assert.match(remote, /docker inspect -f/);
   assert.match(remote, /\/opt\/alavont\|\/opt\/alavont\/\*\) fail "Refusing to use the production checkout"/);
   assert.match(remote, /case "\$mode" in 600\|400\)/);
   assert.match(remote, /export DEPLOY_SHA="\$SHA" DEPLOY_TREE="\$TREE" MYORDER_STAGING_ENV_FILE="\$ENV_FILE" MYORDER_STAGING_RELEASE_MODE="verified-release"/);
@@ -76,6 +78,7 @@ test("staging worktree recovery repairs only registered metadata or quarantines 
   assert.match(remote, /git -C "\$SOURCE_REPO" worktree list --porcelain/);
   assert.match(remote, /git -C "\$SOURCE_REPO" worktree repair "\$WT"/);
   assert.match(remote, /pgrep -f -- "\$WT"/);
+  assert.match(remote, /active_container_uses_worktree/);
   assert.match(remote, /mv -- "\$WT" "\$quarantine"/);
   assert.match(remote, /STAGING_WORKTREE_QUARANTINED=/);
   assert.doesNotMatch(remote, /\brm\s+-rf\b/);
