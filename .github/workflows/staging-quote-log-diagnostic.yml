@@ -11,12 +11,8 @@ on:
         description: Expected full staging API SHA
         required: true
         type: string
-      start_utc:
-        description: Inclusive UTC RFC3339 timestamp, to seconds
-        required: true
-        type: string
-      end_utc:
-        description: Exclusive UTC RFC3339 timestamp, to seconds
+      event_utc:
+        description: Exact event UTC RFC3339 timestamp, to seconds
         required: true
         type: string
 
@@ -38,8 +34,7 @@ jobs:
     env:
       REQUEST_ID: ${{ inputs.request_id }}
       EXPECTED_API_SHA: ${{ inputs.expected_api_sha }}
-      START_UTC: ${{ inputs.start_utc }}
-      END_UTC: ${{ inputs.end_utc }}
+      EVENT_UTC: ${{ inputs.event_utc }}
       STAGING_VPS_TAILSCALE_HOST: ${{ vars.STAGING_VPS_TAILSCALE_HOST }}
       STAGING_VPS_USER: ${{ vars.STAGING_VPS_USER }}
       STAGING_VPS_PORT: ${{ vars.STAGING_VPS_PORT || '22' }}
@@ -56,8 +51,7 @@ jobs:
           set -euo pipefail
           [[ "$REQUEST_ID" =~ ^checkout-quote-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]
           [[ "$EXPECTED_API_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$START_UTC" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
-          [[ "$END_UTC" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
+          [[ "$EVENT_UTC" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]
           for name in STAGING_TS_OAUTH_CLIENT_ID STAGING_TS_OAUTH_SECRET STAGING_VPS_TAILSCALE_HOST STAGING_VPS_USER STAGING_VPS_SSH_KEY STAGING_VPS_KNOWN_HOSTS STAGING_VPS_HOST_KEY_ALIAS; do
             [ -n "${!name:-}" ] || { echo "::error::Missing protected staging setting: $name"; exit 1; }
           done
@@ -99,9 +93,9 @@ jobs:
           ssh -i "$HOME/.ssh/staging_quote_diagnostic_key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o "HostKeyAlias=${STAGING_VPS_HOST_KEY_ALIAS}" -o ConnectTimeout=20 -p "$STAGING_VPS_PORT" \
             "${STAGING_VPS_USER}@${STAGING_VPS_TAILSCALE_HOST}" \
-            "bash -s -- '$REQUEST_ID' '$EXPECTED_API_SHA' '$START_UTC' '$END_UTC'" \
+            "bash -s -- '$REQUEST_ID' '$EXPECTED_API_SHA' '$EVENT_UTC'" \
             < deploy/staging-quote-log-diagnostic-remote.sh | tee diagnostic.log
-          grep -Eq '^STAGING_QUOTE_LOG_RESULT=build=[0-9a-f]{40} tenantId=[1-9][0-9]* category=(tax_configuration|server_pricing|pickup_validation|quote_unavailable)$' diagnostic.log
+          grep -Eq '^(STAGING_QUOTE_LOG_RESULT=build=[0-9a-f]{40} tenantId=[1-9][0-9]* category=(tax_configuration|server_pricing|pickup_validation|quote_unavailable)|STAGING_QUOTE_LOG_UNRECOVERABLE=build=[0-9a-f]{40} reason=(no_retained_api_container|no_retained_api_container_for_event|matching_event_missing_from_retained_window|centralized_log_reader_not_approved|retained_container_logs_do_not_cover_event))$' diagnostic.log
 
       - name: Remove staging SSH material
         if: ${{ always() }}
