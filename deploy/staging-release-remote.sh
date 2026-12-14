@@ -92,6 +92,7 @@ if [ -e "$WT" ]; then
     [ "$(realpath -- "$WORKTREES_ROOT/quarantine")" = "$WORKTREES_ROOT/quarantine" ] && [ -O "$WORKTREES_ROOT/quarantine" ] || fail "Staging quarantine directory is not safe"
     mv -- "$WT" "$quarantine" || fail "Could not quarantine unregistered staging worktree"
     echo "STAGING_WORKTREE_QUARANTINED=${SHA:0:12}"
+    git -C "$SOURCE_REPO" worktree add --quiet --detach "$WT" "$SHA"
   fi
 else
   git -C "$SOURCE_REPO" worktree add --quiet --detach "$WT" "$SHA"
