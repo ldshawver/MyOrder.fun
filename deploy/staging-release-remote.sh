@@ -62,6 +62,15 @@ WT="$WORKTREES_ROOT/staging-release-${SHA:0:12}"
 mkdir -p -- "$WORKTREES_ROOT"
 [ "$(realpath -- "$WORKTREES_ROOT")" = "$WORKTREES_ROOT" ] && [ -O "$WORKTREES_ROOT" ] || fail "Staging worktree directory must be owned by the deployment user and use its canonical path"
 [ ! -L "$WT" ] || fail "Refusing a symlinked release worktree"
+registered_worktree_is_unlocked() {
+  git -C "$SOURCE_REPO" worktree list --porcelain | awk -v wanted="$WT" '
+    $0 == "worktree " wanted { found=1; next }
+    found && $0 == "locked" { locked=1 }
+    found && /^worktree / { exit }
+    found && NF == 0 { exit }
+    END { exit found && !locked ? 0 : 1 }
+  '
+}
 active_container_uses_worktree() {
   local container path
   while IFS= read -r container; do
@@ -95,7 +104,16 @@ if [ -e "$WT" ]; then
     git -C "$SOURCE_REPO" worktree add --quiet --detach "$WT" "$SHA"
   fi
 else
-  git -C "$SOURCE_REPO" worktree add --quiet --detach "$WT" "$SHA"
+  if git -C "$SOURCE_REPO" worktree list --porcelain | grep -qxF "worktree $WT"; then
+    registered_worktree_is_unlocked || fail "Missing staging worktree has a locked or unreadable registration"
+    pgrep -f -- "$WT" >/dev/null 2>&1 && fail "Missing staging worktree is referenced by an active process"
+    active_container_uses_worktree && fail "Missing staging worktree is used by an active container"
+    git -C "$SOURCE_REPO" worktree repair "$WT" >/dev/null 2>&1 || fail "Missing staging worktree metadata could not be repaired"
+    git -C "$SOURCE_REPO" worktree add --quiet --force --detach "$WT" "$SHA" || fail "Could not recreate missing registered staging worktree"
+    echo "STAGING_WORKTREE_RECREATED=${SHA:0:12}"
+  else
+    git -C "$SOURCE_REPO" worktree add --quiet --detach "$WT" "$SHA"
+  fi
 fi
 cd "$WT"
 [ "$(git rev-parse HEAD)" = "$SHA" ] || fail "Release worktree HEAD is not the release commit"
