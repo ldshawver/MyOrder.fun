@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -36,7 +36,12 @@ if(args[0]==='ps') {
   process.stdout.write(c.stdout??'');process.stderr.write(c.stderr??'');process.exitCode=c.logExit??0;
 } else process.exit(95);
 `, { mode: 0o700 });
-    const result = spawnSync("bash", [script, ...args], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, FIXTURE: join(dir, "fixture.json"), CALLS: join(dir, "calls.jsonl") }, encoding: "utf8", timeout: 15000 });
+    const home = join(dir, "home");
+    if (extra.nodeViaNvm) {
+      const bin = join(home, ".nvm/versions/node/v22.0.0/bin");
+      mkdirSync(bin, { recursive: true }); symlinkSync(process.execPath, join(bin, "node"));
+    }
+    const result = spawnSync("/bin/bash", [script, ...args], { env: { ...process.env, ...(extra.nodeViaNvm ? { HOME: home } : {}), PATH: extra.nodeViaNvm ? dir : `${dir}:${process.env.PATH}`, FIXTURE: join(dir, "fixture.json"), CALLS: join(dir, "calls.jsonl") }, encoding: "utf8", timeout: 15000 });
     assert.ifError(result.error);
     assert.ok(!(result.stdout + result.stderr).includes(secret), "Raw log data escaped the host-side filter");
     let calls = [];
@@ -47,6 +52,9 @@ if(args[0]==='ps') {
 }
 
 const match = `STAGING_QUOTE_LOG_RESULT=build=${sha} tenantId=7 category=server_pricing\n`;
+test("resolves an existing user nvm Node in a non-interactive SSH path", () => {
+  const r = run({ nodeViaNvm: true }); assert.equal(r.status, 0, r.stderr); assert.equal(r.stdout, match);
+});
 function reason(result, name) {
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, `STAGING_QUOTE_LOG_UNRECOVERABLE=build=${sha} reason=${name}\n`);

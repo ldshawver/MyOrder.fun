@@ -10,6 +10,20 @@ fail() { echo "::error::$*" >&2; exit 1; }
 unrecoverable() { printf 'STAGING_QUOTE_LOG_UNRECOVERABLE=build=%s reason=%s\n' "$EXPECTED_SHA" "$1"; exit 0; }
 epoch() { node -e 'const n=Date.parse(process.argv[1]); if(!Number.isFinite(n)) process.exit(1); process.stdout.write(String(Math.floor(n/1000)));' "$1" 2>/dev/null; }
 
+# SSH does not load the interactive profile. Resolve an existing Node binary
+# without sourcing profiles, installing software or changing the host.
+if ! command -v node >/dev/null 2>&1; then
+  for node_bin in "$HOME/.local/bin" "$HOME/bin" /usr/local/bin; do
+    if [[ -x "$node_bin/node" ]]; then export PATH="$node_bin:$PATH"; break; fi
+  done
+fi
+if ! command -v node >/dev/null 2>&1; then
+  for node_path in "$HOME"/.nvm/versions/node/*/bin/node; do
+    [[ ! -x "$node_path" ]] || export PATH="${node_path%/*}:$PATH"
+  done
+fi
+command -v node >/dev/null 2>&1 || fail "Node.js is unavailable in the staging SSH session"
+
 [[ "$REQUEST_ID" =~ ^checkout-quote-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || fail "Request ID is invalid"
 [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] || fail "Expected API SHA is invalid"
 [[ "$EVENT_UTC" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || fail "Event timestamp must be UTC RFC3339 seconds"
