@@ -104,16 +104,19 @@ if [ -e "$WT" ]; then
     git -C "$SOURCE_REPO" worktree add --quiet --detach "$WT" "$SHA"
   fi
 else
+  # Serialize the check-and-create sequence. The path must still be absent
+  # immediately before the supported forced add, whether stale metadata is
+  # present or has already been pruned.
+  exec 9>"$WORKTREES_ROOT/.release-worktree-recovery.lock"
+  flock -x 9
+  [ ! -e "$WT" ] && [ ! -L "$WT" ] || fail "Missing-worktree recovery path reappeared before creation"
   if git -C "$SOURCE_REPO" worktree list --porcelain | grep -qxF "worktree $WT"; then
-    registered_worktree_is_unlocked || fail "Missing staging worktree has a locked or unreadable registration"
-    pgrep -f -- "$WT" >/dev/null 2>&1 && fail "Missing staging worktree is referenced by an active process"
-    active_container_uses_worktree && fail "Missing staging worktree is used by an active container"
-    git -C "$SOURCE_REPO" worktree repair "$WT" >/dev/null 2>&1 || fail "Missing staging worktree metadata could not be repaired"
-    git -C "$SOURCE_REPO" worktree add --quiet --force --detach "$WT" "$SHA" || fail "Could not recreate missing registered staging worktree"
-    echo "STAGING_WORKTREE_RECREATED=${SHA:0:12}"
-  else
-    git -C "$SOURCE_REPO" worktree add --quiet --detach "$WT" "$SHA"
+    registered_worktree_is_unlocked || fail "Missing staging worktree has a locked registration"
   fi
+  pgrep -f -- "$WT" >/dev/null 2>&1 && fail "Missing staging worktree is referenced by an active process"
+  active_container_uses_worktree && fail "Missing staging worktree is used by an active container"
+  git -C "$SOURCE_REPO" worktree add --quiet --force --detach "$WT" "$SHA" || fail "Could not recreate missing staging worktree"
+  echo "STAGING_WORKTREE_RECREATED=${SHA:0:12}"
 fi
 cd "$WT"
 [ "$(git rev-parse HEAD)" = "$SHA" ] || fail "Release worktree HEAD is not the release commit"
