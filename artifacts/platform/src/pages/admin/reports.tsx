@@ -7,25 +7,43 @@ import { exportInventoryLocationCsv, renderInventoryLocationReport, type Invento
 import { Input } from "@/components/ui/input";
 
 type SalesRow = { date: string; orders: number; revenue: number };
+type SalesTaxReport = {
+  grossSales: number; discounts: number; taxableSales: number; nontaxableSales: number;
+  salesTaxCalculated: number; salesTaxCollected: number; salesTaxRefunded: number; netSalesTaxLiability: number;
+  discrepancy: number; reconciled: boolean;
+  jurisdictions: Array<{ jurisdiction: string; taxRate: number; taxableAmount: number; taxCalculated: number; taxCollected: number; taxRefunded: number }>;
+  transactions: Array<{ orderId: number; paymentMethod: string; total: number; taxCalculated: number; taxCollected: number; taxRefunded: number }>;
+};
 
 type ReportsSummary = {
-  totals: { orderCount: number; paidOrderCount: number; revenue: number; averageOrderValue: number; activeShiftCount: number; discrepancyTotal: number };
+  reporting: { timeZone: string; currency: string; range: { from: string; to: string }; comparison: { kind: string; from: string; to: string } };
+  totals: { orderCount: number; paidOrderCount: number; grossSales: number; netSales: number; taxesCollected: number; discounts: number; revenue: number; averageOrderValue: number; activeShiftCount: number; discrepancyTotal: number };
+  comparison: { grossSales: number; netSales: number; taxesCollected: number; discounts: number; revenue: number; averageOrderValue: number; delta: { grossSales: number; netSales: number; taxesCollected: number; discounts: number; revenue: number; averageOrderValue: number } };
   salesTrend: SalesRow[];
   salesByCsr: Array<{ id: number | null; name: string; orders: number; revenue: number }>;
   hourOfDay: Array<{ hour: number; label: string; orders: number; revenue: number }>;
   weekdayTrend: Array<{ day: string; orders: number; revenue: number }>;
   paymentTrend: Array<{ method: string; orders: number; revenue: number }>;
-  productPerformance: Array<{ name: string; quantity: number; revenue: number }>;
+  productPerformance: Array<{ name: string; category: string; quantity: number; revenue: number; cost: number; profit: number; costKnown: boolean }>;
+  categoryPerformance: Array<{ category: string; quantity: number; revenue: number; cost: number; profit: number; costKnown: boolean }>;
   inventory: Array<{ name: string; onHand: string; available: string; locations: number }>;
   inventoryLocations: Array<{ product: string; location: string; onHand: string; available: string; par: string }>;
   suggestedOrder: Array<{ product: string; location: string; available: string; par: string; reorderPoint: string; transfer: string; orderQuantity: string }>;
   csrOptions: Array<{ id: number; name: string }>;
   workforce: Array<{ shiftId: number; name: string; status: string; revenue: number; orderCount: number; differenceAmount: number; depositAmount: number }>;
+  xReport: { asOf: string; activeShiftCount: number; sales: ReportsSummary["totals"]; paymentTypes: Array<{ method: string; orders: number; revenue: number }>; cash: { sales: number; tendered: number; change: number }; resetsCounters: boolean };
+  zReport: { range: { from: string; to: string }; sales: ReportsSummary["totals"]; paymentTypes: Array<{ method: string; orders: number; revenue: number }>; cash: { sales: number; tendered: number; change: number; shiftDifference: number; shiftDeposit: number }; resetsCounters: boolean };
+  exceptions: Array<{ id: number; occurredAt: string; action: string; resourceType: string; resourceId: string; employee: string }>;
   receipts: Array<{ orderId: number; createdAt: string; total: number; paymentStatus: string; paymentMethod?: string | null }>;
 };
 
 const REPORTS = [
-  { id: "sales", label: "Sales trends" },
+  { id: "sales", label: "Sales summary" },
+  { id: "pmix", label: "Product mix (PMIX)" },
+  { id: "x-report", label: "X-Report · mid-shift" },
+  { id: "z-report", label: "Z-Report · end-of-day" },
+  { id: "exceptions", label: "Sales exceptions & audit" },
+  { id: "sales-tax", label: "Sales & use tax return" },
   { id: "time", label: "Time of day" },
   { id: "inventory", label: "Inventory on hand" },
   { id: "suggested", label: "Suggested order" },
@@ -53,6 +71,7 @@ function peak<T extends { orders: number }>(rows: T[]): T | undefined {
 export default function AdminReports() {
   const { getToken } = useAuth();
   const [data, setData] = useState<ReportsSummary | null>(null);
+  const [salesTax, setSalesTax] = useState<SalesTaxReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [report, setReport] = useState<ReportId>("sales");
@@ -62,6 +81,8 @@ export default function AdminReports() {
   const [csrId, setCsrId] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("all");
   const [product, setProduct] = useState("");
+  const [comparison, setComparison] = useState("previous_period");
+  const [period, setPeriod] = useState("custom");
   const [reprintingOrderId, setReprintingOrderId] = useState<number | null>(null);
   const [reprintMessage, setReprintMessage] = useState<string | null>(null);
 
@@ -72,9 +93,11 @@ export default function AdminReports() {
     if (csrId) params.set("csrId", csrId);
     if (paymentMethod !== "all") params.set("paymentMethod", paymentMethod);
     if (product.trim()) params.set("product", product.trim());
+    params.set("comparison", comparison);
+    if (period !== "custom") params.set("period", period);
     const q = params.toString();
     return q ? `?${q}` : "";
-  }, [csrId, dateFrom, dateTo, paymentMethod, product]);
+  }, [comparison, csrId, dateFrom, dateTo, paymentMethod, period, product]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -87,15 +110,24 @@ export default function AdminReports() {
     setLoading(false);
   }, [buildQuery, getToken]);
 
+  const loadSalesTax = useCallback(async () => {
+    const token = await getToken();
+    const res = await fetch(`/api/admin/reports/sales-tax${buildQuery()}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error ?? "Failed to load sales tax report");
+    setSalesTax(body as SalesTaxReport);
+  }, [buildQuery, getToken]);
+
   async function exportCsv() {
     const token = await getToken();
-    const res = await fetch(`/api/admin/reports/export.csv${buildQuery()}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    const path = report === "sales-tax" ? "/api/admin/reports/sales-tax.csv" : "/api/admin/reports/export.csv";
+    const res = await fetch(`${path}${buildQuery()}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
     if (!res.ok) throw new Error("Failed to export CSV");
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "myorder-reports.csv";
+    a.download = report === "sales-tax" ? "myorder-sales-use-tax.csv" : "myorder-reports.csv";
     a.click();
     URL.revokeObjectURL(url);
   }
@@ -116,10 +148,15 @@ export default function AdminReports() {
     }
   }
 
-  useEffect(() => { if (report !== "inventory") load().catch(err => { setError(err.message); setLoading(false); }); }, [load, report]);
+  useEffect(() => {
+    if (report === "inventory") return;
+    setLoading(true); setError(null);
+    const request = report === "sales-tax" ? loadSalesTax() : load();
+    void request.catch(err => setError(err.message)).finally(() => setLoading(false));
+  }, [load, loadSalesTax, report]);
 
   const title = REPORTS.find((item) => item.id === report)?.label ?? "Report";
-  const range = [dateFrom, dateTo].filter(Boolean).join(" to ") || "Latest orders";
+  const range = data ? `${data.reporting.range.from} to ${data.reporting.range.to} · ${data.reporting.timeZone}` : [dateFrom, dateTo].filter(Boolean).join(" to ") || "Today";
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -154,7 +191,7 @@ export default function AdminReports() {
           {report !== "inventory" && <>
           <Button onClick={() => window.print()} className="rounded-sm">Print</Button>
           <Button variant="outline" onClick={() => exportCsv().catch(err => setError(err.message))} className="rounded-sm">Export CSV</Button>
-          <Button variant="outline" onClick={() => load().catch(err => setError(err.message))} className="rounded-sm">Refresh</Button>
+          <Button variant="outline" onClick={() => (report === "sales-tax" ? loadSalesTax() : load()).catch(err => setError(err.message))} className="rounded-sm">Refresh</Button>
           </>}
         </div>
       </div>
@@ -164,11 +201,26 @@ export default function AdminReports() {
         <CardContent className="pt-4 grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
           <div>
             <div className="text-[10px] uppercase tracking-widest text-muted-foreground mb-1">From</div>
-            <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="rounded-sm" />
+            <Input type="date" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setPeriod("custom"); }} className="rounded-sm" />
+          </div>
+          <div>
+            <div className="text-[10px] uppercase tracking-widest text-muted-foreground mb-1">Period</div>
+            <select aria-label="Reporting period" className="h-9 w-full rounded-sm bg-background border border-input px-3 text-sm" value={period} onChange={(e) => { setPeriod(e.target.value); if (e.target.value !== "custom") { setDateFrom(""); setDateTo(""); } }}>
+              <option value="custom">Custom dates</option><option value="day">Today</option><option value="week">This week</option><option value="month">This month</option><option value="quarter">This quarter</option><option value="year">This year</option>
+            </select>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase tracking-widest text-muted-foreground mb-1">Compare to</div>
+            <select aria-label="Comparison period" className="h-9 w-full rounded-sm bg-background border border-input px-3 text-sm" value={comparison} onChange={(e) => setComparison(e.target.value)}>
+              <option value="previous_period">Previous equivalent period</option>
+              <option value="prior_week">Same period last week</option>
+              <option value="prior_day">Previous day</option>
+              <option value="prior_year">Same period last year</option>
+            </select>
           </div>
           <div>
             <div className="text-[10px] uppercase tracking-widest text-muted-foreground mb-1">To</div>
-            <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="rounded-sm" />
+            <Input type="date" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setPeriod("custom"); }} className="rounded-sm" />
           </div>
           <div>
             <div className="text-[10px] uppercase tracking-widest text-muted-foreground mb-1">CSR</div>
@@ -191,12 +243,17 @@ export default function AdminReports() {
             <div className="text-[10px] uppercase tracking-widest text-muted-foreground mb-1">Product</div>
             <Input value={product} onChange={(e) => setProduct(e.target.value)} placeholder="Name contains" className="rounded-sm" />
           </div>
-          <Button onClick={() => load().catch(err => setError(err.message))} className="rounded-sm">Apply Filters</Button>
+          <Button onClick={() => (report === "sales-tax" ? loadSalesTax() : load()).catch(err => setError(err.message))} className="rounded-sm">Apply Filters</Button>
         </CardContent>
       </Card>
 
       {loading ? <div className="text-sm text-muted-foreground animate-pulse">Loading reports...</div> : error ? (
         <div className="text-sm text-destructive">{error}</div>
+      ) : report === "sales-tax" && salesTax ? (
+        <div id="report-sheet" className="space-y-4">
+          <div><h2 className="text-xl font-semibold">Sales &amp; Use Tax Return</h2><p className="text-xs text-muted-foreground">{[dateFrom, dateTo].filter(Boolean).join(" to ") || "All recorded tax snapshots"}. Draft working paper only—does not file a return or move funds.</p></div>
+          <SalesTaxReturnReport data={salesTax} />
+        </div>
       ) : data && (
         <div id="report-sheet" className="space-y-4">
           <div>
@@ -334,6 +391,10 @@ function Table({ headers, rows }: { headers: string[]; rows: string[][] }) {
 
 function ReportView({ report, salesView, data, onReprint, reprintingOrderId, reprintMessage }: { report: ReportId; salesView: SalesView; data: ReportsSummary; onReprint: (orderId: number) => Promise<void>; reprintingOrderId: number | null; reprintMessage: string | null }) {
   if (report === "sales") return <SalesReport view={salesView} data={data} />;
+  if (report === "pmix") return <PmixReport data={data} />;
+  if (report === "x-report") return <ShiftReport title="X-Report · running shift totals" note="This is a running snapshot and does not reset any register counters." data={data.xReport} />;
+  if (report === "z-report") return <ZReport data={data.zReport} />;
+  if (report === "exceptions") return <ExceptionsReport data={data} />;
   if (report === "time") {
     const busyHour = peak(data.hourOfDay);
     const busyDay = peak(data.weekdayTrend);
@@ -449,11 +510,17 @@ function SalesReport({ view, data }: { view: SalesView; data: ReportsSummary }) 
   return (
     <div className="space-y-4">
       <Numbers items={[
-        ["Orders", data.totals.orderCount],
-        ["Revenue", money(data.totals.revenue)],
+        ["Gross sales", money(data.totals.grossSales)],
+        ["Net sales", money(data.totals.netSales)],
+        ["Tax collected", money(data.totals.taxesCollected)],
+        ["Discounts", money(data.totals.discounts)],
         ["Average order", money(data.totals.averageOrderValue)],
         [view === "csr" ? "Top CSR" : "Top product", view === "csr" ? (topCsr?.name ?? "—") : (topProduct?.name ?? "—")],
       ]} />
+      <Table headers={["Comparison", "Gross", "Net", "Tax", "Discount", "Average order"]} rows={[[
+        `${data.reporting.comparison.from} to ${data.reporting.comparison.to}`,
+        money(data.comparison.grossSales), money(data.comparison.netSales), money(data.comparison.taxesCollected), money(data.comparison.discounts), money(data.comparison.averageOrderValue),
+      ], ["Difference", money(data.comparison.delta.grossSales), money(data.comparison.delta.netSales), money(data.comparison.delta.taxesCollected), money(data.comparison.delta.discounts), money(data.comparison.delta.averageOrderValue)]]} />
       {view === "time" && (
         <>
           <ChartBox>
@@ -506,4 +573,43 @@ function SalesReport({ view, data }: { view: SalesView; data: ReportsSummary }) 
       )}
     </div>
   );
+}
+
+function PmixReport({ data }: { data: ReportsSummary }) {
+  const costMissing = data.productPerformance.filter((row) => !row.costKnown).length;
+  return <div className="space-y-4">
+    <Numbers items={[["Products", data.productPerformance.length], ["Units sold", qty(data.productPerformance.reduce((sum, row) => sum + row.quantity, 0))], ["Revenue", money(data.productPerformance.reduce((sum, row) => sum + row.revenue, 0))], ["Missing costs", costMissing]]} />
+    <p className="text-sm text-muted-foreground">PMIX makes high-cost ring-ins visible. Cost and profit use the current catalog cost basis; rows without a recorded cost are marked unavailable rather than estimated.</p>
+    <Table headers={["Product", "Category", "Units", "Revenue", "Cost", "Profit"]} rows={data.productPerformance.map((row) => [row.name, row.category, qty(row.quantity), money(row.revenue), row.costKnown ? money(row.cost) : "Not recorded", row.costKnown ? money(row.profit) : "—"])} />
+    <Table headers={["Category", "Units", "Revenue", "Cost", "Profit"]} rows={data.categoryPerformance.map((row) => [row.category, qty(row.quantity), money(row.revenue), row.costKnown ? money(row.cost) : "Not recorded", row.costKnown ? money(row.profit) : "—"])} />
+  </div>;
+}
+
+type ShiftSnapshot = { asOf: string; activeShiftCount: number; sales: { paidOrderCount: number; revenue: number; taxesCollected: number; averageOrderValue: number }; paymentTypes: Array<{ method: string; orders: number; revenue: number }>; cash: { sales: number; tendered: number; change: number }; resetsCounters: boolean };
+function ShiftReport({ title, note, data }: { title: string; note: string; data: ShiftSnapshot }) {
+  return <div className="space-y-4"><p className="text-sm text-muted-foreground">{note} As of {new Date(data.asOf).toLocaleString()}.</p><Numbers items={[["Active shifts", data.activeShiftCount], ["Paid orders", data.sales.paidOrderCount], ["Sales", money(data.sales.revenue)], ["Tax", money(data.sales.taxesCollected)], ["Cash sales", money(data.cash.sales)], ["Change", money(data.cash.change)]]} /><Table headers={["Tender", "Orders", "Sales"]} rows={data.paymentTypes.map((row) => [row.method, String(row.orders), money(row.revenue)])} /><p className="text-xs text-muted-foreground">{title} is report-only; it never resets a drawer or counter.</p></div>;
+}
+
+function ZReport({ data }: { data: ReportsSummary["zReport"] }) {
+  return <div className="space-y-4"><p className="text-sm text-muted-foreground">End-of-day reconciliation for {data.range.from} to {data.range.to}. This report does not reset any counters.</p><Numbers items={[["Paid orders", data.sales.paidOrderCount], ["Sales", money(data.sales.revenue)], ["Cash sales", money(data.cash.sales)], ["Deposits", money(data.cash.shiftDeposit)], ["Drawer difference", money(data.cash.shiftDifference)], ["Change", money(data.cash.change)]]} /><Table headers={["Tender", "Orders", "Sales"]} rows={data.paymentTypes.map((row) => [row.method, String(row.orders), money(row.revenue)])} /></div>;
+}
+
+function ExceptionsReport({ data }: { data: ReportsSummary }) {
+  return <div className="space-y-4"><Numbers items={[["Exceptions", data.exceptions.length], ["Voids / refunds / comps / discounts", data.exceptions.length], ["Range", `${data.reporting.range.from} → ${data.reporting.range.to}`], ["Timezone", data.reporting.timeZone]]} /><Table headers={["When", "Action", "Record", "Employee"]} rows={data.exceptions.map((row) => [new Date(row.occurredAt).toLocaleString(), row.action, `${row.resourceType} ${row.resourceId}`, row.employee])} /></div>;
+}
+
+function SalesTaxReturnReport({ data }: { data: SalesTaxReport }) {
+  return <div className="space-y-4">
+    <Numbers items={[["Tax collected", money(data.salesTaxCollected)], ["Refund adjustments", money(data.salesTaxRefunded)], ["Sales tax payable", money(data.netSalesTaxLiability)], ["Reconciled", data.reconciled ? "Yes" : `No · ${money(data.discrepancy)}`]]} />
+    <Card className="rounded-sm border-border/50"><CardHeader><CardTitle className="text-sm">CDTFA-401-EZ working paper</CardTitle></CardHeader><CardContent className="space-y-2 text-sm"><p className="text-muted-foreground">Prepared from recorded sales-tax snapshots. Review eligibility, seller account details, use-tax purchases, exemptions, and local schedules with the official return before filing.</p><Table headers={["401-EZ line", "Description", "Amount / status"]} rows={[
+      ["1", "Total gross sales", money(data.grossSales)],
+      ["2", "Purchases subject to use tax", "Not recorded in sales ledger — complete from purchase records"],
+      ["3", "Total sales and use-tax base", `${money(data.grossSales)} plus any line 2 amount`],
+      ["4–10", "Deductions / exemptions", `Discounts ${money(data.discounts)}; nontaxable sales ${money(data.nontaxableSales)} — classify per return instructions`],
+      ["Tax payable", "Recorded tax collected less refunds", money(data.netSalesTaxLiability)],
+    ]} /><a className="text-sm underline" href="https://cdtfa.ca.gov/formspubs/cdtfa401ez.pdf" target="_blank" rel="noreferrer">Open the current CDTFA-401-EZ form</a></CardContent></Card>
+    <Card className="rounded-sm border-border/50"><CardHeader><CardTitle className="text-sm">Quarterly tax reserve</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">Sales Tax Payable is the amount to reconcile before any reserve transfer. This application does not initiate, schedule, or confirm a PayPal savings transfer. Record a verified external transfer separately after accounting review.</CardContent></Card>
+    <Table headers={["Jurisdiction", "Rate", "Taxable sales", "Tax collected", "Refunded", "Payable"]} rows={data.jurisdictions.map((row) => [row.jurisdiction, `${(row.taxRate * 100).toFixed(3)}%`, money(row.taxableAmount), money(row.taxCollected), money(row.taxRefunded), money(row.taxCollected - row.taxRefunded)])} />
+    <Table headers={["Order", "Tender", "Sale", "Tax calculated", "Tax collected", "Tax refunded"]} rows={data.transactions.map((row) => [`#${row.orderId}`, row.paymentMethod, money(row.total), money(row.taxCalculated), money(row.taxCollected), money(row.taxRefunded)])} />
+  </div>;
 }

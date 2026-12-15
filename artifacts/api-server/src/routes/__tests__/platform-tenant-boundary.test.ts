@@ -13,6 +13,9 @@ const fixture = vi.hoisted(() => ({
   items: [] as Array<Record<string, any>>,
   paymentAttempts: [] as Array<Record<string, any>>,
   shifts: [] as Array<Record<string, any>>,
+  catalog: [] as Array<Record<string, any>>,
+  cashEntries: [] as Array<Record<string, any>>,
+  settings: [] as Array<Record<string, any>>,
   onboarding: [] as Array<Record<string, any>>,
   audits: [] as Array<Record<string, any>>,
   insertCalls: [] as Array<{ table: string; row: Record<string, any> }>,
@@ -53,11 +56,14 @@ vi.mock("@workspace/db", () => {
   const ordersTable = { id: col("orders", "id"), tenantId: col("orders", "tenantId"), createdAt: col("orders", "createdAt"), total: col("orders", "total"), paymentStatus: col("orders", "paymentStatus"), paymentMethod: col("orders", "paymentMethod"), assignedCsrUserId: col("orders", "assignedCsrUserId") };
   const orderItemsTable = { orderId: col("items", "orderId"), createdAt: col("items", "createdAt"), catalogItemName: col("items", "catalogItemName"), quantity: col("items", "quantity"), totalPrice: col("items", "totalPrice") };
   const paymentAttemptsTable = { tenantId: col("payment_attempts", "tenantId"), orderId: col("payment_attempts", "orderId"), fundingSource: col("payment_attempts", "fundingSource"), createdAt: col("payment_attempts", "createdAt"), state: col("payment_attempts", "state") };
+  const catalogItemsTable = { id: col("catalog", "id"), tenantId: col("catalog", "tenantId"), name: col("catalog", "name"), category: col("catalog", "category"), costBasis: col("catalog", "costBasis") };
+  const cashLedgerEntriesTable = { id: col("cash_entries", "id"), tenantId: col("cash_entries", "tenantId"), shiftId: col("cash_entries", "shiftId"), amount: col("cash_entries", "amount"), amountTendered: col("cash_entries", "amountTendered"), changeGiven: col("cash_entries", "changeGiven"), entryType: col("cash_entries", "entryType"), createdAt: col("cash_entries", "createdAt") };
+  const tenantSettingsTable = { tenantId: col("settings", "tenantId"), timezone: col("settings", "timezone"), defaultCurrency: col("settings", "currency") };
   const labTechShiftsTable = { id: col("shifts", "id"), tenantId: col("shifts", "tenantId"), techId: col("shifts", "techId"), createdAt: col("shifts", "createdAt"), status: col("shifts", "status"), summary: col("shifts", "summary"), differenceAmount: col("shifts", "differenceAmount"), depositAmount: col("shifts", "depositAmount"), clockedInAt: col("shifts", "clockedInAt"), clockedOutAt: col("shifts", "clockedOutAt") };
   const onboardingRequestsTable = { id: col("onboarding", "id"), createdAt: col("onboarding", "createdAt"), status: col("onboarding", "status"), companyName: col("onboarding", "companyName"), contactEmail: col("onboarding", "contactEmail"), tenantId: col("onboarding", "tenantId") };
-  const auditLogsTable = { id: col("audits", "id"), createdAt: col("audits", "createdAt") };
-  const dataFor = (table: any) => table === tenantsTable ? fixture.tenants : table === usersTable ? fixture.users : table === ordersTable ? fixture.orders : table === orderItemsTable ? fixture.items : table === paymentAttemptsTable ? fixture.paymentAttempts : table === labTechShiftsTable ? fixture.shifts : table === onboardingRequestsTable ? fixture.onboarding : table === auditLogsTable ? fixture.audits : [];
-  const nameFor = (table: any) => table === tenantsTable ? "tenants" : table === usersTable ? "users" : table === ordersTable ? "orders" : table === orderItemsTable ? "items" : table === paymentAttemptsTable ? "payment_attempts" : table === labTechShiftsTable ? "shifts" : table === onboardingRequestsTable ? "onboarding" : table === auditLogsTable ? "audits" : "unknown";
+  const auditLogsTable = { id: col("audits", "id"), tenantId: col("audits", "tenantId"), createdAt: col("audits", "createdAt"), action: col("audits", "action"), resourceType: col("audits", "resourceType"), resourceId: col("audits", "resourceId"), actorId: col("audits", "actorId") };
+  const dataFor = (table: any) => table === tenantsTable ? fixture.tenants : table === usersTable ? fixture.users : table === ordersTable ? fixture.orders : table === orderItemsTable ? fixture.items : table === paymentAttemptsTable ? fixture.paymentAttempts : table === catalogItemsTable ? fixture.catalog : table === cashLedgerEntriesTable ? fixture.cashEntries : table === tenantSettingsTable ? fixture.settings : table === labTechShiftsTable ? fixture.shifts : table === onboardingRequestsTable ? fixture.onboarding : table === auditLogsTable ? fixture.audits : [];
+  const nameFor = (table: any) => table === tenantsTable ? "tenants" : table === usersTable ? "users" : table === ordersTable ? "orders" : table === orderItemsTable ? "items" : table === paymentAttemptsTable ? "payment_attempts" : table === catalogItemsTable ? "catalog" : table === cashLedgerEntriesTable ? "cash_entries" : table === tenantSettingsTable ? "settings" : table === labTechShiftsTable ? "shifts" : table === onboardingRequestsTable ? "onboarding" : table === auditLogsTable ? "audits" : "unknown";
   const match = (row: Record<string, any>, condition: any) => {
     if (!condition) return true;
     if (Array.isArray(condition)) return condition.every((item) => match(row, item));
@@ -112,7 +118,7 @@ vi.mock("@workspace/db", () => {
       }
     },
   };
-  return { db, tenantsTable, usersTable, ordersTable, orderItemsTable, paymentAttemptsTable, labTechShiftsTable, onboardingRequestsTable, auditLogsTable };
+  return { db, tenantsTable, usersTable, ordersTable, orderItemsTable, paymentAttemptsTable, catalogItemsTable, cashLedgerEntriesTable, tenantSettingsTable, labTechShiftsTable, onboardingRequestsTable, auditLogsTable };
 });
 
 vi.mock("drizzle-orm", () => ({
@@ -163,13 +169,16 @@ beforeEach(() => {
     { id: 1, clerkId: "tenant-a-admin", email: "a-admin@test.invalid", firstName: "Tenant", lastName: "A", role: "tenant_admin", tenantId: 1, status: "approved" },
     { id: 2, clerkId: "applicant-b", email: "contact-b@private.invalid", firstName: "Applicant", lastName: "B", role: "user", tenantId: null, status: "pending", approvedByClerkId: null, approvedAt: null },
   ];
+  fixture.settings = [{ tenantId: 1, timezone: "America/Los_Angeles", currency: "USD" }, { tenantId: 2, timezone: "America/Los_Angeles", currency: "USD" }];
+  fixture.catalog = [{ id: 501, tenantId: 1, name: "A item", category: "A", costBasis: "5.00" }, { id: 601, tenantId: 2, name: "B confidential item", category: "B", costBasis: "800.00" }];
+  fixture.cashEntries = [{ id: 1, tenantId: 1, shiftId: 11, amount: "15.00", amountTendered: "15.00", changeGiven: "0.00", entryType: "cash_sale_closeout", createdAt: new Date("2026-03-01T00:00:00Z") }];
   fixture.orders = [
-    { id: 101, tenantId: 1, createdAt: new Date("2026-03-01T00:00:00Z"), total: "15.00", paymentStatus: "paid", paymentMethod: "cash", assignedCsrUserId: 1 },
-    { id: 201, tenantId: 2, createdAt: new Date("2026-03-01T00:00:00Z"), total: "900.00", paymentStatus: "paid", paymentMethod: "paypal", assignedCsrUserId: 2 },
+    { id: 101, tenantId: 1, createdAt: new Date("2026-03-01T00:00:00Z"), total: "15.00", subtotal: "15.00", grossSubtotal: "15.00", discountTotal: "0", tax: "0", paymentStatus: "paid", paymentMethod: "cash", assignedCsrUserId: 1 },
+    { id: 201, tenantId: 2, createdAt: new Date("2026-03-01T00:00:00Z"), total: "900.00", subtotal: "900.00", grossSubtotal: "900.00", discountTotal: "0", tax: "0", paymentStatus: "paid", paymentMethod: "paypal", assignedCsrUserId: 2 },
   ];
   fixture.items = [
-    { orderId: 101, createdAt: new Date(), catalogItemName: "A item", quantity: 1, totalPrice: "15.00" },
-    { orderId: 201, createdAt: new Date(), catalogItemName: "B confidential item", quantity: 1, totalPrice: "900.00" },
+    { orderId: 101, catalogItemId: 501, createdAt: new Date(), catalogItemName: "A item", quantity: 1, totalPrice: "15.00" },
+    { orderId: 201, catalogItemId: 601, createdAt: new Date(), catalogItemName: "B confidential item", quantity: 1, totalPrice: "900.00" },
   ];
   fixture.paymentAttempts = [
     { tenantId: 1, orderId: 101, fundingSource: "cash", state: "captured", createdAt: new Date("2026-03-01T00:00:00Z") },
@@ -234,6 +243,17 @@ describe("tenant report isolation", () => {
     expect(csv.status).toBe(200);
     expect(csv.text).toContain("15");
     expect(csv.text).not.toMatch(/900|B confidential|contact-b@/);
+  });
+
+  it("provides a tenant-scoped PMIX cost basis and a prior-period comparison", async () => {
+    const response = await supertest(app(reportsRouter)).get("/api/admin/reports/summary?dateFrom=2026-02-28&dateTo=2026-02-28&period=day&comparison=prior_year");
+    expect(response.status).toBe(200);
+    expect(response.body.reporting).toMatchObject({ timeZone: "America/Los_Angeles", range: { from: "2026-02-28", to: "2026-02-28" }, comparison: { kind: "prior_year" } });
+    expect(response.body.totals).toMatchObject({ grossSales: 15, netSales: 15, taxesCollected: 0, discounts: 0, revenue: 15 });
+    expect(response.body.productPerformance).toEqual(expect.arrayContaining([expect.objectContaining({ name: "A item", category: "A", quantity: 1, revenue: 15, cost: 5, profit: 10, costKnown: true })]));
+    expect(response.body.categoryPerformance).toEqual(expect.arrayContaining([expect.objectContaining({ category: "A", revenue: 15, cost: 5, profit: 10 })]));
+    expect(response.body.comparison.revenue).toBe(0);
+    expect(JSON.stringify(response.body)).not.toMatch(/B confidential|800|900/);
   });
 
   it("rejects client-selected foreign tenant context", async () => {

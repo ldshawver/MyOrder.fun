@@ -1,6 +1,6 @@
 import { Router, type IRouter } from "express";
 import { and, desc, eq, gte, inArray, lte, sql } from "drizzle-orm";
-import { db, labTechShiftsTable, orderItemsTable, ordersTable, orderTaxSnapshotsTable, paymentAttemptsTable, usersTable } from "@workspace/db";
+import { auditLogsTable, catalogItemsTable, cashLedgerEntriesTable, db, labTechShiftsTable, orderItemsTable, ordersTable, orderTaxSnapshotsTable, paymentAttemptsTable, tenantSettingsTable, usersTable } from "@workspace/db";
 import { requireAuth, loadDbUser, requireDbUser, requireApproved, requireRole } from "../lib/auth";
 import { requireTenantContext } from "../lib/tenantContext";
 import { buildSalesTaxReportFromRows } from "../lib/salesTaxReport";
@@ -36,28 +36,23 @@ function money(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-function dayKey(date: Date): string {
-  return date.toISOString().slice(0, 10);
-}
+type ComparisonKind = "previous_period" | "prior_week" | "prior_day" | "prior_year";
+type PeriodPreset = "day" | "week" | "month" | "quarter" | "year";
 
 type ReportFilters = {
-  dateFrom?: Date;
-  dateTo?: Date;
+  dateFrom?: string;
+  dateTo?: string;
   csrId?: number;
   paymentMethod?: string;
   product?: string;
+  comparison: ComparisonKind;
+  period?: PeriodPreset;
 };
 
 function parseFilters(query: Record<string, unknown>): ReportFilters {
-  const filters: ReportFilters = {};
-  if (typeof query.dateFrom === "string" && query.dateFrom) {
-    const d = new Date(`${query.dateFrom}T00:00:00`);
-    if (!isNaN(d.getTime())) filters.dateFrom = d;
-  }
-  if (typeof query.dateTo === "string" && query.dateTo) {
-    const d = new Date(`${query.dateTo}T23:59:59`);
-    if (!isNaN(d.getTime())) filters.dateTo = d;
-  }
+  const filters: ReportFilters = { comparison: "previous_period" };
+  if (typeof query.dateFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(query.dateFrom)) filters.dateFrom = query.dateFrom;
+  if (typeof query.dateTo === "string" && /^\d{4}-\d{2}-\d{2}$/.test(query.dateTo)) filters.dateTo = query.dateTo;
   if (typeof query.csrId === "string" && query.csrId) {
     const n = Number(query.csrId);
     if (Number.isInteger(n) && n > 0) filters.csrId = n;
@@ -68,10 +63,74 @@ function parseFilters(query: Record<string, unknown>): ReportFilters {
   if (typeof query.product === "string" && query.product.trim()) {
     filters.product = query.product.trim().toLowerCase();
   }
+  if (query.comparison === "previous_period" || query.comparison === "prior_week" || query.comparison === "prior_day" || query.comparison === "prior_year") filters.comparison = query.comparison;
+  if (query.period === "day" || query.period === "week" || query.period === "month" || query.period === "quarter" || query.period === "year") filters.period = query.period;
   return filters;
 }
 
-type ReportOrder = Pick<typeof ordersTable.$inferSelect, "id" | "tenantId" | "createdAt" | "assignedCsrUserId" | "paymentMethod" | "paymentStatus" | "total">;
+function localDateKey(date: Date, timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
+    const value = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+    return `${value("year")}-${value("month")}-${value("day")}`;
+  } catch {
+    return date.toISOString().slice(0, 10);
+  }
+}
+
+function addCalendarDays(value: string, days: number): string {
+  const result = new Date(`${value}T00:00:00.000Z`);
+  result.setUTCDate(result.getUTCDate() + days);
+  return result.toISOString().slice(0, 10);
+}
+
+function addCalendarYears(value: string, years: number): string {
+  const result = new Date(`${value}T00:00:00.000Z`);
+  result.setUTCFullYear(result.getUTCFullYear() + years);
+  return result.toISOString().slice(0, 10);
+}
+
+function reportRange(filters: ReportFilters, timeZone: string) {
+  const today = localDateKey(new Date(), timeZone);
+  if (!filters.dateFrom && !filters.dateTo && filters.period) {
+    const calendar = new Date(`${today}T00:00:00.000Z`);
+    let from = today;
+    let to = today;
+    if (filters.period === "week") { from = addCalendarDays(today, -calendar.getUTCDay()); to = addCalendarDays(from, 6); }
+    if (filters.period === "month") { from = `${today.slice(0, 7)}-01`; to = addCalendarDays(`${today.slice(0, 7)}-01`, new Date(Date.UTC(calendar.getUTCFullYear(), calendar.getUTCMonth() + 1, 0)).getUTCDate() - 1); }
+    if (filters.period === "quarter") {
+      const month = calendar.getUTCMonth(); const quarterMonth = Math.floor(month / 3) * 3;
+      from = `${calendar.getUTCFullYear()}-${String(quarterMonth + 1).padStart(2, "0")}-01`;
+      to = addCalendarDays(`${calendar.getUTCFullYear()}-${String(quarterMonth + 3).padStart(2, "0")}-01`, new Date(Date.UTC(calendar.getUTCFullYear(), quarterMonth + 3, 0)).getUTCDate() - 1);
+    }
+    if (filters.period === "year") { from = `${calendar.getUTCFullYear()}-01-01`; to = `${calendar.getUTCFullYear()}-12-31`; }
+    filters = { ...filters, dateFrom: from, dateTo: to };
+  }
+  // Retain the established all-history report when callers have not selected
+  // dates. The UI supplies a concrete period for comparison reporting.
+  const hasExplicitRange = Boolean(filters.dateFrom || filters.dateTo);
+  const from = filters.dateFrom ?? (hasExplicitRange ? today : "1970-01-01");
+  const to = filters.dateTo ?? (hasExplicitRange ? from : "9999-12-31");
+  if (from > to) throw Object.assign(new Error("Report start date must be on or before the end date."), { status: 400 });
+  if (!hasExplicitRange) return { from, to, comparisonFrom: "1970-01-01", comparisonTo: "1969-12-31", days: 0 };
+  const start = new Date(`${from}T00:00:00.000Z`).getTime();
+  const end = new Date(`${to}T00:00:00.000Z`).getTime();
+  const days = Math.floor((end - start) / 86_400_000) + 1;
+  let comparisonFrom: string;
+  let comparisonTo: string;
+  if (filters.comparison === "prior_week") {
+    comparisonFrom = addCalendarDays(from, -7); comparisonTo = addCalendarDays(to, -7);
+  } else if (filters.comparison === "prior_day") {
+    comparisonFrom = addCalendarDays(from, -1); comparisonTo = addCalendarDays(to, -1);
+  } else if (filters.comparison === "prior_year") {
+    comparisonFrom = addCalendarYears(from, -1); comparisonTo = addCalendarYears(to, -1);
+  } else {
+    comparisonFrom = addCalendarDays(from, -days); comparisonTo = addCalendarDays(from, -1);
+  }
+  return { from, to, comparisonFrom, comparisonTo, days };
+}
+
+type ReportOrder = Pick<typeof ordersTable.$inferSelect, "id" | "tenantId" | "createdAt" | "assignedCsrUserId" | "paymentMethod" | "paymentStatus" | "total" | "subtotal" | "grossSubtotal" | "discountTotal" | "tax">;
 
 function paymentReportLabel(order: ReportOrder, fundingSource: string | null | undefined): string {
   const method = order.paymentMethod ?? "cash";
@@ -87,15 +146,24 @@ function paymentReportLabel(order: ReportOrder, fundingSource: string | null | u
   }
 }
 
-function filterOrders<T extends ReportOrder>(orders: T[], filters: ReportFilters): T[] {
+function filterOrders<T extends ReportOrder>(orders: T[], filters: ReportFilters, range: { from: string; to: string }, timeZone: string): T[] {
   return orders.filter((order) => {
-    const createdAt = new Date(order.createdAt);
-    if (filters.dateFrom && createdAt < filters.dateFrom) return false;
-    if (filters.dateTo && createdAt > filters.dateTo) return false;
+    const createdAt = localDateKey(new Date(order.createdAt), timeZone);
+    if (createdAt < range.from || createdAt > range.to) return false;
     if (filters.csrId && order.assignedCsrUserId !== filters.csrId) return false;
     if (filters.paymentMethod && (order.paymentMethod ?? "cash") !== filters.paymentMethod) return false;
     return true;
   });
+}
+
+function salesTotals(orders: ReportOrder[]) {
+  const paid = orders.filter((order) => order.paymentStatus === "paid");
+  const netSales = paid.reduce((sum, order) => sum + money(order.subtotal), 0);
+  const grossSales = paid.reduce((sum, order) => sum + money(order.grossSubtotal ?? order.subtotal), 0);
+  const taxesCollected = paid.reduce((sum, order) => sum + money(order.tax), 0);
+  const discounts = paid.reduce((sum, order) => sum + money(order.discountTotal), 0);
+  const revenue = paid.reduce((sum, order) => sum + money(order.total), 0);
+  return { orderCount: orders.length, paidOrderCount: paid.length, grossSales, netSales, taxesCollected, discounts, revenue, averageOrderValue: paid.length ? revenue / paid.length : 0 };
 }
 
 export function csvEscape(value: unknown): string {
@@ -181,24 +249,34 @@ async function loadStockRows(tenantId: number): Promise<StockLocationRow[]> {
 
 async function buildReport(tenantId: number, query: Record<string, unknown>) {
   const filters = parseFilters(query);
-  const [orders, shifts, users, paymentAttempts] = await Promise.all([
-    db.select({ id: ordersTable.id, tenantId: ordersTable.tenantId, createdAt: ordersTable.createdAt, assignedCsrUserId: ordersTable.assignedCsrUserId, paymentMethod: ordersTable.paymentMethod, paymentStatus: ordersTable.paymentStatus, total: ordersTable.total }).from(ordersTable).where(eq(ordersTable.tenantId, tenantId)).orderBy(desc(ordersTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
+  const [settings, orders, shifts, users, paymentAttempts, catalog, audits, cashEntries] = await Promise.all([
+    db.select({ timezone: tenantSettingsTable.timezone, currency: tenantSettingsTable.defaultCurrency }).from(tenantSettingsTable).where(eq(tenantSettingsTable.tenantId, tenantId)).limit(1),
+    db.select({ id: ordersTable.id, tenantId: ordersTable.tenantId, createdAt: ordersTable.createdAt, assignedCsrUserId: ordersTable.assignedCsrUserId, paymentMethod: ordersTable.paymentMethod, paymentStatus: ordersTable.paymentStatus, total: ordersTable.total, subtotal: ordersTable.subtotal, grossSubtotal: ordersTable.grossSubtotal, discountTotal: ordersTable.discountTotal, tax: ordersTable.tax }).from(ordersTable).where(eq(ordersTable.tenantId, tenantId)).orderBy(desc(ordersTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
     db.select({ id: labTechShiftsTable.id, tenantId: labTechShiftsTable.tenantId, createdAt: labTechShiftsTable.createdAt, techId: labTechShiftsTable.techId, status: labTechShiftsTable.status, clockedInAt: labTechShiftsTable.clockedInAt, clockedOutAt: labTechShiftsTable.clockedOutAt, summary: labTechShiftsTable.summary, differenceAmount: labTechShiftsTable.differenceAmount, depositAmount: labTechShiftsTable.depositAmount }).from(labTechShiftsTable).where(eq(labTechShiftsTable.tenantId, tenantId)).orderBy(desc(labTechShiftsTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
     db.select({ id: usersTable.id, tenantId: usersTable.tenantId, firstName: usersTable.firstName, lastName: usersTable.lastName, email: usersTable.email }).from(usersTable).where(eq(usersTable.tenantId, tenantId)).limit(REPORT_MAX_ROWS + 1),
     db.select({ orderId: paymentAttemptsTable.orderId, fundingSource: paymentAttemptsTable.fundingSource, createdAt: paymentAttemptsTable.createdAt }).from(paymentAttemptsTable).where(and(eq(paymentAttemptsTable.tenantId, tenantId), eq(paymentAttemptsTable.state, "captured"))).orderBy(desc(paymentAttemptsTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
+    db.select({ id: catalogItemsTable.id, name: catalogItemsTable.name, category: catalogItemsTable.category, costBasis: catalogItemsTable.costBasis }).from(catalogItemsTable).where(eq(catalogItemsTable.tenantId, tenantId)).limit(REPORT_MAX_ROWS + 1),
+    db.select({ id: auditLogsTable.id, createdAt: auditLogsTable.createdAt, action: auditLogsTable.action, resourceType: auditLogsTable.resourceType, resourceId: auditLogsTable.resourceId, actorId: auditLogsTable.actorId }).from(auditLogsTable).where(eq(auditLogsTable.tenantId, tenantId)).orderBy(desc(auditLogsTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
+    db.select({ id: cashLedgerEntriesTable.id, shiftId: cashLedgerEntriesTable.shiftId, amount: cashLedgerEntriesTable.amount, amountTendered: cashLedgerEntriesTable.amountTendered, changeGiven: cashLedgerEntriesTable.changeGiven, entryType: cashLedgerEntriesTable.entryType, createdAt: cashLedgerEntriesTable.createdAt }).from(cashLedgerEntriesTable).where(eq(cashLedgerEntriesTable.tenantId, tenantId)).orderBy(desc(cashLedgerEntriesTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
   ]);
+  const timeZone = settings[0]?.timezone || "America/Los_Angeles";
+  const currency = settings[0]?.currency || "USD";
+  const range = reportRange(filters, timeZone);
   requireCompleteReportRows(orders, "Orders");
   requireCompleteReportRows(shifts, "Shifts");
   requireCompleteReportRows(users, "Users");
   requireCompleteReportRows(paymentAttempts, "Payment attempts");
+  requireCompleteReportRows(catalog, "Catalog items");
+  requireCompleteReportRows(audits, "Audit log entries");
+  requireCompleteReportRows(cashEntries, "Cash ledger entries");
   // Order items have no tenant column. Resolve their IDs only through orders
   // already selected in the authenticated tenant scope.
   const orderIds = orders.map((order) => order.id);
   const items = orderIds.length
-    ? requireCompleteReportRows(await db.select({ orderId: orderItemsTable.orderId, catalogItemName: orderItemsTable.catalogItemName, quantity: orderItemsTable.quantity, totalPrice: orderItemsTable.totalPrice, createdAt: orderItemsTable.createdAt }).from(orderItemsTable).where(inArray(orderItemsTable.orderId, orderIds)).orderBy(desc(orderItemsTable.createdAt)).limit(REPORT_MAX_ROWS + 1), "Order items")
+    ? requireCompleteReportRows(await db.select({ orderId: orderItemsTable.orderId, catalogItemId: orderItemsTable.catalogItemId, catalogItemName: orderItemsTable.catalogItemName, quantity: orderItemsTable.quantity, totalPrice: orderItemsTable.totalPrice, createdAt: orderItemsTable.createdAt }).from(orderItemsTable).where(inArray(orderItemsTable.orderId, orderIds)).orderBy(desc(orderItemsTable.createdAt)).limit(REPORT_MAX_ROWS + 1), "Order items")
     : [];
 
-  let filteredOrders = filterOrders(orders, filters);
+  let filteredOrders = filterOrders(orders, filters, range, timeZone);
   if (filters.product) {
     const matchingOrderIds = new Set(
       items
@@ -215,14 +293,14 @@ async function buildReport(tenantId: number, query: Record<string, unknown>) {
   });
   const filteredShifts = filters.csrId ? shifts.filter((shift) => shift.techId === filters.csrId) : shifts;
   const paidOrders = filteredOrders.filter((order) => order.paymentStatus === "paid");
+  const comparisonOrders = filterOrders(orders, filters, { from: range.comparisonFrom, to: range.comparisonTo }, timeZone).filter((order) => order.paymentStatus === "paid");
   const fundingByOrder = new Map<number, string | null>();
   for (const attempt of paymentAttempts) if (!fundingByOrder.has(attempt.orderId)) fundingByOrder.set(attempt.orderId, attempt.fundingSource);
-  const revenue = paidOrders.reduce((sum, order) => sum + money(order.total), 0);
-  const averageOrderValue = paidOrders.length > 0 ? revenue / paidOrders.length : 0;
-
+  const sales = salesTotals(filteredOrders);
+  const comparison = salesTotals(comparisonOrders);
   const byDay = new Map<string, { date: string; orders: number; revenue: number }>();
   for (const order of filteredOrders) {
-    const key = dayKey(new Date(order.createdAt));
+    const key = localDateKey(new Date(order.createdAt), timeZone);
     const row = byDay.get(key) ?? { date: key, orders: 0, revenue: 0 };
     row.orders += 1;
     if (order.paymentStatus === "paid") row.revenue += money(order.total);
@@ -238,12 +316,27 @@ async function buildReport(tenantId: number, query: Record<string, unknown>) {
     byPayment.set(method, row);
   }
 
-  const byProduct = new Map<string, { name: string; quantity: number; revenue: number }>();
+  const catalogById = new Map(catalog.map((item) => [item.id, item]));
+  const byProduct = new Map<string, { name: string; category: string; quantity: number; revenue: number; cost: number; profit: number; costKnown: boolean }>();
   for (const item of filteredItems) {
-    const row = byProduct.get(item.catalogItemName) ?? { name: item.catalogItemName, quantity: 0, revenue: 0 };
+    const catalogItem = catalogById.get(item.catalogItemId);
+    const unitCost = catalogItem?.costBasis == null ? null : money(catalogItem.costBasis);
+    const row = byProduct.get(item.catalogItemName) ?? { name: item.catalogItemName, category: catalogItem?.category || "Uncategorized", quantity: 0, revenue: 0, cost: 0, profit: 0, costKnown: unitCost !== null };
     row.quantity += item.quantity;
     row.revenue += money(item.totalPrice);
+    if (unitCost === null) row.costKnown = false;
+    else {
+      row.cost += unitCost * item.quantity;
+      row.profit += money(item.totalPrice) - unitCost * item.quantity;
+    }
     byProduct.set(item.catalogItemName, row);
+  }
+
+  const byCategory = new Map<string, { category: string; quantity: number; revenue: number; cost: number; profit: number; costKnown: boolean }>();
+  for (const item of byProduct.values()) {
+    const row = byCategory.get(item.category) ?? { category: item.category, quantity: 0, revenue: 0, cost: 0, profit: 0, costKnown: true };
+    row.quantity += item.quantity; row.revenue += item.revenue; row.cost += item.cost; row.profit += item.profit; row.costKnown = row.costKnown && item.costKnown;
+    byCategory.set(item.category, row);
   }
 
   const usersById = new Map(users.map((user) => [user.id, user]));
@@ -295,22 +388,46 @@ async function buildReport(tenantId: number, query: Record<string, unknown>) {
       depositAmount: money(shift.depositAmount),
     };
   });
+  const isInRange = (value: Date) => {
+    const key = localDateKey(new Date(value), timeZone);
+    return key >= range.from && key <= range.to;
+  };
+  const cashForRange = cashEntries.filter((entry) => isInRange(entry.createdAt));
+  const cashCollected = cashForRange.reduce((sum, entry) => sum + money(entry.amount), 0);
+  const cashTendered = cashForRange.reduce((sum, entry) => sum + money(entry.amountTendered), 0);
+  const cashChange = cashForRange.reduce((sum, entry) => sum + money(entry.changeGiven), 0);
+  const activeShifts = workforce.filter((shift) => shift.status === "active");
+  const exceptions = audits.filter((entry) => isInRange(entry.createdAt) && /(void|refund|comp|discount)/i.test(entry.action)).map((entry) => ({
+    id: entry.id,
+    occurredAt: entry.createdAt,
+    action: entry.action,
+    resourceType: entry.resourceType ?? "record",
+    resourceId: entry.resourceId ?? "",
+    employee: personName(usersById.get(entry.actorId), entry.actorId),
+  }));
 
   return {
+    reporting: { timeZone, currency, range: { from: range.from, to: range.to }, comparison: { kind: filters.comparison, from: range.comparisonFrom, to: range.comparisonTo } },
     totals: {
-      orderCount: filteredOrders.length,
-      paidOrderCount: paidOrders.length,
-      revenue,
-      averageOrderValue,
+      ...sales,
       activeShiftCount: filteredShifts.filter((shift) => shift.status === "active").length,
       discrepancyTotal: workforce.reduce((sum, row) => sum + row.differenceAmount, 0),
     },
+    comparison: { ...comparison, delta: {
+      grossSales: sales.grossSales - comparison.grossSales,
+      netSales: sales.netSales - comparison.netSales,
+      taxesCollected: sales.taxesCollected - comparison.taxesCollected,
+      discounts: sales.discounts - comparison.discounts,
+      revenue: sales.revenue - comparison.revenue,
+      averageOrderValue: sales.averageOrderValue - comparison.averageOrderValue,
+    } },
     salesTrend: Array.from(byDay.values()).sort((a, b) => a.date.localeCompare(b.date)),
     salesByCsr: Array.from(byCsr.values()).sort((a, b) => b.revenue - a.revenue),
     hourOfDay: hours,
     weekdayTrend: weekdays,
     paymentTrend: Array.from(byPayment.values()).sort((a, b) => b.revenue - a.revenue),
     productPerformance: Array.from(byProduct.values()).sort((a, b) => b.revenue - a.revenue),
+    categoryPerformance: Array.from(byCategory.values()).sort((a, b) => b.revenue - a.revenue),
     inventory: inventoryRollup(stock),
     inventoryLocations: stock.filter((row) => row.eligible).map((row) => ({
       product: row.optionLabel === "Standard" ? row.productName : `${row.productName} — ${row.optionLabel}`,
@@ -322,6 +439,9 @@ async function buildReport(tenantId: number, query: Record<string, unknown>) {
     suggestedOrder: suggestedOrderLines(stock),
     csrOptions: [...csrIds].map((id) => ({ id, name: personName(usersById.get(id), id) })).sort((a, b) => a.name.localeCompare(b.name)),
     workforce,
+    xReport: { asOf: new Date().toISOString(), activeShiftCount: activeShifts.length, sales, paymentTypes: Array.from(byPayment.values()), cash: { sales: cashCollected, tendered: cashTendered, change: cashChange }, resetsCounters: false },
+    zReport: { range: { from: range.from, to: range.to }, sales, paymentTypes: Array.from(byPayment.values()), cash: { sales: cashCollected, tendered: cashTendered, change: cashChange, shiftDifference: workforce.reduce((sum, shift) => sum + shift.differenceAmount, 0), shiftDeposit: workforce.reduce((sum, shift) => sum + shift.depositAmount, 0) }, resetsCounters: false },
+    exceptions,
     receipts: filteredOrders.map((order) => ({
       orderId: order.id,
       createdAt: order.createdAt,
@@ -341,16 +461,23 @@ router.get("/admin/reports/export.csv", ...authChain, async (req, res): Promise<
   try {
   const report = await buildReport(req.authorizedTenantId!, req.query);
   const lines = [
-    ["section", "name", "count", "revenue"].map(csvEscape).join(","),
+    ["section", "name", "count", "revenue", "cost", "profit", "detail"].map(csvEscape).join(","),
+    ["sales_summary", "gross_sales", "", report.totals.grossSales, "", "", "selected_period"].map(csvEscape).join(","),
+    ["sales_summary", "net_sales", "", report.totals.netSales, "", "", "selected_period"].map(csvEscape).join(","),
+    ["sales_summary", "taxes_collected", "", report.totals.taxesCollected, "", "", "selected_period"].map(csvEscape).join(","),
+    ["sales_summary", "discounts", "", report.totals.discounts, "", "", "selected_period"].map(csvEscape).join(","),
+    ["comparison", report.reporting.comparison.kind, "", report.comparison.revenue, "", "", `${report.reporting.comparison.from} to ${report.reporting.comparison.to}`].map(csvEscape).join(","),
     ...report.salesTrend.map(row => ["sales_trend", row.date, row.orders, row.revenue].map(csvEscape).join(",")),
     ...report.salesByCsr.map(row => ["sales_csr", row.name, row.orders, row.revenue].map(csvEscape).join(",")),
     ...report.hourOfDay.map(row => ["hour_of_day", row.label, row.orders, row.revenue].map(csvEscape).join(",")),
     ...report.weekdayTrend.map(row => ["weekday", row.day, row.orders, row.revenue].map(csvEscape).join(",")),
     ...report.paymentTrend.map(row => ["payment", row.method, row.orders, row.revenue].map(csvEscape).join(",")),
-    ...report.productPerformance.map(row => ["product", row.name, row.quantity, row.revenue].map(csvEscape).join(",")),
+    ...report.productPerformance.map(row => ["product", row.name, row.quantity, row.revenue, row.costKnown ? row.cost : "", row.costKnown ? row.profit : "", row.costKnown ? "current_cost_basis" : "cost_not_recorded"].map(csvEscape).join(",")),
+    ...report.categoryPerformance.map(row => ["category", row.category, row.quantity, row.revenue, row.costKnown ? row.cost : "", row.costKnown ? row.profit : "", row.costKnown ? "current_cost_basis" : "cost_not_recorded"].map(csvEscape).join(",")),
     ...report.inventory.map(row => ["inventory", row.name, row.available, row.onHand].map(csvEscape).join(",")),
     ...report.suggestedOrder.map(row => ["suggested_order", `${row.product} @ ${row.location}`, row.orderQuantity, row.transfer].map(csvEscape).join(",")),
     ...report.workforce.map(row => ["workforce", `${row.name} shift ${row.shiftId}`, row.orderCount, row.revenue].map(csvEscape).join(",")),
+    ...report.exceptions.map(row => ["exception", row.action, "", "", "", "", `${row.occurredAt.toISOString()} · ${row.resourceType} ${row.resourceId} · ${row.employee}`].map(csvEscape).join(",")),
   ];
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", "attachment; filename=\"myorder-reports.csv\"");
@@ -359,8 +486,11 @@ router.get("/admin/reports/export.csv", ...authChain, async (req, res): Promise<
 });
 
 export async function salesTaxReport(tenantId: number, query: Record<string, unknown>) {
-  const from = typeof query.dateFrom === "string" ? new Date(`${query.dateFrom}T00:00:00.000Z`) : new Date("1970-01-01T00:00:00.000Z");
-  const to = typeof query.dateTo === "string" ? new Date(`${query.dateTo}T23:59:59.999Z`) : new Date();
+  const [settings] = await db.select({ timezone: tenantSettingsTable.timezone }).from(tenantSettingsTable).where(eq(tenantSettingsTable.tenantId, tenantId)).limit(1);
+  const filters = parseFilters(query);
+  const range = reportRange(filters, settings?.timezone || "America/Los_Angeles");
+  const from = range.from === "1970-01-01" ? new Date("1970-01-01T00:00:00.000Z") : new Date(`${range.from}T00:00:00.000Z`);
+  const to = range.to === "9999-12-31" ? new Date() : new Date(`${range.to}T23:59:59.999Z`);
   if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || from > to) throw Object.assign(new Error("Invalid reporting date range"), { status: 400 });
   const locationId = typeof query.locationId === "string" && query.locationId ? Number(query.locationId) : null;
   const rows = await db.select({ order: ordersTable, tax: orderTaxSnapshotsTable }).from(ordersTable).innerJoin(orderTaxSnapshotsTable, and(eq(orderTaxSnapshotsTable.tenantId, ordersTable.tenantId), eq(orderTaxSnapshotsTable.orderId, ordersTable.id))).where(and(
