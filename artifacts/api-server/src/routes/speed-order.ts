@@ -18,10 +18,18 @@ const catalogColumns = {
 };
 function rows<T>(result: unknown): T[] { return Array.isArray(result) ? result as T[] : ((result as { rows?: T[] } | undefined)?.rows ?? []); }
 function settings(value: unknown): Record<string, unknown> { return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
+// Speed Order is the in-store MyOrder register. It must not surface the
+// separately managed WooCommerce catalogue, even when an external item is
+// otherwise sellable.
+const myOrderCatalogue = (tenantId: number) => and(
+  eq(catalogItemsTable.tenantId, tenantId),
+  eq(catalogItemsTable.isLocalAlavont, true),
+  eq(catalogItemsTable.isWooManaged, false),
+);
 
 async function loadSellable(tenantId: number, ids: number[]): Promise<SpeedOrderCatalogItem[]> {
   if (!ids.length) return [];
-  const found = await db.select(catalogColumns).from(catalogItemsTable).where(and(eq(catalogItemsTable.tenantId, tenantId), inArray(catalogItemsTable.id, ids), publicCatalogEligibility()));
+  const found = await db.select(catalogColumns).from(catalogItemsTable).where(and(myOrderCatalogue(tenantId), inArray(catalogItemsTable.id, ids), publicCatalogEligibility()));
   return found.flatMap(row => { const item = speedOrderSellableItem(row); return item ? [item] : []; });
 }
 
@@ -57,7 +65,7 @@ router.get("/speed-order/top-nine", requirePermission("speed_order.use"), async 
 });
 
 const browseEligible = (tenantId: number) => and(
-  eq(catalogItemsTable.tenantId, tenantId),
+  myOrderCatalogue(tenantId),
   eq(catalogItemsTable.isAvailable, true),
   publicCatalogEligibility(),
   sql`nullif(btrim(${catalogItemsTable.alavontCategory}), '') is not null`,
@@ -110,7 +118,7 @@ router.get("/speed-order/catalog", requirePermission("speed_order.pin"), async (
   const pattern = `%${query.replace(/[\\%_]/g, "")}%`;
   try {
     const found = await db.select(catalogColumns).from(catalogItemsTable).where(and(
-      eq(catalogItemsTable.tenantId, tenantId), eq(catalogItemsTable.isAvailable, true), publicCatalogEligibility(),
+      myOrderCatalogue(tenantId), eq(catalogItemsTable.isAvailable, true), publicCatalogEligibility(),
       query ? or(ilike(catalogItemsTable.name, pattern), ilike(catalogItemsTable.displayName, pattern), ilike(catalogItemsTable.alavontName, pattern), ilike(catalogItemsTable.sku, pattern)) : undefined,
     )).orderBy(asc(catalogItemsTable.name)).limit(40);
     res.json({ items: found.flatMap(row => { const item = speedOrderSellableItem(row); return item ? [item] : []; }).slice(0, 20) });
