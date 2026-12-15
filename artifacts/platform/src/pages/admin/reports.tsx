@@ -18,7 +18,7 @@ type SalesTaxReport = {
 type ReportsSummary = {
   reporting: { timeZone: string; currency: string; range: { from: string; to: string }; comparison: { kind: string; from: string; to: string } };
   totals: { orderCount: number; paidOrderCount: number; grossSales: number; netSales: number; taxesCollected: number; discounts: number; revenue: number; averageOrderValue: number; activeShiftCount: number; discrepancyTotal: number };
-  comparison: { grossSales: number; netSales: number; taxesCollected: number; discounts: number; revenue: number; averageOrderValue: number; delta: { grossSales: number; netSales: number; taxesCollected: number; discounts: number; revenue: number; averageOrderValue: number } };
+  comparison: { grossSales: number; netSales: number; taxesCollected: number; discounts: number; revenue: number; averageOrderValue: number; cashSales: number; delta: { grossSales: number; netSales: number; taxesCollected: number; discounts: number; revenue: number; averageOrderValue: number } };
   salesTrend: SalesRow[];
   salesByCsr: Array<{ id: number | null; name: string; orders: number; revenue: number }>;
   hourOfDay: Array<{ hour: number; label: string; orders: number; revenue: number }>;
@@ -517,10 +517,10 @@ function SalesReport({ view, data }: { view: SalesView; data: ReportsSummary }) 
         ["Average order", money(data.totals.averageOrderValue)],
         [view === "csr" ? "Top CSR" : "Top product", view === "csr" ? (topCsr?.name ?? "—") : (topProduct?.name ?? "—")],
       ]} />
-      <Table headers={["Comparison", "Gross", "Net", "Tax", "Discount", "Average order"]} rows={[[
+      <Table headers={["Comparison", "Gross", "Net", "Tax", "Discount", "Cash", "Average order"]} rows={[[
         `${data.reporting.comparison.from} to ${data.reporting.comparison.to}`,
-        money(data.comparison.grossSales), money(data.comparison.netSales), money(data.comparison.taxesCollected), money(data.comparison.discounts), money(data.comparison.averageOrderValue),
-      ], ["Difference", money(data.comparison.delta.grossSales), money(data.comparison.delta.netSales), money(data.comparison.delta.taxesCollected), money(data.comparison.delta.discounts), money(data.comparison.delta.averageOrderValue)]]} />
+        money(data.comparison.grossSales), money(data.comparison.netSales), money(data.comparison.taxesCollected), money(data.comparison.discounts), money(data.comparison.cashSales), money(data.comparison.averageOrderValue),
+      ], ["Difference", money(data.comparison.delta.grossSales), money(data.comparison.delta.netSales), money(data.comparison.delta.taxesCollected), money(data.comparison.delta.discounts), "—", money(data.comparison.delta.averageOrderValue)]]} />
       {view === "time" && (
         <>
           <ChartBox>
