@@ -9,14 +9,14 @@ describe("Speed Order staff screen", () => {
   it("uses the server-ranked top nine and same-tenant member service", () => {
     expect(page).toContain('"/api/speed-order/top-nine"');
     expect(page).toContain("/api/speed-order/members?q=");
-    expect(page).toContain('className="grid grid-cols-3 gap-2"');
+    expect(page).toContain('className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4"');
     expect(page).toContain('"X-Speed-Order-Member-Id"');
   });
 
   it("shows category controls above products and can load more items into the same order", () => {
     const categoryControls = page.indexOf('aria-label="Product categories"');
     expect(categoryControls).toBeGreaterThan(-1);
-    expect(categoryControls).toBeLessThan(page.indexOf('className="grid grid-cols-3 gap-2"'));
+    expect(categoryControls).toBeLessThan(page.indexOf('className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4"'));
     expect(page).toContain('"/api/speed-order/categories"');
     expect(page).toContain("/api/speed-order/category-items?");
     expect(page).toContain("getNextPageParam: page => page.nextCursor");
@@ -49,5 +49,13 @@ describe("Speed Order staff screen", () => {
   it("is routed and linked only inside the staff surfaces", () => {
     expect(app).toContain('{isStaff && <Route path="/staff/speed-order"');
     expect(layout).toContain('{ href: "/staff/speed-order", label: "Speed Order", icon: Zap, roles: SHIFT_ROLES }');
+  });
+
+  it("uses a register-style product grid and exposes an Orders shortcut", () => {
+    expect(page).toContain("MyOrder register");
+    expect(page).toContain("MyOrder catalogue only");
+    expect(page).toContain('href="/staff/orders"');
+    expect(page).toContain("Tap to add");
+    expect(page).toContain("object-cover");
   });
 });

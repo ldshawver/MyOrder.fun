@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useAuth } from "@clerk/react";
-import { CheckCircle2, Minus, Plus, RefreshCw, Search, ShoppingBasket } from "lucide-react";
+import { CheckCircle2, ClipboardList, LayoutGrid, Minus, Package, Plus, RefreshCw, Search, ShoppingBasket, UserRound, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useStorefrontClosure } from "@/components/StorefrontClosureNotice";
 
 type Slot = { slot: number; source: "pin" | "rank" | "empty"; catalogItemId: number | null; units: number; name: string | null; price: number | null; imageUrl: string | null };
-type CategoryPage = { items: Array<{ id: number; name: string; price: number }>; nextCursor: number | null };
+type CategoryPage = { items: Array<{ id: number; name: string; price: number; imageUrl: string | null }>; nextCursor: number | null };
 type Member = { id: number; name: string; terms?: { text: string; version: number } };
 type PickupLocation = { locationId: number; locationName: string; configured: boolean; immediateAvailable: boolean; slots: Array<{ at: string; label: string }>; message: string };
 type CheckoutQuote = { merchandiseSubtotal: number; customerTax: number; deliveryFee: number; tipAmount: number; finalAmountDue: number; tenderDue: number; checkoutTaxQuoteToken: string; pickup?: { locationId: number; pickupAt: string } | null };
@@ -234,7 +234,7 @@ export default function SpeedOrder() {
 
   const categoryProducts = categoryItems.data?.pages.flatMap(page => page.items) ?? [];
   const visibleItems = category === null
-    ? slots.map(slot => ({ key: slot.slot, id: slot.catalogItemId, name: slot.name, price: slot.price }))
+    ? slots.map(slot => ({ key: slot.slot, id: slot.catalogItemId, name: slot.name, price: slot.price, imageUrl: slot.imageUrl }))
     : categoryProducts.map(item => ({ ...item, key: item.id }));
   const productsLoading = category === null ? loading : categoryItems.isPending;
   const productsError = category === null ? loadError : categoryItems.error?.message;
@@ -242,25 +242,31 @@ export default function SpeedOrder() {
 
   if (success) return <section className="mx-auto max-w-lg py-8" data-testid="speed-order-success"><div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-6 text-center"><CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" /><h1 className="mt-3 text-2xl font-bold">Order complete</h1><p className="mt-2">Order #{success.orderId} · ${success.total.toFixed(2)}</p><p className="text-sm text-muted-foreground">Change due: ${success.change.toFixed(2)}</p><Button className="mt-5 w-full min-h-12" onClick={() => setSuccess(null)}>Start another Speed Order</Button></div></section>;
 
-  return <section className="mx-auto max-w-4xl space-y-5" data-testid="speed-order-screen">
-    <div><h1 className="text-2xl font-bold">Speed Order</h1><p className="mt-1 text-sm text-muted-foreground">Member pickup and cash checkout</p></div>
-    <div className="rounded-xl border bg-card p-4"><label className="text-sm font-semibold" htmlFor="member-search">1. Select customer</label><div className="relative mt-2"><Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" /><Input id="member-search" disabled={busy !== null} className="h-11 pl-9" value={memberQuery} onChange={event => { setMemberQuery(event.target.value); setSelectedMember(null); }} placeholder="Search name or email" /></div>
-      <Button type="button" variant="outline" className="mt-2" disabled={busy !== null}
+  return <section className="mx-auto max-w-7xl space-y-5" data-testid="speed-order-screen">
+    <header className="overflow-hidden rounded-3xl border bg-gradient-to-br from-primary/15 via-card to-amber-500/10 p-5 shadow-sm sm:p-7">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex items-center gap-4"><div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-lg"><Zap className="h-7 w-7" /></div><div><p className="text-xs font-bold uppercase tracking-[0.2em] text-primary">MyOrder register</p><h1 className="mt-1 text-3xl font-black tracking-tight sm:text-4xl">Speed Order</h1><p className="mt-1 text-sm text-muted-foreground">Fast, visual register ordering for the MyOrder catalogue.</p></div></div>
+        <a href="/staff/orders" className="inline-flex min-h-12 items-center gap-2 rounded-xl border bg-background px-4 text-sm font-bold shadow-sm transition-colors hover:bg-muted"><ClipboardList className="h-5 w-5" />Orders</a>
+      </div>
+      <div className="mt-5 flex flex-wrap gap-2 text-xs font-semibold text-muted-foreground"><span className="rounded-full border bg-background/80 px-3 py-1">MyOrder catalogue only</span><span className="rounded-full border bg-background/80 px-3 py-1">{itemCount} item{itemCount === 1 ? "" : "s"} in register</span>{selectedMember && <span className="rounded-full border bg-background/80 px-3 py-1">Customer: {selectedMember.name}</span>}</div>
+    </header>
+    <div className="rounded-2xl border bg-card p-4 shadow-sm"><div className="flex items-center gap-2"><UserRound className="h-5 w-5 text-primary" /><label className="text-base font-bold" htmlFor="member-search">Customer</label><span className="text-xs text-muted-foreground">Start here</span></div><div className="relative mt-3"><Search className="absolute left-3 top-3 h-5 w-5 text-muted-foreground" /><Input id="member-search" disabled={busy !== null} className="h-12 pl-10 text-base" value={memberQuery} onChange={event => { setMemberQuery(event.target.value); setSelectedMember(null); }} placeholder="Search name or email" /></div>
+      <Button type="button" variant="outline" className="mt-3 min-h-11 font-bold" disabled={busy !== null}
         onClick={() => void selectGuest()}>Guest</Button>
       {selectedMember ? <div className="mt-2 rounded-lg bg-primary/10 p-3 font-medium">{selectedMember.name}</div> : <div className="mt-2 max-h-44 overflow-y-auto rounded-lg border">{membersLoading ? <p className="p-3 text-sm text-muted-foreground">Loading members…</p> : members.length ? members.map(member => <button type="button" key={member.id} disabled={busy !== null} onClick={() => { setSelectedMember(member); setMemberQuery(member.name); }} className="block min-h-11 w-full border-b px-3 py-2 text-left text-sm last:border-0 hover:bg-muted">{member.name}</button>) : <p className="p-3 text-sm text-muted-foreground">No eligible members found.</p>}</div>}</div>
-    <div className="rounded-xl border bg-card p-4">
+    <div className="rounded-2xl border bg-card p-4 shadow-sm sm:p-5">
       <div className="mb-3 flex items-center justify-between">
-        <h2 className="font-semibold">2. Select products</h2>
+        <div><h2 className="flex items-center gap-2 text-lg font-black"><LayoutGrid className="h-5 w-5 text-primary" />Catalogue</h2><p className="mt-0.5 text-xs text-muted-foreground">Tap an item to add it to the register.</p></div>
         <Button size="sm" variant="ghost" aria-label="Refresh products" disabled={productsLoading}
           onClick={() => void refreshProducts()}>
           <RefreshCw className={`h-4 w-4 ${productsLoading ? "animate-spin" : ""}`} />
         </Button>
       </div>
-      <div role="group" aria-label="Product categories" className="mb-3 flex flex-wrap gap-2">
-        <Button type="button" variant={category === null ? "default" : "outline"}
-          aria-pressed={category === null} onClick={() => setCategory(null)}>Top 9</Button>
+      <div role="group" aria-label="Product categories" className="mb-4 flex gap-2 overflow-x-auto pb-1">
+        <Button type="button" variant={category === null ? "default" : "outline"} className="min-h-11 shrink-0 rounded-xl px-4 font-bold"
+          aria-pressed={category === null} onClick={() => setCategory(null)}>Quick picks</Button>
         {categories.data?.categories.map(name => (
-          <Button key={name} type="button" variant={category === name ? "default" : "outline"}
+          <Button key={name} type="button" variant={category === name ? "default" : "outline"} className="min-h-11 shrink-0 rounded-xl px-4 font-bold"
             aria-pressed={category === name} onClick={() => setCategory(name)}>
             {name || "Uncategorized"}
           </Button>
@@ -283,21 +289,22 @@ export default function SpeedOrder() {
         </p>
       )}
       {visibleItems.some(item => item.id !== null) && (
-        <div className="grid grid-cols-3 gap-2">
-          {visibleItems.map(({ key, id, name, price }) => id === null ? (
-            <div key={key} className="min-h-36 rounded-xl border border-dashed bg-muted/20" aria-label="Empty Speed Order slot" />
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+          {visibleItems.map(({ key, id, name, price, imageUrl }) => id === null ? (
+            <div key={key} className="min-h-44 rounded-2xl border border-dashed bg-muted/20" aria-label="Empty Speed Order slot" />
           ) : (
-            <div key={key} className="flex min-h-36 flex-col rounded-xl border bg-background p-2">
-              <button type="button" disabled={busy !== null} onClick={() => changeQuantity(id, 1)} className="flex flex-1 flex-col text-left">
-                <span className="line-clamp-2 text-xs font-semibold">{name}</span>
-                <span className="mt-auto text-sm font-bold">${price?.toFixed(2)}</span>
+            <div key={key} className="relative flex min-h-44 flex-col overflow-hidden rounded-2xl border-2 bg-background shadow-sm transition-shadow hover:shadow-md">
+              <button type="button" disabled={busy !== null} onClick={() => changeQuantity(id, 1)} className="group flex flex-1 flex-col text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                <div className="relative h-24 overflow-hidden bg-muted">{imageUrl ? <img src={imageUrl} alt="" className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105" /> : <Package className="absolute inset-0 m-auto h-9 w-9 text-muted-foreground" />}<span className="absolute right-2 top-2 rounded-full bg-background/95 px-2 py-1 text-sm font-black shadow">${price?.toFixed(2)}</span></div>
+                <span className="line-clamp-2 px-3 pt-2 text-sm font-black leading-tight">{name}</span>
+                <span className="mt-auto px-3 pb-2 text-xs font-semibold text-primary">Tap to add</span>
               </button>
-              <div className="mt-2 flex items-center justify-between rounded-lg bg-muted">
-                <button type="button" disabled={busy !== null} aria-label={`Remove ${name}`} className="min-h-10 px-2" onClick={() => changeQuantity(id, -1)}>
+              <div className="flex items-center justify-between border-t bg-muted/60 px-1">
+                <button type="button" disabled={busy !== null} aria-label={`Remove ${name}`} className="min-h-11 rounded-lg px-3 font-bold hover:bg-background" onClick={() => changeQuantity(id, -1)}>
                   <Minus className="h-4 w-4" />
                 </button>
-                <span className="font-bold">{quantities[id] ?? 0}</span>
-                <button type="button" disabled={busy !== null} aria-label={`Add ${name}`} className="min-h-10 px-2" onClick={() => changeQuantity(id, 1)}>
+                <span className="min-w-8 text-center text-lg font-black">{quantities[id] ?? 0}</span>
+                <button type="button" disabled={busy !== null} aria-label={`Add ${name}`} className="min-h-11 rounded-lg px-3 font-bold hover:bg-background" onClick={() => changeQuantity(id, 1)}>
                   <Plus className="h-4 w-4" />
                 </button>
               </div>
