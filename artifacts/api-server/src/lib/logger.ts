@@ -45,6 +45,9 @@ export const LOG_REDACTION_PATHS: string[] = [
   "*.password",
   "*.providerPayload",
   "*.rawProviderPayload",
+  "*.OPENAI_API_KEY",
+  "*.token",
+  "*.secret",
   "*.credentials.*",
 ];
 

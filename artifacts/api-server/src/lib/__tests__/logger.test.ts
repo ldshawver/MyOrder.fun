@@ -25,6 +25,7 @@ describe("logger credential redaction", () => {
       idToken: "synthetic-id-token",
       password: "synthetic-password",
       providerPayload: "synthetic-raw-provider-payload",
+      openAiKey: "synthetic-openai-key",
     };
     const record = emittedRecord({
       req: { headers: {
@@ -35,6 +36,7 @@ describe("logger credential redaction", () => {
         "paypal-transmission-sig": values.signature,
         "paypal-auth-assertion": values.assertion,
       }, body: { clientSecret: values.clientSecret, access_token: values.accessToken, refreshToken: values.refreshToken, id_token: values.idToken, password: values.password, rawProviderPayload: values.providerPayload } },
+      config: { OPENAI_API_KEY: values.openAiKey },
     });
     const encoded = JSON.stringify(record);
     for (const value of Object.values(values)) expect(encoded).not.toContain(value);
