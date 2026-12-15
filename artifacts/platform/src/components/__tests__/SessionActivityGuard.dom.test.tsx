@@ -29,7 +29,7 @@ async function click(label: string) {
 }
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date("2026-12-14T20:00:00Z"));
-  sessionStorage.clear(); vi.clearAllMocks();
+  sessionStorage.clear(); localStorage.clear(); vi.clearAllMocks();
   Object.assign(mocks.auth, { isLoaded: true, isSignedIn: true, sessionId: "test-session" });
   mocks.auth.getToken.mockResolvedValue("synthetic-token"); mocks.signOut.mockResolvedValue(undefined);
   fetchMock = vi.fn().mockImplementation(async () => new Response("{}", { status: 200 }));
@@ -124,7 +124,18 @@ describe("session activity guard", () => {
     } finally { window.removeEventListener("myorder:authentication-required", expired); }
   });
   it("does not reset inactivity by reloading the same session", async () => {
-    sessionStorage.setItem("myorder:last-activity:test-session", String(Date.now() - 16 * 60_000));
+    localStorage.setItem("myorder:last-activity:test-session", String(Date.now() - 16 * 60_000));
     await render(); expect(mocks.signOut).toHaveBeenCalledTimes(1); expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it("uses recent activity from another tab before an idle tab can end the shared session", async () => {
+    await render(); await advance(14 * 60_000);
+    expect(host.textContent).toContain("Do you need more time?");
+    const key = "myorder:last-activity:test-session";
+    const value = String(Date.now());
+    localStorage.setItem(key, value);
+    await act(async () => window.dispatchEvent(new StorageEvent("storage", { key, newValue: value, storageArea: localStorage })));
+    expect(host.textContent).toContain("Private screen");
+    await advance(60_000);
+    expect(mocks.signOut).not.toHaveBeenCalled();
   });
 });

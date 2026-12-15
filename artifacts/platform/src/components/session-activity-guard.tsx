@@ -31,14 +31,26 @@ export function SessionActivityGuard({ children }: { children: ReactNode }) {
     let warning = false;
     let lastCheck = 0;
     let activeController: AbortController | undefined;
+    // localStorage + the storage event share one session's activity across
+    // tabs. sessionStorage would let an idle tab end a session still active
+    // elsewhere.
     const key = `myorder:last-activity:${sessionId}`;
     let lastActivity = Date.now();
     try {
-      const saved = Number(sessionStorage.getItem(key));
+      const saved = Number(localStorage.getItem(key));
       if (Number.isFinite(saved) && saved > 0 && saved <= lastActivity) lastActivity = saved;
     } catch { /* Storage is optional; authentication never depends on it. */ }
     function remember() {
-      try { sessionStorage.setItem(key, String(lastActivity)); } catch { /* Use in-memory deadline. */ }
+      try { localStorage.setItem(key, String(lastActivity)); } catch { /* Use in-memory deadline. */ }
+    }
+    function refreshSharedActivity(value?: string | null) {
+      try {
+        const shared = Number(value ?? localStorage.getItem(key));
+        if (!Number.isFinite(shared) || shared <= lastActivity || shared > Date.now()) return;
+        lastActivity = shared;
+        warning = false;
+        setState(previous => previous === "ended" || previous === "unavailable" ? previous : "ready");
+      } catch { /* Storage is optional; authentication never depends on it. */ }
     }
     remember();
 
@@ -54,6 +66,7 @@ export function SessionActivityGuard({ children }: { children: ReactNode }) {
 
     async function check(extend = false) {
       if (disposed || ended || pending) return;
+      refreshSharedActivity();
       if (Date.now() - lastActivity >= IDLE_MS) { leave(); return; }
       pending = true;
       lastCheck = Date.now();
@@ -100,6 +113,7 @@ export function SessionActivityGuard({ children }: { children: ReactNode }) {
     }
     function tick() {
       if (disposed || ended) return;
+      refreshSharedActivity();
       const remaining = IDLE_MS - (Date.now() - lastActivity);
       if (remaining <= 0) { leave(); return; }
       if (remaining <= WARNING_MS) {
@@ -109,6 +123,9 @@ export function SessionActivityGuard({ children }: { children: ReactNode }) {
       }
       if (Date.now() - lastCheck >= CHECK_MS && document.visibilityState !== "hidden") void check();
     }
+    function receiveSharedActivity(event: StorageEvent) {
+      if (event.key === key && event.storageArea === localStorage) refreshSharedActivity(event.newValue);
+    }
     function resume() { tick(); if (document.visibilityState !== "hidden") void check(); }
     setState("checking");
     setActions({ stay: () => void check(true), leave, retry: () => void check() });
@@ -117,6 +134,7 @@ export function SessionActivityGuard({ children }: { children: ReactNode }) {
     window.addEventListener("pointerdown", activity);
     window.addEventListener("keydown", activity);
     window.addEventListener("focus", resume);
+    window.addEventListener("storage", receiveSharedActivity);
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("myorder:authentication-required", resume);
     return () => {
@@ -126,6 +144,7 @@ export function SessionActivityGuard({ children }: { children: ReactNode }) {
       window.removeEventListener("pointerdown", activity);
       window.removeEventListener("keydown", activity);
       window.removeEventListener("focus", resume);
+      window.removeEventListener("storage", receiveSharedActivity);
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("myorder:authentication-required", resume);
     };
