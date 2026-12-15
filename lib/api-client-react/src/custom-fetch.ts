@@ -363,6 +363,10 @@ export async function customFetch<T = unknown>(
   const response = await fetch(input, { ...init, method, headers });
 
   if (!response.ok) {
+    if (response.status === 401 && typeof window !== "undefined") {
+      // Ask the session guard to verify authentication; never replay a failed request.
+      window.dispatchEvent(new Event("myorder:authentication-required"));
+    }
     const errorData = await parseErrorBody(response, method);
     throw new ApiError(response, errorData, requestInfo);
   }

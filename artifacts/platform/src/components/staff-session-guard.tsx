@@ -68,6 +68,8 @@ export function StaffSessionGuard({ children }: { children: ReactNode }) {
       void request("activity");
     }
 
+    function continueVerifiedSession() { void request("activity"); }
+
     function refresh() {
       if (required && !locked) void request();
     }
@@ -89,6 +91,7 @@ export function StaffSessionGuard({ children }: { children: ReactNode }) {
     window.addEventListener("pointerdown", handleActivity);
     window.addEventListener("keydown", handleActivity);
     window.addEventListener("focus", refresh);
+    window.addEventListener("myorder:session-continued", continueVerifiedSession);
     return () => {
       controller.abort();
       window.clearInterval(poll);
@@ -96,6 +99,7 @@ export function StaffSessionGuard({ children }: { children: ReactNode }) {
       window.removeEventListener("pointerdown", handleActivity);
       window.removeEventListener("keydown", handleActivity);
       window.removeEventListener("focus", refresh);
+      window.removeEventListener("myorder:session-continued", continueVerifiedSession);
     };
   }, [isLoaded, isSignedIn, sessionId, getToken, signOut, retry]);
 
