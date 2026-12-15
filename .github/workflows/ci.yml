@@ -204,7 +204,7 @@ jobs:
       - name: Run guarded staging feature release tests
         run: node --test deploy/staging-feature-release.test.mjs
       - name: Run guarded staging release workflow and Compose guard tests
-        run: node --test deploy/safe-compose.test.mjs deploy/safe-compose-release.test.mjs deploy/staging-deploy-workflow.test.mjs deploy/staging-quote-log-diagnostic.test.mjs
+        run: node --test deploy/safe-compose.test.mjs deploy/safe-compose-release.test.mjs deploy/staging-deploy-workflow.test.mjs deploy/staging-quote-log-diagnostic.test.mjs deploy/staging-worktree-recovery.test.mjs
 
 
   checkout-conversion-proof:
