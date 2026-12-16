@@ -47,11 +47,37 @@ pgSuite("platform authorization boundaries against disposable PostgreSQL 16", ()
       ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS payment_method text DEFAULT 'cash';
       ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS created_at timestamptz DEFAULT now();
       ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS assigned_csr_user_id integer;
+      ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS gross_subtotal numeric(12,2);
+      ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS discount_total numeric(12,2) NOT NULL DEFAULT 0;
+      ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS tax numeric(12,2) NOT NULL DEFAULT 0;
+      ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS customer_credit_applied numeric(12,2) NOT NULL DEFAULT 0;
+      ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS voided_at timestamptz;
       ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS catalog_item_name text DEFAULT 'fixture item';
       ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS quantity integer DEFAULT 1;
       ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS unit_price numeric(10,2) DEFAULT 1;
       ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS total_price numeric(10,2) DEFAULT 1;
       ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS created_at timestamptz DEFAULT now();
+      ALTER TABLE public.catalog_items ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT 'Uncategorized';
+      ALTER TABLE public.catalog_items ADD COLUMN IF NOT EXISTS cost_basis numeric(10,2);
+      ALTER TABLE public.lab_tech_shifts ADD COLUMN IF NOT EXISTS clocked_in_at timestamptz DEFAULT now();
+      CREATE TABLE IF NOT EXISTS public.tenant_settings (
+        id serial PRIMARY KEY, tenant_id integer NOT NULL, timezone text NOT NULL DEFAULT 'America/Los_Angeles',
+        default_currency text NOT NULL DEFAULT 'USD'
+      );
+      ALTER TABLE public.tenant_settings ADD COLUMN IF NOT EXISTS timezone text NOT NULL DEFAULT 'America/Los_Angeles';
+      ALTER TABLE public.tenant_settings ADD COLUMN IF NOT EXISTS default_currency text NOT NULL DEFAULT 'USD';
+      CREATE TABLE IF NOT EXISTS public.cash_ledger_entries (
+        id serial PRIMARY KEY, tenant_id integer NOT NULL, order_id integer NOT NULL, shift_id integer,
+        amount numeric(10,2) NOT NULL DEFAULT 0, amount_tendered numeric(10,2) NOT NULL DEFAULT 0,
+        change_given numeric(10,2) NOT NULL DEFAULT 0, entry_type text NOT NULL DEFAULT 'cash_sale_closeout',
+        created_at timestamptz NOT NULL DEFAULT now()
+      );
+      ALTER TABLE public.cash_ledger_entries ADD COLUMN IF NOT EXISTS order_id integer;
+      ALTER TABLE public.cash_ledger_entries ADD COLUMN IF NOT EXISTS shift_id integer;
+      ALTER TABLE public.cash_ledger_entries ADD COLUMN IF NOT EXISTS amount_tendered numeric(10,2) NOT NULL DEFAULT 0;
+      ALTER TABLE public.cash_ledger_entries ADD COLUMN IF NOT EXISTS change_given numeric(10,2) NOT NULL DEFAULT 0;
+      ALTER TABLE public.cash_ledger_entries ADD COLUMN IF NOT EXISTS entry_type text NOT NULL DEFAULT 'cash_sale_closeout';
+      ALTER TABLE public.cash_ledger_entries ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
       CREATE TABLE IF NOT EXISTS public.catalogue_products (
         id serial PRIMARY KEY, tenant_id integer NOT NULL REFERENCES public.tenants(id), name text NOT NULL,
         inventory_model text NOT NULL DEFAULT 'SEPARATE_VARIANTS', location_evaluation text NOT NULL DEFAULT 'PER_LOCATION',

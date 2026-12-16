@@ -63,7 +63,10 @@ CREATE TABLE public.clerk_webhook_events (
 );
 CREATE TABLE public.orders (
   id serial PRIMARY KEY, tenant_id integer NOT NULL, customer_id integer NOT NULL,
-  subtotal numeric(10,2) NOT NULL, total numeric(10,2) NOT NULL
+  subtotal numeric(10,2) NOT NULL, total numeric(10,2) NOT NULL,
+  gross_subtotal numeric(12,2), discount_total numeric(12,2) NOT NULL DEFAULT 0,
+  tax numeric(12,2) NOT NULL DEFAULT 0, customer_credit_applied numeric(12,2) NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(), assigned_csr_user_id integer, voided_at timestamptz
 );
 CREATE TABLE public.payment_refunds (
   id serial PRIMARY KEY,
@@ -74,9 +77,21 @@ CREATE TABLE public.payment_refunds (
   ))
 );
 CREATE TABLE public.catalog_items (
-  id serial PRIMARY KEY, tenant_id integer, name text, is_available boolean DEFAULT true
+  id serial PRIMARY KEY, tenant_id integer, name text, category text NOT NULL DEFAULT 'Uncategorized',
+  cost_basis numeric(10,2), is_available boolean DEFAULT true,
+  UNIQUE (tenant_id, id)
+);
+CREATE TABLE public.tenant_settings (
+  id serial PRIMARY KEY, tenant_id integer NOT NULL, timezone text NOT NULL DEFAULT 'America/Los_Angeles',
+  default_currency text NOT NULL DEFAULT 'USD'
 );
 CREATE TABLE public.inventory_templates (id serial PRIMARY KEY);
+CREATE TABLE public.inventory_locations (
+  id serial PRIMARY KEY, tenant_id integer NOT NULL, type text NOT NULL, csr_box_id integer,
+  name text NOT NULL, is_active boolean NOT NULL DEFAULT true, display_order integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (tenant_id, id)
+);
 CREATE TABLE public.order_items (
   id serial PRIMARY KEY, order_id integer, catalog_item_id integer
 );
@@ -103,6 +118,12 @@ CREATE TABLE public.lab_tech_shifts (
   payment_totals_json jsonb, summary jsonb, csr_delivery_opt_in boolean NOT NULL DEFAULT false,
   csr_delivery_earnings numeric(10,2) DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE public.cash_ledger_entries (
+  id serial PRIMARY KEY, tenant_id integer NOT NULL, order_id integer NOT NULL, shift_id integer,
+  amount numeric(10,2) NOT NULL DEFAULT 0, amount_tendered numeric(10,2) NOT NULL DEFAULT 0,
+  change_given numeric(10,2) NOT NULL DEFAULT 0, entry_type text NOT NULL DEFAULT 'cash_sale_closeout',
+  created_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE TABLE public.print_jobs (
   id serial PRIMARY KEY, tenant_id integer NOT NULL, job_output text NOT NULL DEFAULT 'order_ticket',

@@ -71,6 +71,8 @@ vi.mock("@workspace/db", () => {
     if (Array.isArray(condition)) return condition.every((item) => match(row, item));
     if (condition.op === "eq") return row[condition.field.split(".")[1]!] === condition.value;
     if (condition.op === "in") return condition.value.includes(row[condition.field.split(".")[1]!]);
+    if (condition.op === "gte") return row[condition.field.split(".")[1]!] >= condition.value;
+    if (condition.op === "lt") return row[condition.field.split(".")[1]!] < condition.value;
     if (condition.op === "and") return condition.conditions.every((item: any) => match(row, item));
     return true;
   };
@@ -131,6 +133,7 @@ vi.mock("drizzle-orm", () => ({
   count: () => ({ count: true }),
   desc: (field: unknown) => field,
   gte: (field: string, value: unknown) => ({ op: "gte", field, value }),
+  lt: (field: string, value: unknown) => ({ op: "lt", field, value }),
   lte: (field: string, value: unknown) => ({ op: "lte", field, value }),
   sql: Object.assign((strings: TemplateStringsArray, ...values: unknown[]) => ({ strings, values }), { raw: (value: string) => ({ raw: value }), join: (values: unknown[], separator: unknown) => ({ values, separator }) }),
 }));
@@ -299,6 +302,12 @@ describe("tenant report isolation", () => {
     expect(report.transactions).toHaveLength(1);
     expect(report.transactions[0]).toMatchObject({ orderId: 401, taxCollected: 0.88 });
     expect(report.grossSales).toBe(10);
+  });
+
+  it("rejects impossible reporting dates instead of normalizing them", async () => {
+    const response = await supertest(app(reportsRouter)).get("/api/admin/reports/summary?dateFrom=2026-02-30&dateTo=2026-02-30");
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatch(/valid calendar date/i);
   });
 
   it("rejects client-selected foreign tenant context", async () => {

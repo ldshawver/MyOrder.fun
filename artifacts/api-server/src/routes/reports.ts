@@ -1,5 +1,5 @@
 import { Router, type IRouter } from "express";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
 import { auditLogsTable, catalogItemsTable, cashLedgerEntriesTable, db, labTechShiftsTable, orderItemsTable, ordersTable, orderTaxSnapshotsTable, paymentAttemptsTable, tenantSettingsTable, usersTable } from "@workspace/db";
 import { requireAuth, loadDbUser, requireDbUser, requireApproved, requireRole } from "../lib/auth";
 import { requireTenantContext } from "../lib/tenantContext";
@@ -51,8 +51,16 @@ type ReportFilters = {
 
 function parseFilters(query: Record<string, unknown>): ReportFilters {
   const filters: ReportFilters = { comparison: "previous_period" };
-  if (typeof query.dateFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(query.dateFrom)) filters.dateFrom = query.dateFrom;
-  if (typeof query.dateTo === "string" && /^\d{4}-\d{2}-\d{2}$/.test(query.dateTo)) filters.dateTo = query.dateTo;
+  const parseDate = (value: unknown, name: string) => {
+    if (typeof value !== "string" || !value) return undefined;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw Object.assign(new Error(`${name} must be a calendar date in YYYY-MM-DD format.`), { status: 400 });
+    const [year, month, day] = value.split("-").map(Number);
+    const parsed = new Date(Date.UTC(year, month - 1, day));
+    if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) throw Object.assign(new Error(`${name} must be a valid calendar date.`), { status: 400 });
+    return value;
+  };
+  filters.dateFrom = parseDate(query.dateFrom, "dateFrom");
+  filters.dateTo = parseDate(query.dateTo, "dateTo");
   if (typeof query.csrId === "string" && query.csrId) {
     const n = Number(query.csrId);
     if (Number.isInteger(n) && n > 0) filters.csrId = n;
@@ -88,6 +96,21 @@ function addCalendarYears(value: string, years: number): string {
   const result = new Date(`${value}T00:00:00.000Z`);
   result.setUTCFullYear(result.getUTCFullYear() + years);
   return result.toISOString().slice(0, 10);
+}
+
+function localMidnightUtc(value: string, timeZone: string): Date {
+  const [year, month, day] = value.split("-").map(Number);
+  const target = Date.UTC(year, month - 1, day, 0, 0, 0);
+  let guess = target;
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).formatToParts(new Date(guess));
+    const part = (type: string) => Number(parts.find((item) => item.type === type)?.value ?? 0);
+    const actual = Date.UTC(part("year"), part("month") - 1, part("day"), part("hour"), part("minute"), part("second"));
+    const adjustment = target - actual;
+    if (adjustment === 0) return new Date(guess);
+    guess += adjustment;
+  }
+  return new Date(guess);
 }
 
 function reportRange(filters: ReportFilters, timeZone: string) {
@@ -498,15 +521,17 @@ router.get("/admin/reports/export.csv", ...authChain, async (req, res): Promise<
 export async function salesTaxReport(tenantId: number, query: Record<string, unknown>) {
   const [settings] = await db.select({ timezone: tenantSettingsTable.timezone }).from(tenantSettingsTable).where(eq(tenantSettingsTable.tenantId, tenantId)).limit(1);
   const filters = parseFilters(query);
-  const range = reportRange(filters, settings?.timezone || "America/Los_Angeles");
+  const timeZone = settings?.timezone || "America/Los_Angeles";
+  const range = reportRange(filters, timeZone);
   const locationId = typeof query.locationId === "string" && query.locationId ? Number(query.locationId) : null;
+  const startsAt = range.from === "1970-01-01" ? undefined : localMidnightUtc(range.from, timeZone);
+  const endsBefore = range.to === "9999-12-31" ? undefined : localMidnightUtc(addCalendarDays(range.to, 1), timeZone);
   const rows = requireCompleteReportRows(await db.select({ order: ordersTable, tax: orderTaxSnapshotsTable }).from(ordersTable).innerJoin(orderTaxSnapshotsTable, and(eq(orderTaxSnapshotsTable.tenantId, ordersTable.tenantId), eq(orderTaxSnapshotsTable.orderId, ordersTable.id))).where(and(
     eq(ordersTable.tenantId, tenantId),
+    startsAt ? gte(ordersTable.createdAt, startsAt) : undefined,
+    endsBefore ? lt(ordersTable.createdAt, endsBefore) : undefined,
     locationId ? eq(orderTaxSnapshotsTable.locationId, locationId) : undefined,
-  )).limit(REPORT_MAX_ROWS + 1), "Sales-tax report rows").filter(({ order }) => {
-    const day = localDateKey(new Date(order.createdAt), settings?.timezone || "America/Los_Angeles");
-    return day >= range.from && day <= range.to;
-  });
+  )).limit(REPORT_MAX_ROWS + 1), "Sales-tax report rows");
   // Tax snapshots preserve original collected tax. Refund tax is an append-only
   // sum of completed return records rather than a mutation of that snapshot.
   const selectedOrderIds = rows.map(({ order }) => order.id);
