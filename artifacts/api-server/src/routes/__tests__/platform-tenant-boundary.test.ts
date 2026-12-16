@@ -252,7 +252,10 @@ describe("tenant report isolation", () => {
     expect(csv.text).not.toMatch(/900|B confidential|contact-b@/);
   });
 
-  it("provides a tenant-scoped PMIX cost basis and a prior-period comparison", async () => {
+  it("provides a tenant-scoped PMIX cost basis for paid orders only and a prior-period comparison", async () => {
+    const pendingAt = new Date("2026-03-01T01:00:00.000Z");
+    fixture.orders.push({ ...fixture.orders[0], id: 109, createdAt: pendingAt, paymentStatus: "pending" });
+    fixture.items.push({ ...fixture.items[0], orderId: 109, createdAt: pendingAt, quantity: 2, totalPrice: "30.00" });
     const response = await supertest(app(reportsRouter)).get("/api/admin/reports/summary?dateFrom=2026-02-28&dateTo=2026-02-28&period=day&comparison=prior_year");
     expect(response.status).toBe(200);
     expect(response.body.reporting).toMatchObject({ timeZone: "America/Los_Angeles", range: { from: "2026-02-28", to: "2026-02-28" }, comparison: { kind: "prior_year" } });

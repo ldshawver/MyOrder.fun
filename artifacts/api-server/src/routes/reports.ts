@@ -308,8 +308,9 @@ async function buildReport(tenantId: number, query: Record<string, unknown>) {
 
   const filteredOrders = filterOrdersByProduct(filterOrders(orders, filters, range, timeZone), items, filters.product);
   const allowedOrderIds = new Set(filteredOrders.map((order) => order.id));
+  const paidOrderIds = new Set(filteredOrders.filter((order) => order.paymentStatus === "paid").map((order) => order.id));
   const filteredItems = items.filter((item) => {
-    if (!allowedOrderIds.has(item.orderId)) return false;
+    if (!paidOrderIds.has(item.orderId)) return false;
     if (filters.product && !item.catalogItemName.toLowerCase().includes(filters.product)) return false;
     return true;
   });
