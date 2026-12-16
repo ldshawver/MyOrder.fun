@@ -13,6 +13,10 @@ const fixture = vi.hoisted(() => ({
   items: [] as Array<Record<string, any>>,
   paymentAttempts: [] as Array<Record<string, any>>,
   shifts: [] as Array<Record<string, any>>,
+  catalog: [] as Array<Record<string, any>>,
+  cashEntries: [] as Array<Record<string, any>>,
+  settings: [] as Array<Record<string, any>>,
+  taxRows: [] as Array<{ order: Record<string, any>; tax: Record<string, any> }>,
   onboarding: [] as Array<Record<string, any>>,
   audits: [] as Array<Record<string, any>>,
   insertCalls: [] as Array<{ table: string; row: Record<string, any> }>,
@@ -53,21 +57,27 @@ vi.mock("@workspace/db", () => {
   const ordersTable = { id: col("orders", "id"), tenantId: col("orders", "tenantId"), createdAt: col("orders", "createdAt"), total: col("orders", "total"), paymentStatus: col("orders", "paymentStatus"), paymentMethod: col("orders", "paymentMethod"), assignedCsrUserId: col("orders", "assignedCsrUserId") };
   const orderItemsTable = { orderId: col("items", "orderId"), createdAt: col("items", "createdAt"), catalogItemName: col("items", "catalogItemName"), quantity: col("items", "quantity"), totalPrice: col("items", "totalPrice") };
   const paymentAttemptsTable = { tenantId: col("payment_attempts", "tenantId"), orderId: col("payment_attempts", "orderId"), fundingSource: col("payment_attempts", "fundingSource"), createdAt: col("payment_attempts", "createdAt"), state: col("payment_attempts", "state") };
+  const catalogItemsTable = { id: col("catalog", "id"), tenantId: col("catalog", "tenantId"), name: col("catalog", "name"), category: col("catalog", "category"), costBasis: col("catalog", "costBasis") };
+  const cashLedgerEntriesTable = { id: col("cash_entries", "id"), tenantId: col("cash_entries", "tenantId"), orderId: col("cash_entries", "orderId"), shiftId: col("cash_entries", "shiftId"), amount: col("cash_entries", "amount"), amountTendered: col("cash_entries", "amountTendered"), changeGiven: col("cash_entries", "changeGiven"), entryType: col("cash_entries", "entryType"), createdAt: col("cash_entries", "createdAt") };
+  const tenantSettingsTable = { tenantId: col("settings", "tenantId"), timezone: col("settings", "timezone"), defaultCurrency: col("settings", "currency") };
+  const orderTaxSnapshotsTable = { tenantId: col("tax_rows", "tenantId"), orderId: col("tax_rows", "orderId"), locationId: col("tax_rows", "locationId") };
   const labTechShiftsTable = { id: col("shifts", "id"), tenantId: col("shifts", "tenantId"), techId: col("shifts", "techId"), createdAt: col("shifts", "createdAt"), status: col("shifts", "status"), summary: col("shifts", "summary"), differenceAmount: col("shifts", "differenceAmount"), depositAmount: col("shifts", "depositAmount"), clockedInAt: col("shifts", "clockedInAt"), clockedOutAt: col("shifts", "clockedOutAt") };
   const onboardingRequestsTable = { id: col("onboarding", "id"), createdAt: col("onboarding", "createdAt"), status: col("onboarding", "status"), companyName: col("onboarding", "companyName"), contactEmail: col("onboarding", "contactEmail"), tenantId: col("onboarding", "tenantId") };
-  const auditLogsTable = { id: col("audits", "id"), createdAt: col("audits", "createdAt") };
-  const dataFor = (table: any) => table === tenantsTable ? fixture.tenants : table === usersTable ? fixture.users : table === ordersTable ? fixture.orders : table === orderItemsTable ? fixture.items : table === paymentAttemptsTable ? fixture.paymentAttempts : table === labTechShiftsTable ? fixture.shifts : table === onboardingRequestsTable ? fixture.onboarding : table === auditLogsTable ? fixture.audits : [];
-  const nameFor = (table: any) => table === tenantsTable ? "tenants" : table === usersTable ? "users" : table === ordersTable ? "orders" : table === orderItemsTable ? "items" : table === paymentAttemptsTable ? "payment_attempts" : table === labTechShiftsTable ? "shifts" : table === onboardingRequestsTable ? "onboarding" : table === auditLogsTable ? "audits" : "unknown";
+  const auditLogsTable = { id: col("audits", "id"), tenantId: col("audits", "tenantId"), createdAt: col("audits", "createdAt"), action: col("audits", "action"), resourceType: col("audits", "resourceType"), resourceId: col("audits", "resourceId"), actorId: col("audits", "actorId") };
+  const dataFor = (table: any) => table === tenantsTable ? fixture.tenants : table === usersTable ? fixture.users : table === ordersTable ? fixture.orders : table === orderItemsTable ? fixture.items : table === paymentAttemptsTable ? fixture.paymentAttempts : table === catalogItemsTable ? fixture.catalog : table === cashLedgerEntriesTable ? fixture.cashEntries : table === tenantSettingsTable ? fixture.settings : table === labTechShiftsTable ? fixture.shifts : table === onboardingRequestsTable ? fixture.onboarding : table === auditLogsTable ? fixture.audits : [];
+  const nameFor = (table: any) => table === tenantsTable ? "tenants" : table === usersTable ? "users" : table === ordersTable ? "orders" : table === orderItemsTable ? "items" : table === paymentAttemptsTable ? "payment_attempts" : table === catalogItemsTable ? "catalog" : table === cashLedgerEntriesTable ? "cash_entries" : table === tenantSettingsTable ? "settings" : table === labTechShiftsTable ? "shifts" : table === onboardingRequestsTable ? "onboarding" : table === auditLogsTable ? "audits" : "unknown";
   const match = (row: Record<string, any>, condition: any) => {
     if (!condition) return true;
     if (Array.isArray(condition)) return condition.every((item) => match(row, item));
     if (condition.op === "eq") return row[condition.field.split(".")[1]!] === condition.value;
     if (condition.op === "in") return condition.value.includes(row[condition.field.split(".")[1]!]);
+    if (condition.op === "gte") return row[condition.field.split(".")[1]!] >= condition.value;
+    if (condition.op === "lt") return row[condition.field.split(".")[1]!] < condition.value;
     if (condition.op === "and") return condition.conditions.every((item: any) => match(row, item));
     return true;
   };
   const db: any = {
-    execute: vi.fn(async () => []),
+    execute: vi.fn(async () => ({ rows: [] })),
     select: (selection?: any) => {
       let table: any; let condition: any;
       const builder: any = {
@@ -79,6 +89,7 @@ vi.mock("@workspace/db", () => {
         then(resolve: (rows: any[]) => unknown, reject: (error: unknown) => unknown) { return Promise.resolve(result()).then(resolve, reject); },
       };
       const result = () => {
+        if (selection?.order && selection?.tax) return fixture.taxRows.filter(({ order }) => match(order, condition));
         const rows = dataFor(table).filter((row: Record<string, any>) => match(row, condition));
         if (selection?.count) return [{ count: rows.length }];
         return rows;
@@ -112,7 +123,7 @@ vi.mock("@workspace/db", () => {
       }
     },
   };
-  return { db, tenantsTable, usersTable, ordersTable, orderItemsTable, paymentAttemptsTable, labTechShiftsTable, onboardingRequestsTable, auditLogsTable };
+  return { db, tenantsTable, usersTable, ordersTable, orderItemsTable, orderTaxSnapshotsTable, paymentAttemptsTable, catalogItemsTable, cashLedgerEntriesTable, tenantSettingsTable, labTechShiftsTable, onboardingRequestsTable, auditLogsTable };
 });
 
 vi.mock("drizzle-orm", () => ({
@@ -122,14 +133,15 @@ vi.mock("drizzle-orm", () => ({
   count: () => ({ count: true }),
   desc: (field: unknown) => field,
   gte: (field: string, value: unknown) => ({ op: "gte", field, value }),
+  lt: (field: string, value: unknown) => ({ op: "lt", field, value }),
   lte: (field: string, value: unknown) => ({ op: "lte", field, value }),
-  sql: Object.assign((strings: TemplateStringsArray, ...values: unknown[]) => ({ strings, values }), { raw: (value: string) => ({ raw: value }) }),
+  sql: Object.assign((strings: TemplateStringsArray, ...values: unknown[]) => ({ strings, values }), { raw: (value: string) => ({ raw: value }), join: (values: unknown[], separator: unknown) => ({ values, separator }) }),
 }));
 
 import adminRouter from "../admin";
 import auditRouter from "../audit";
 import onboardingRouter from "../onboarding";
-import reportsRouter, { csvEscape } from "../reports";
+import reportsRouter, { csvEscape, salesTaxReport } from "../reports";
 
 const platformCases = [
   { name: "stats", method: "get", path: "/api/admin/stats" },
@@ -163,13 +175,17 @@ beforeEach(() => {
     { id: 1, clerkId: "tenant-a-admin", email: "a-admin@test.invalid", firstName: "Tenant", lastName: "A", role: "tenant_admin", tenantId: 1, status: "approved" },
     { id: 2, clerkId: "applicant-b", email: "contact-b@private.invalid", firstName: "Applicant", lastName: "B", role: "user", tenantId: null, status: "pending", approvedByClerkId: null, approvedAt: null },
   ];
+  fixture.settings = [{ tenantId: 1, timezone: "America/Los_Angeles", currency: "USD" }, { tenantId: 2, timezone: "America/Los_Angeles", currency: "USD" }];
+  fixture.catalog = [{ id: 501, tenantId: 1, name: "A item", category: "A", costBasis: "5.00" }, { id: 601, tenantId: 2, name: "B confidential item", category: "B", costBasis: "800.00" }];
+  fixture.cashEntries = [{ id: 1, tenantId: 1, orderId: 101, shiftId: 11, amount: "15.00", amountTendered: "15.00", changeGiven: "0.00", entryType: "cash_sale_closeout", createdAt: new Date("2026-03-01T00:00:00Z") }];
+  fixture.taxRows = [];
   fixture.orders = [
-    { id: 101, tenantId: 1, createdAt: new Date("2026-03-01T00:00:00Z"), total: "15.00", paymentStatus: "paid", paymentMethod: "cash", assignedCsrUserId: 1 },
-    { id: 201, tenantId: 2, createdAt: new Date("2026-03-01T00:00:00Z"), total: "900.00", paymentStatus: "paid", paymentMethod: "paypal", assignedCsrUserId: 2 },
+    { id: 101, tenantId: 1, createdAt: new Date("2026-03-01T00:00:00Z"), total: "15.00", subtotal: "15.00", grossSubtotal: "15.00", discountTotal: "0", tax: "0", paymentStatus: "paid", paymentMethod: "cash", assignedCsrUserId: 1 },
+    { id: 201, tenantId: 2, createdAt: new Date("2026-03-01T00:00:00Z"), total: "900.00", subtotal: "900.00", grossSubtotal: "900.00", discountTotal: "0", tax: "0", paymentStatus: "paid", paymentMethod: "paypal", assignedCsrUserId: 2 },
   ];
   fixture.items = [
-    { orderId: 101, createdAt: new Date(), catalogItemName: "A item", quantity: 1, totalPrice: "15.00" },
-    { orderId: 201, createdAt: new Date(), catalogItemName: "B confidential item", quantity: 1, totalPrice: "900.00" },
+    { orderId: 101, catalogItemId: 501, createdAt: new Date(), catalogItemName: "A item", quantity: 1, totalPrice: "15.00" },
+    { orderId: 201, catalogItemId: 601, createdAt: new Date(), catalogItemName: "B confidential item", quantity: 1, totalPrice: "900.00" },
   ];
   fixture.paymentAttempts = [
     { tenantId: 1, orderId: 101, fundingSource: "cash", state: "captured", createdAt: new Date("2026-03-01T00:00:00Z") },
@@ -234,6 +250,67 @@ describe("tenant report isolation", () => {
     expect(csv.status).toBe(200);
     expect(csv.text).toContain("15");
     expect(csv.text).not.toMatch(/900|B confidential|contact-b@/);
+  });
+
+  it("provides a tenant-scoped PMIX cost basis for paid orders only and a prior-period comparison", async () => {
+    const pendingAt = new Date("2026-03-01T01:00:00.000Z");
+    fixture.orders.push({ ...fixture.orders[0], id: 109, createdAt: pendingAt, paymentStatus: "pending" });
+    fixture.items.push({ ...fixture.items[0], orderId: 109, createdAt: pendingAt, quantity: 2, totalPrice: "30.00" });
+    const response = await supertest(app(reportsRouter)).get("/api/admin/reports/summary?dateFrom=2026-02-28&dateTo=2026-02-28&period=day&comparison=prior_year");
+    expect(response.status).toBe(200);
+    expect(response.body.reporting).toMatchObject({ timeZone: "America/Los_Angeles", range: { from: "2026-02-28", to: "2026-02-28" }, comparison: { kind: "prior_year" } });
+    expect(response.body.totals).toMatchObject({ grossSales: 15, netSales: 15, taxesCollected: 0, discounts: 0, revenue: 15 });
+    expect(response.body.productPerformance).toEqual(expect.arrayContaining([expect.objectContaining({ name: "A item", category: "A", quantity: 1, revenue: 15, cost: 5, profit: 10, costKnown: true })]));
+    expect(response.body.categoryPerformance).toEqual(expect.arrayContaining([expect.objectContaining({ category: "A", revenue: 15, cost: 5, profit: 10 })]));
+    expect(response.body.comparison.revenue).toBe(0);
+    expect(JSON.stringify(response.body)).not.toMatch(/B confidential|800|900/);
+  });
+
+  it("scopes Z cash and shift reconciliation plus comparisons to the same selected filters", async () => {
+    const selectedAt = new Date("2026-03-01T18:00:00.000Z"); // Mar 1 in Los Angeles
+    const comparisonAt = new Date("2026-02-28T18:00:00.000Z");
+    fixture.orders = [
+      { id: 301, tenantId: 1, createdAt: selectedAt, total: "10", subtotal: "10", grossSubtotal: "10", discountTotal: "0", tax: "0", paymentStatus: "paid", paymentMethod: "cash", assignedCsrUserId: 1 },
+      { id: 302, tenantId: 1, createdAt: selectedAt, total: "90", subtotal: "90", grossSubtotal: "90", discountTotal: "0", tax: "0", paymentStatus: "paid", paymentMethod: "cash", assignedCsrUserId: 1 },
+      { id: 303, tenantId: 1, createdAt: comparisonAt, total: "8", subtotal: "8", grossSubtotal: "8", discountTotal: "0", tax: "0", paymentStatus: "paid", paymentMethod: "cash", assignedCsrUserId: 1 },
+    ];
+    fixture.items = [
+      { orderId: 301, catalogItemId: 501, createdAt: selectedAt, catalogItemName: "Selected", quantity: 1, totalPrice: "10" },
+      { orderId: 302, catalogItemId: 501, createdAt: selectedAt, catalogItemName: "Other", quantity: 1, totalPrice: "90" },
+      { orderId: 303, catalogItemId: 501, createdAt: comparisonAt, catalogItemName: "Selected", quantity: 1, totalPrice: "8" },
+    ];
+    fixture.shifts = [
+      { id: 31, tenantId: 1, techId: 1, createdAt: selectedAt, clockedInAt: selectedAt, status: "clocked_out", summary: {}, differenceAmount: "2", depositAmount: "20" },
+      { id: 32, tenantId: 1, techId: 1, createdAt: new Date("2026-03-02T18:00:00.000Z"), clockedInAt: new Date("2026-03-02T18:00:00.000Z"), status: "clocked_out", summary: {}, differenceAmount: "99", depositAmount: "99" },
+    ];
+    fixture.cashEntries = [
+      { id: 31, tenantId: 1, orderId: 301, shiftId: 31, amount: "10", amountTendered: "10", changeGiven: "0", entryType: "cash_sale_closeout", createdAt: selectedAt },
+      { id: 32, tenantId: 1, orderId: 302, shiftId: 31, amount: "90", amountTendered: "90", changeGiven: "0", entryType: "cash_sale_closeout", createdAt: selectedAt },
+      { id: 33, tenantId: 1, orderId: 303, shiftId: 31, amount: "8", amountTendered: "8", changeGiven: "0", entryType: "cash_sale_closeout", createdAt: comparisonAt },
+      { id: 34, tenantId: 1, orderId: 999, shiftId: 32, amount: "99", amountTendered: "99", changeGiven: "0", entryType: "cash_sale_closeout", createdAt: new Date("2026-03-02T18:00:00.000Z") },
+    ];
+    const response = await supertest(app(reportsRouter)).get("/api/admin/reports/summary?dateFrom=2026-03-01&dateTo=2026-03-01&csrId=1&paymentMethod=cash&product=Selected&comparison=prior_day");
+    expect(response.status).toBe(200);
+    expect(response.body.totals).toMatchObject({ revenue: 10, discrepancyTotal: 2 });
+    expect(response.body.zReport.cash).toMatchObject({ sales: 10, shiftDeposit: 20, shiftDifference: 2 });
+    expect(response.body.comparison).toMatchObject({ revenue: 8, cashSales: 8 });
+  });
+
+  it("filters tax snapshots by the tenant-local day instead of UTC boundaries", async () => {
+    fixture.taxRows = [
+      { order: { id: 401, tenantId: 1, createdAt: new Date("2026-03-01T07:59:59.000Z"), paymentStatus: "paid", total: "10", paymentMethod: "cash", customerCreditApplied: "0", voidedAt: null }, tax: { grossSales: "10", discountAmount: "0", taxableSubtotal: "10", nonTaxableSubtotal: "0", taxCalculated: "0.88", taxCollected: "0.88", jurisdiction: "Sacramento", taxRate: "0.0875" } },
+      { order: { id: 402, tenantId: 1, createdAt: new Date("2026-03-01T08:00:00.000Z"), paymentStatus: "paid", total: "20", paymentMethod: "cash", customerCreditApplied: "0", voidedAt: null }, tax: { grossSales: "20", discountAmount: "0", taxableSubtotal: "20", nonTaxableSubtotal: "0", taxCalculated: "1.75", taxCollected: "1.75", jurisdiction: "Sacramento", taxRate: "0.0875" } },
+    ];
+    const report = await salesTaxReport(1, { dateFrom: "2026-02-28", dateTo: "2026-02-28" });
+    expect(report.transactions).toHaveLength(1);
+    expect(report.transactions[0]).toMatchObject({ orderId: 401, taxCollected: 0.88 });
+    expect(report.grossSales).toBe(10);
+  });
+
+  it("rejects impossible reporting dates instead of normalizing them", async () => {
+    const response = await supertest(app(reportsRouter)).get("/api/admin/reports/summary?dateFrom=2026-02-30&dateTo=2026-02-30");
+    expect(response.status).toBe(400);
+    expect(response.body.error).toMatch(/valid calendar date/i);
   });
 
   it("rejects client-selected foreign tenant context", async () => {
