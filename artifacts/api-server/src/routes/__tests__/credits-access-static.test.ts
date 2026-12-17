@@ -34,6 +34,12 @@ describe("Customer Credit access safeguards", () => {
     expect(creditsSource).toContain('requirePermission("billing.manage")');
   });
 
+  it("orders Customer Credit users by first name before a future pagination boundary", () => {
+    expect(creditsSource).toContain("lower(nullif(btrim(${usersTable.firstName}), '')) ASC NULLS LAST");
+    expect(creditsSource).toContain("lower(nullif(btrim(${usersTable.lastName}), '')) ASC NULLS LAST");
+    expect(creditsSource).toContain("usersTable.id,");
+  });
+
   it("prevents other-user order credit application", () => {
     expect(paymentsSource).toContain("eq(ordersTable.customerId, actor.id)");
     expect(paymentsSource).toContain("eq(ordersTable.tenantId, actor.tenantId!)");
