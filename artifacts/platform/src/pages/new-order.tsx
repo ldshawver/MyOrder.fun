@@ -578,7 +578,7 @@ export default function NewOrder() {
           tipAmount,
           deliveryMethod,
           ...(deliveryQuote ? { deliveryQuoteId: deliveryQuote.quoteId } : {}),
-          ...(shippingAddress.trim() ? { shippingAddress: shippingAddress.trim() } : {}),
+          ...(deliveryMethod !== "pickup" && shippingAddress.trim() ? { shippingAddress: shippingAddress.trim() } : {}),
           ...((deliveryMethod === "pickup" || deliveryMethod === "uber_direct") && pickupLocationId ? { pickupLocationId } : {}),
           ...((deliveryMethod === "pickup" || deliveryMethod === "uber_direct") && pickupChoice && pickupChoice !== "immediate" ? { pickupAt: pickupChoice } : {}),
         }),

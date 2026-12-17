@@ -29,6 +29,7 @@ describe("location pickup-hours UI wiring", () => {
   it("submits the selected location and server-issued slot with quote and order requests", () => {
     expect(checkout.match(/pickupLocationId/g)?.length).toBeGreaterThan(5);
     expect(checkout.match(/pickupAt/g)?.length).toBeGreaterThanOrEqual(2);
+    expect(checkout).toContain('...(deliveryMethod !== "pickup" && shippingAddress.trim() ? { shippingAddress: shippingAddress.trim() } : {}),');
   });
 
   it("provides tenant-admin controls and shows the immutable order label", () => {
