@@ -118,7 +118,7 @@ describe("print job status integrity", () => {
     expect(updateSets.at(-1)).toMatchObject({ status: "printed" });
   });
 
-  it("pulses only an enabled drawer for a cash customer receipt", async () => {
+  it("never pulses on a legacy receipt even if its payload requested a drawer", async () => {
     let requestBody: Record<string, unknown> = {};
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
       requestBody = JSON.parse(String(init?.body));
@@ -126,7 +126,7 @@ describe("print job status integrity", () => {
     });
     await dispatchReceiptJob({ id: 44, tenantId: 1, locationId: null, retryCount: 0, maxRetries: 1, renderedText: "TEST", renderFormat: "text", payloadJson: { openCashDrawer: true } } as never,
       { id: 1, tenantId: 1, locationId: null, routingScope: "general", isActive: true, connectionType: "bridge", bridgeUrl: "http://mac.test:3100", bridgePrinterName: "Brightek_POS80", supportsCashDrawer: true } as never);
-    expect(requestBody.openCashDrawer).toBe(true);
+    expect(requestBody.openCashDrawer).toBe(false);
     expect(requestBody.text).toContain("\x1bp\x00\x19\x19");
   });
 
@@ -142,7 +142,7 @@ describe("print job status integrity", () => {
     expect(requestBody.text).not.toContain("\x1bp\x00\x19\x19");
   });
 
-  it("sends the existing drawer pulse once before a PDF receipt", async () => {
+  it("does not pulse for a PDF receipt", async () => {
     const bodies: Array<Record<string, unknown>> = [];
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_url, init) => {
       bodies.push(JSON.parse(String(init?.body)));
@@ -150,18 +150,23 @@ describe("print job status integrity", () => {
     });
     await dispatchReceiptJob({ id: 46, tenantId: 1, locationId: null, retryCount: 0, maxRetries: 1, renderedText: "TEST", renderFormat: "pdf", payloadJson: { openCashDrawer: true, pdfBase64: "JVBERi0=" } } as never,
       { id: 1, tenantId: 1, locationId: null, routingScope: "general", isActive: true, connectionType: "bridge", bridgeUrl: "http://mac.test:3100", bridgePrinterName: "Brightek_POS80", supportsCashDrawer: true } as never);
-    expect(bodies).toHaveLength(2);
-    expect(bodies[0]).toMatchObject({ role: "cash_drawer", raw: true, copies: 1, text: "\x1b@\x1bp\x00\x19\x19" });
-    expect(bodies[1]).toMatchObject({ raw: false, openCashDrawer: false, documentBase64: "JVBERi0=" });
-    expect(updateSets.some(update => (update.payloadJson as Record<string, unknown>)?.drawerPulseQueued === true)).toBe(true);
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]).toMatchObject({ raw: false, openCashDrawer: false, documentBase64: "JVBERi0=" });
   });
 
-  it("refuses to repeat a PDF drawer pulse whose outcome is uncertain", async () => {
-    const send = vi.spyOn(globalThis, "fetch");
-    await dispatchReceiptJob({ id: 47, tenantId: 1, locationId: null, retryCount: 0, maxRetries: 1, renderedText: "TEST", renderFormat: "pdf", payloadJson: { openCashDrawer: true, drawerPulseAttempted: true, pdfBase64: "JVBERi0=" } } as never,
-      { id: 1, tenantId: 1, locationId: null, routingScope: "general", isActive: true, connectionType: "bridge", bridgeUrl: "http://mac.test:3100", bridgePrinterName: "Brightek_POS80", supportsCashDrawer: true } as never);
-    expect(send).not.toHaveBeenCalled();
-    expect(updateSets.at(-1)).toMatchObject({ status: "failed", errorMessage: expect.stringContaining("staff verification") });
+  it("sends one standalone raw pulse only to a drawer-capable active printer", async () => {
+    const { pulseRegisterDrawer } = await import("../printService");
+    const send = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ success: true }), { status: 200 }));
+    const printer = { tenantId: 1, isActive: true, supportsCashDrawer: true, connectionType: "bridge",
+      bridgeUrl: "http://mac.test:3100", bridgePrinterName: "Brightek_POS80", apiKey: "fixture", copies: 4 };
+    expect(await pulseRegisterDrawer({ ...printer, supportsCashDrawer: false } as never, 8)).toBe(false);
+    expect(await pulseRegisterDrawer({ ...printer, isActive: false } as never, 8)).toBe(false);
+    expect(await pulseRegisterDrawer(printer as never, 8)).toBe(true);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(send.mock.calls[0][1]?.body))).toMatchObject({
+      role: "cash_drawer", raw: true, copies: 1, text: "\x1b@\x1bp\x00\x19\x19",
+    });
   });
 
   it("retries a PDF slip without repeating an already confirmed drawer pulse", async () => {
@@ -410,7 +415,12 @@ describe("print job status integrity", () => {
       copies: 1,
       apiKey: null,
     } as never);
-    expect(JSON.stringify(updateWheres[0])).toContain("o.payment_status = 'paid'");
+    const claim = JSON.stringify(updateWheres[0]);
+    expect(claim).toContain("o.payment_status = 'paid'");
+    expect(claim).toContain("o.selected_payment_method = 'cash'");
+    expect(claim).toContain("o.payment_intent_id IS NULL");
+    expect(claim).toContain("c.provider_capture_id = o.payment_intent_id");
+    expect(claim).toContain("closed_for_payment_review");
     expect(updateSets.at(-1)).toMatchObject({ status: "retrying" });
     expect(insertedAttempts.some((row) => String(row.idempotencyKey ?? "").startsWith("reroute:"))).toBe(false);
   });
@@ -507,14 +517,14 @@ describe("print job status integrity", () => {
   });
 });
 
-it("prints only completed paid receipts and only opens a configured cash drawer", async () => {
+it("prints only completed paid receipts and never opens a drawer", async () => {
   const { automaticOrderReceiptPolicy } = await import("../printService");
   const pending = { status: "confirmed", paymentStatus: "paid", selectedPaymentMethod: "cash", cashDrawerConfigured: true };
   const closed = { ...pending, status: "completed", closeoutReceipt: true };
   expect(automaticOrderReceiptPolicy(pending)).toEqual({ printReceipt: false, openCashDrawer: false });
   expect(automaticOrderReceiptPolicy({ ...pending, closeoutReceipt: true })).toEqual({ printReceipt: false, openCashDrawer: false });
   expect(automaticOrderReceiptPolicy({ ...closed, paymentStatus: "unpaid" })).toEqual({ printReceipt: false, openCashDrawer: false });
-  expect(automaticOrderReceiptPolicy(closed)).toEqual({ printReceipt: true, openCashDrawer: true });
+  expect(automaticOrderReceiptPolicy(closed)).toEqual({ printReceipt: true, openCashDrawer: false });
   expect(automaticOrderReceiptPolicy({ ...closed, cashDrawerConfigured: false })).toEqual({ printReceipt: true, openCashDrawer: false });
   expect(automaticOrderReceiptPolicy({ ...closed, selectedPaymentMethod: "paypal" })).toEqual({ printReceipt: true, openCashDrawer: false });
 });
