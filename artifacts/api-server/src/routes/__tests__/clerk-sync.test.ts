@@ -39,6 +39,7 @@ vi.mock("@workspace/db", () => {
   const usersTable = {
     id: "id",
     clerkId: "clerkId",
+    contactPhone: "contactPhone",
     status: "status",
     createdAt: "createdAt",
   };
@@ -484,6 +485,34 @@ describe("PATCH /api/users/:id/status", () => {
 });
 
 describe("loadDbUser sync-on-read (DB role wins)", () => {
+  it("reconciles a saved Clerk phone when the existing app customer has none", async () => {
+    seedPending(6, "phone-reconciliation-clerk-id");
+    const dbRow = dbState.users.find((u) => u.id === 6)!;
+    dbRow.status = "approved";
+    dbRow.tenantId = 1;
+    dbRow.contactPhone = null;
+    mockUserId = "phone-reconciliation-clerk-id";
+    mockSessionClaims = {};
+    vi.mocked(clerkClient.users.getUser).mockResolvedValue({
+      id: "phone-reconciliation-clerk-id",
+      emailAddresses: [{ id: "email_1", emailAddress: "customer@example.com", verification: { status: "verified" } }],
+      primaryEmailAddressId: "email_1",
+      phoneNumbers: [{ id: "phone_1", phoneNumber: "+15551234567" }],
+      primaryPhoneNumberId: "phone_1",
+      publicMetadata: {},
+    } as never);
+
+    const app = express();
+    app.use(express.json());
+    app.get("/whoami", requireAuth, loadDbUser, (req, res) => res.json({ phone: req.dbUser?.contactPhone }));
+
+    const res = await supertest(app).get("/whoami");
+    expect(res.status).toBe(200);
+    expect(clerkClient.users.getUser).toHaveBeenCalledTimes(2);
+    expect(res.body.phone).toBe("+15551234567");
+    expect(dbRow.contactPhone).toBe("+15551234567");
+  });
+
   it("does not treat Clerk publicMetadata.status as an approval decision", async () => {
     seedPending(7, "round-trip-clerk-id");
     mockUserId = "round-trip-clerk-id";
