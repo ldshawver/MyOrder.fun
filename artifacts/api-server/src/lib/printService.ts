@@ -21,7 +21,6 @@ import {
   printSettingsTable,
   adminSettingsTable,
   shiftPrintAssignmentsTable,
-  labTechShiftsTable,
 } from "@workspace/db";
 import { eq, and, inArray, lt, sql } from "drizzle-orm";
 import { decodeStoredReceiptText, renderCustomerReceipt, renderCustomerReceiptBody } from "./receiptRenderer";
