@@ -9,18 +9,20 @@ describe("Speed Order staff screen", () => {
   it("uses the server-ranked top nine and same-tenant member service", () => {
     expect(page).toContain('"/api/speed-order/top-nine"');
     expect(page).toContain("/api/speed-order/members?q=");
-    expect(page).toContain('className="grid grid-cols-3 gap-2"');
+    expect(page).toContain('slots.slice(0, 9)');
     expect(page).toContain('"X-Speed-Order-Member-Id"');
   });
 
-  it("shows category controls above products and can load more items into the same order", () => {
-    const categoryControls = page.indexOf('aria-label="Product categories"');
-    expect(categoryControls).toBeGreaterThan(-1);
-    expect(categoryControls).toBeLessThan(page.indexOf('className="grid grid-cols-3 gap-2"'));
-    expect(page).toContain('"/api/speed-order/categories"');
-    expect(page).toContain("/api/speed-order/category-items?");
-    expect(page).toContain("getNextPageParam: page => page.nextCursor");
+  it("keeps browsing out of the register and limits pin lookup to authorized edits", () => {
+    expect(page).not.toMatch(/categor(y|ies)|useInfiniteQuery|Load more products|<img src=\{imageUrl\}/i);
+    expect(page).toContain("<img src={paymentQr}");
+    expect(page).toContain("canPin && editSlot !== null && lookup.length >= 2");
+    expect(page).toContain('"/api/speed-order/pins"');
+    expect(page).toContain('method: "PUT"');
+    expect(page).toContain('s.source === "pin" && s.slot !== editSlot');
+    expect(page).toContain("Use automatic ranking");
     expect(page).toContain("changeQuantity(id, 1)");
+    expect(page).toContain("changeQuantity(id, -1)");
   });
 
   it("reuses authoritative conversion, quote, order, and cash closeout", () => {
@@ -49,5 +51,13 @@ describe("Speed Order staff screen", () => {
   it("is routed and linked only inside the staff surfaces", () => {
     expect(app).toContain('{isStaff && <Route path="/staff/speed-order"');
     expect(layout).toContain('{ href: "/staff/speed-order", label: "Speed Order", icon: Zap, roles: SHIFT_ROLES }');
+  });
+
+  it("uses compact Speed 9 rows and exposes an Orders shortcut", () => {
+    expect(page).toContain("MyOrder register");
+    expect(page).toContain("Quick register");
+    expect(page).toContain('href="/staff/orders"');
+    expect(page).toContain("Edit Speed 9");
+    expect(page).toContain('<ol aria-label="Speed 9"');
   });
 });

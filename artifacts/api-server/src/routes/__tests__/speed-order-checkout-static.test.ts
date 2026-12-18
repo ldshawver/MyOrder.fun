@@ -23,6 +23,12 @@ describe("Speed Order member checkout boundary", () => {
     expect(orders).toContain('hasPermission(staff, "customers.view", tenantId)');
   });
 
+  it("limits the POS register catalogue to tenant-local MyOrder items", () => {
+    expect(speedOrder).toContain("eq(catalogItemsTable.isLocalAlavont, true)");
+    expect(speedOrder).toContain("eq(catalogItemsTable.isWooManaged, false)");
+    expect(speedOrder).toContain("myOrderCatalogue(tenantId)");
+  });
+
   it("limits checkout ownership to an eligible customer in the actor tenant", () => {
     expect(orders).toContain("eq(usersTable.tenantId, tenantId)");
     expect(orders).toContain('eq(usersTable.status, "approved")');

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "@clerk/react";
-import { CheckCircle2, Minus, Plus, RefreshCw, Search, ShoppingBasket } from "lucide-react";
+import { CheckCircle2, ClipboardList, Minus, Plus, RefreshCw, Search, ShoppingBasket, UserRound, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useStorefrontClosure } from "@/components/StorefrontClosureNotice";
 
 type Slot = { slot: number; source: "pin" | "rank" | "empty"; catalogItemId: number | null; units: number; name: string | null; price: number | null; imageUrl: string | null };
-type CategoryPage = { items: Array<{ id: number; name: string; price: number }>; nextCursor: number | null };
+
 type Member = { id: number; name: string; terms?: { text: string; version: number } };
 type PickupLocation = { locationId: number; locationName: string; configured: boolean; immediateAvailable: boolean; slots: Array<{ at: string; label: string }>; message: string };
 type CheckoutQuote = { merchandiseSubtotal: number; customerTax: number; deliveryFee: number; tipAmount: number; finalAmountDue: number; tenderDue: number; checkoutTaxQuoteToken: string; pickup?: { locationId: number; pickupAt: string } | null };
@@ -27,7 +27,11 @@ function errorMessage(value: unknown, fallback: string) {
 export default function SpeedOrder() {
   const { getToken, sessionId } = useAuth();
   const { data: activeClosure } = useStorefrontClosure();
-  const [category, setCategory] = useState<string | null>(null);
+  const [canPin, setCanPin] = useState(false);
+  const [editSlot, setEditSlot] = useState<number | null>(null);
+  const [term, setTerm] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [editError, setEditError] = useState("");
   const [slots, setSlots] = useState<Slot[]>([]);
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [loading, setLoading] = useState(true);
@@ -77,26 +81,19 @@ export default function SpeedOrder() {
     return () => { current = false; };
   }, [digitalOrder]);
 
-  const categories = useQuery({
-    queryKey: ["speed-order", sessionId, "categories"],
-    enabled: !!sessionId,
-    queryFn: ({ signal }) => request<{ categories: string[] }>("/api/speed-order/categories", { signal }),
-  });
-  const categoryItems = useInfiniteQuery({
-    queryKey: ["speed-order", sessionId, "category-items", category],
-    enabled: !!sessionId && category !== null,
-    initialPageParam: 0,
-    queryFn: ({ pageParam, signal }) => {
-      const params = new URLSearchParams({ category: category ?? "", after: String(pageParam) });
-      return request<CategoryPage>(`/api/speed-order/category-items?${params}`, { signal });
-    },
-    getNextPageParam: page => page.nextCursor ?? undefined,
+  const lookup = term.trim().replace(/[\\%_]/g, "").trim();
+  const matches = useQuery({
+    queryKey: ["speed-order", sessionId, "pin-search", lookup],
+    enabled: !!sessionId && canPin && editSlot !== null && lookup.length >= 2,
+    queryFn: ({ signal }) => request<{ items: { id: number; name: string; price: number }[] }>(
+      `/api/speed-order/catalog?q=${encodeURIComponent(lookup)}`, { signal }),
   });
 
   const loadTopNine = useCallback(async () => {
     setLoading(true); setLoadError(null);
     try {
-      const data = await request<{ slots: Slot[] }>("/api/speed-order/top-nine");
+      const data = await request<{ slots: Slot[]; canPin: boolean }>("/api/speed-order/top-nine");
+      setCanPin(data.canPin === true);
       setSlots(Array.isArray(data.slots) ? data.slots : []);
     } catch (error) { setLoadError(error instanceof Error ? error.message : "Could not load Speed Order."); }
     finally { setLoading(false); }
@@ -232,84 +229,88 @@ export default function SpeedOrder() {
     </section>;
   }
 
-  const categoryProducts = categoryItems.data?.pages.flatMap(page => page.items) ?? [];
-  const visibleItems = category === null
-    ? slots.map(slot => ({ key: slot.slot, id: slot.catalogItemId, name: slot.name, price: slot.price }))
-    : categoryProducts.map(item => ({ ...item, key: item.id }));
-  const productsLoading = category === null ? loading : categoryItems.isPending;
-  const productsError = category === null ? loadError : categoryItems.error?.message;
-  const refreshProducts = () => category === null ? loadTopNine() : categoryItems.refetch();
+  function edit(slot: number | null) {
+    setEditSlot(slot); setTerm(""); setEditError("");
+  }
+  async function saveSlot(id: number | null) {
+    if (!canPin || editSlot === null || saving || itemCount || busy) return;
+    const pins = slots.flatMap(s => s.source === "pin" && s.slot !== editSlot && s.catalogItemId !== null
+      ? [{ slot: s.slot, catalogItemId: s.catalogItemId }] : []);
+    if (id !== null) pins.push({ slot: editSlot, catalogItemId: id });
+    setSaving(true); setEditError("");
+    try {
+      await request("/api/speed-order/pins", { method: "PUT", body: JSON.stringify({ pins }) });
+      edit(null);
+      await loadTopNine();
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : "Could not save Speed 9.");
+    } finally { setSaving(false); }
+  }
 
   if (success) return <section className="mx-auto max-w-lg py-8" data-testid="speed-order-success"><div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-6 text-center"><CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" /><h1 className="mt-3 text-2xl font-bold">Order complete</h1><p className="mt-2">Order #{success.orderId} · ${success.total.toFixed(2)}</p><p className="text-sm text-muted-foreground">Change due: ${success.change.toFixed(2)}</p><Button className="mt-5 w-full min-h-12" onClick={() => setSuccess(null)}>Start another Speed Order</Button></div></section>;
 
-  return <section className="mx-auto max-w-4xl space-y-5" data-testid="speed-order-screen">
-    <div><h1 className="text-2xl font-bold">Speed Order</h1><p className="mt-1 text-sm text-muted-foreground">Member pickup and cash checkout</p></div>
-    <div className="rounded-xl border bg-card p-4"><label className="text-sm font-semibold" htmlFor="member-search">1. Select customer</label><div className="relative mt-2"><Search className="absolute left-3 top-3 h-4 w-4 text-muted-foreground" /><Input id="member-search" disabled={busy !== null} className="h-11 pl-9" value={memberQuery} onChange={event => { setMemberQuery(event.target.value); setSelectedMember(null); }} placeholder="Search name or email" /></div>
-      <Button type="button" variant="outline" className="mt-2" disabled={busy !== null}
+  return <section className="mx-auto max-w-7xl space-y-5" data-testid="speed-order-screen">
+    <header className="overflow-hidden rounded-3xl border bg-gradient-to-br from-primary/15 via-card to-amber-500/10 p-5 shadow-sm sm:p-7">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div className="flex items-center gap-4"><div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-lg"><Zap className="h-7 w-7" /></div><div><p className="text-xs font-bold uppercase tracking-[0.2em] text-primary">MyOrder register</p><h1 className="mt-1 text-3xl font-black tracking-tight sm:text-4xl">Speed Order</h1><p className="mt-1 text-sm text-muted-foreground">Select a customer and add items from Speed 9.</p></div></div>
+        <a href="/staff/orders" className="inline-flex min-h-12 items-center gap-2 rounded-xl border bg-background px-4 text-sm font-bold shadow-sm transition-colors hover:bg-muted"><ClipboardList className="h-5 w-5" />Orders</a>
+      </div>
+      <div className="mt-5 flex flex-wrap gap-2 text-xs font-semibold text-muted-foreground"><span className="rounded-full border bg-background/80 px-3 py-1">Quick register</span><span className="rounded-full border bg-background/80 px-3 py-1">{itemCount} item{itemCount === 1 ? "" : "s"} in register</span>{selectedMember && <span className="rounded-full border bg-background/80 px-3 py-1">Customer: {selectedMember.name}</span>}</div>
+    </header>
+    <div className="rounded-2xl border bg-card p-4 shadow-sm"><div className="flex items-center gap-2"><UserRound className="h-5 w-5 text-primary" /><label className="text-base font-bold" htmlFor="member-search">Customer</label><span className="text-xs text-muted-foreground">Start here</span></div><div className="relative mt-3"><Search className="absolute left-3 top-3 h-5 w-5 text-muted-foreground" /><Input id="member-search" disabled={busy !== null} className="h-12 pl-10 text-base" value={memberQuery} onChange={event => { setMemberQuery(event.target.value); setSelectedMember(null); }} placeholder="Search name or email" /></div>
+      <Button type="button" variant="outline" className="mt-3 min-h-11 font-bold" disabled={busy !== null}
         onClick={() => void selectGuest()}>Guest</Button>
       {selectedMember ? <div className="mt-2 rounded-lg bg-primary/10 p-3 font-medium">{selectedMember.name}</div> : <div className="mt-2 max-h-44 overflow-y-auto rounded-lg border">{membersLoading ? <p className="p-3 text-sm text-muted-foreground">Loading members…</p> : members.length ? members.map(member => <button type="button" key={member.id} disabled={busy !== null} onClick={() => { setSelectedMember(member); setMemberQuery(member.name); }} className="block min-h-11 w-full border-b px-3 py-2 text-left text-sm last:border-0 hover:bg-muted">{member.name}</button>) : <p className="p-3 text-sm text-muted-foreground">No eligible members found.</p>}</div>}</div>
-    <div className="rounded-xl border bg-card p-4">
+    <div className="rounded-2xl border bg-card p-4 shadow-sm sm:p-5">
       <div className="mb-3 flex items-center justify-between">
-        <h2 className="font-semibold">2. Select products</h2>
-        <Button size="sm" variant="ghost" aria-label="Refresh products" disabled={productsLoading}
-          onClick={() => void refreshProducts()}>
-          <RefreshCw className={`h-4 w-4 ${productsLoading ? "animate-spin" : ""}`} />
-        </Button>
-      </div>
-      <div role="group" aria-label="Product categories" className="mb-3 flex flex-wrap gap-2">
-        <Button type="button" variant={category === null ? "default" : "outline"}
-          aria-pressed={category === null} onClick={() => setCategory(null)}>Top 9</Button>
-        {categories.data?.categories.map(name => (
-          <Button key={name} type="button" variant={category === name ? "default" : "outline"}
-            aria-pressed={category === name} onClick={() => setCategory(name)}>
-            {name || "Uncategorized"}
-          </Button>
-        ))}
-        {categories.isPending && <p className="self-center text-sm text-muted-foreground">Loading categories…</p>}
-        {categories.isError && <Button variant="outline" onClick={() => void categories.refetch()}>Retry categories</Button>}
-      </div>
-      {productsLoading && <p role="status" className="p-4 text-sm text-muted-foreground">Loading products…</p>}
-      {productsError && (
-        <div role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm">
-          <p>{productsError}</p>
-          <Button className="mt-3" variant="outline" onClick={() => void (
-            category !== null && categoryItems.isFetchNextPageError ? categoryItems.fetchNextPage() : refreshProducts()
-          )}>Retry</Button>
+        <div><h2 className="text-lg font-bold">Speed 9</h2>
+          <p className="text-xs text-muted-foreground">Tap a name to add one.</p></div>
+        <div className="flex gap-1">
+          {canPin && <Button variant="outline" disabled={!!busy || saving || loading || !!itemCount || !!loadError}
+            onClick={() => edit(editSlot === null ? 0 : null)}>{editSlot === null ? "Edit Speed 9" : "Done"}</Button>}
+          <Button size="icon" variant="ghost" aria-label="Refresh Speed 9" disabled={loading || saving || !!itemCount || editSlot !== null}
+            onClick={() => void loadTopNine()}><RefreshCw className={loading ? "animate-spin" : ""} /></Button>
         </div>
-      )}
-      {!productsLoading && !productsError && !visibleItems.some(item => item.id !== null) && (
-        <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
-          {categoryItems.hasNextPage && category !== null ? "No eligible products on this page." : "No eligible products are available."}
-        </p>
-      )}
-      {visibleItems.some(item => item.id !== null) && (
-        <div className="grid grid-cols-3 gap-2">
-          {visibleItems.map(({ key, id, name, price }) => id === null ? (
-            <div key={key} className="min-h-36 rounded-xl border border-dashed bg-muted/20" aria-label="Empty Speed Order slot" />
-          ) : (
-            <div key={key} className="flex min-h-36 flex-col rounded-xl border bg-background p-2">
-              <button type="button" disabled={busy !== null} onClick={() => changeQuantity(id, 1)} className="flex flex-1 flex-col text-left">
-                <span className="line-clamp-2 text-xs font-semibold">{name}</span>
-                <span className="mt-auto text-sm font-bold">${price?.toFixed(2)}</span>
-              </button>
-              <div className="mt-2 flex items-center justify-between rounded-lg bg-muted">
-                <button type="button" disabled={busy !== null} aria-label={`Remove ${name}`} className="min-h-10 px-2" onClick={() => changeQuantity(id, -1)}>
-                  <Minus className="h-4 w-4" />
+      </div>
+      {loading ? <p role="status">Loading Speed 9…</p> : loadError ? <p role="alert">{loadError}</p>
+        : canPin && editSlot !== null ? (
+        <fieldset disabled={saving} className="space-y-3">
+          <label className="block text-sm font-medium">Register position
+            <select className="mt-1 block min-h-11 w-full rounded-lg border bg-background px-3" value={editSlot}
+              onChange={e => edit(Number(e.target.value))}>
+              {slots.map(s => <option key={s.slot} value={s.slot}>{s.slot + 1}. {s.name ?? "Empty"} · {s.source === "pin" ? "Pinned" : "Automatic"}</option>)}
+            </select>
+          </label>
+          <label className="block text-sm font-medium">Find a replacement by name or SKU
+            <Input value={term} maxLength={80} placeholder="Type at least two characters" onChange={e => setTerm(e.target.value)} />
+          </label>
+          {lookup.length >= 2 && (matches.isError ? <p role="alert">Search unavailable. Try again.</p>
+            : matches.isFetching ? <p role="status">Searching…</p>
+            : matches.data?.items.length ? matches.data.items.slice(0, 5).map(item =>
+              <button key={item.id} type="button" className="block min-h-11 w-full rounded-lg border px-3 text-left disabled:opacity-50"
+                disabled={slots.some(s => s.source === "pin" && s.catalogItemId === item.id)}
+                onClick={() => void saveSlot(item.id)}>Pin {item.name} · ${item.price.toFixed(2)}</button>)
+            : <p>No matching items.</p>)}
+          {slots.some(s => s.slot === editSlot && s.source === "pin") &&
+            <Button variant="outline" onClick={() => void saveSlot(null)}>Use automatic ranking</Button>}
+          {editError && <p role="alert">{editError}</p>}
+        </fieldset>
+      ) : (
+        <ol aria-label="Speed 9" className="divide-y">
+          {slots.slice(0, 9).map(({ slot, catalogItemId: id, name, price }) =>
+            <li key={slot} className="flex min-h-12 items-center gap-2 py-1">
+              <span className="w-5 text-center text-xs tabular-nums text-muted-foreground">{slot + 1}</span>
+              {id === null ? <span className="text-sm text-muted-foreground">Empty</span> : <>
+                <button type="button" disabled={!!busy} onClick={() => changeQuantity(id, 1)}
+                  className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 text-left text-sm font-semibold">
+                  <span className="break-words">{name}</span><span className="tabular-nums">${price?.toFixed(2)}</span>
                 </button>
-                <span className="font-bold">{quantities[id] ?? 0}</span>
-                <button type="button" disabled={busy !== null} aria-label={`Add ${name}`} className="min-h-10 px-2" onClick={() => changeQuantity(id, 1)}>
-                  <Plus className="h-4 w-4" />
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-      {category !== null && categoryItems.hasNextPage && !categoryItems.isFetchNextPageError && (
-        <Button className="mt-3" variant="outline" disabled={categoryItems.isFetching}
-          onClick={() => void categoryItems.fetchNextPage()}>
-          {categoryItems.isFetchingNextPage ? "Loading more…" : "Load more products"}
-        </Button>
+                <Button size="icon" variant="outline" disabled={!!busy || !quantities[id]} aria-label={`Remove ${name}`} onClick={() => changeQuantity(id, -1)}><Minus /></Button>
+                <span className="w-6 text-center font-bold tabular-nums">{quantities[id] ?? 0}</span>
+                <Button size="icon" variant="outline" disabled={!!busy || quantities[id] >= 99} aria-label={`Add ${name}`} onClick={() => changeQuantity(id, 1)}><Plus /></Button>
+              </>}
+            </li>)}
+        </ol>
       )}
     </div>
     {activeClosure && <p role="status" className="text-base font-semibold text-destructive">Pickup scheduling is paused while the store is closed.</p>}

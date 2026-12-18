@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { z } from "zod";
 import { Router, type IRouter } from "express";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { auditLogsTable, customerCreditAccountsTable, customerCreditLedgerTable, db, usersTable } from "@workspace/db";
 import { requireAuth, loadDbUser, requireDbUser, requireApproved, requireCustomerSelfServiceAccess } from "../lib/auth";
 import { requirePermission } from "../lib/roles";
@@ -24,7 +24,11 @@ router.get("/credits/me", ...ownCreditAuth, async (req, res): Promise<void> => {
 
 router.get("/admin/credits", ...adminCreditAuth, requirePermission("billing.manage"), async (req, res): Promise<void> => {
   const tenantId = req.dbUser!.tenantId!;
-  const users = await db.select({ id: usersTable.id, firstName: usersTable.firstName, lastName: usersTable.lastName, status: usersTable.status, balance: customerCreditAccountsTable.balance, reservedBalance: customerCreditAccountsTable.reservedBalance, amountOwed: customerCreditAccountsTable.amountOwed }).from(usersTable).leftJoin(customerCreditAccountsTable, and(eq(customerCreditAccountsTable.tenantId, usersTable.tenantId), eq(customerCreditAccountsTable.customerId, usersTable.id))).where(eq(usersTable.tenantId, tenantId));
+  const users = await db.select({ id: usersTable.id, firstName: usersTable.firstName, lastName: usersTable.lastName, status: usersTable.status, balance: customerCreditAccountsTable.balance, reservedBalance: customerCreditAccountsTable.reservedBalance, amountOwed: customerCreditAccountsTable.amountOwed }).from(usersTable).leftJoin(customerCreditAccountsTable, and(eq(customerCreditAccountsTable.tenantId, usersTable.tenantId), eq(customerCreditAccountsTable.customerId, usersTable.id))).where(eq(usersTable.tenantId, tenantId)).orderBy(
+    sql`lower(nullif(btrim(${usersTable.firstName}), '')) ASC NULLS LAST`,
+    sql`lower(nullif(btrim(${usersTable.lastName}), '')) ASC NULLS LAST`,
+    usersTable.id,
+  );
   res.json({ users: users.map(user => ({ ...user, balance: Number(user.amountOwed ?? 0) > 0 ? -Number(user.amountOwed) : Number(user.balance ?? 0), prepaidBalance: Number(user.balance ?? 0), amountOwed: Number(user.amountOwed ?? 0), orderingBlocked: Number(user.amountOwed ?? 0) > 0, reservedBalance: Number(user.reservedBalance ?? 0), availableBalance: Number(user.amountOwed ?? 0) > 0 ? 0 : Number(user.balance ?? 0) - Number(user.reservedBalance ?? 0) })) });
 });
 
