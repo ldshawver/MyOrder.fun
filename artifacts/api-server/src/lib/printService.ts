@@ -125,11 +125,12 @@ async function dispatchEthernet(
   const port = printer.directPort ?? 9100;
   const timeoutMs = printer.timeoutMs ?? 5000;
   const text = decodeStoredReceiptText(job.renderedText ?? "");
-  const openCashDrawer = printer.supportsCashDrawer === true && (job.payloadJson as Record<string, unknown> | null)?.openCashDrawer === true;
-  // ESC p m t1 t2: pin 2, 50 ms on and 50 ms off. This is deliberately sent
-  // only for an explicitly drawer-capable printer and a cash customer receipt.
-  const fullText = `${text.repeat(Math.max(1, Math.min(printer.copies ?? 1, 5)))}${openCashDrawer ? "\x1bp\x00\x19\x19" : ""}`;
+  const fullText = text.repeat(Math.max(1, Math.min(printer.copies ?? 1, 5)));
 
+  return sendRawBytes(printer.directIp, port, timeoutMs, fullText);
+}
+
+function sendRawBytes(host: string, port: number, timeoutMs: number, fullText: string): Promise<{success: boolean; error?: string}> {
   return new Promise(resolve => {
     const socket = new net.Socket();
     let done = false;
@@ -142,7 +143,7 @@ async function dispatchEthernet(
     };
 
     socket.setTimeout(timeoutMs);
-    socket.connect(port, printer.directIp!, () => {
+    socket.connect(port, host, () => {
       socket.write(fullText, "binary", err => {
         if (err) return finish(false, err.message);
         setTimeout(() => finish(true), 200);
@@ -184,8 +185,7 @@ async function dispatchBridge(
   const apiKey = await resolvePrinterBridgeKey(printer);
   const timeoutMs = printer.timeoutMs ?? 8000;
   const text = decodeStoredReceiptText(job.renderedText ?? "");
-  const openCashDrawer = printer.supportsCashDrawer === true && (job.payloadJson as Record<string, unknown> | null)?.openCashDrawer === true;
-  const fullText = `${text.repeat(Math.max(1, Math.min(printer.copies ?? 1, 5)))}${openCashDrawer ? "\x1bp\x00\x19\x19" : ""}`;
+  const fullText = text.repeat(Math.max(1, Math.min(printer.copies ?? 1, 5)));
 
   if (!printer.bridgeUrl) {
     return { success: false, error: "Bridge URL not configured — set it in Admin → Print → Printers" };
@@ -249,7 +249,7 @@ async function dispatchBridge(
       text: documentBase64 ? "" : fullText,
       copies: 1,
       role: job.jobType,
-      openCashDrawer,
+      openCashDrawer: false,
     };
     if (documentBase64) {
       bridgeBody.documentBase64 = documentBase64;
@@ -261,30 +261,6 @@ async function dispatchBridge(
       const requestedMedia = (job.payloadJson as Record<string, unknown>)?.media;
       if (typeof requestedMedia === "string" && requestedMedia.trim()) bridgeBody.media = requestedMedia;
       bridgeBody.raw = false;
-    }
-
-    // PDF bytes bypass the text stream containing the drawer pulse. Keep the
-    // existing pulse as a separate raw job, with a durable at-most-once marker.
-    if (documentBase64 && openCashDrawer) {
-      const payload = { ...((job.payloadJson as Record<string, unknown> | null) ?? {}) };
-      if (payload.drawerPulseAttempted === true && payload.drawerPulseQueued !== true) {
-        clearTimeout(timer);
-        return { success: false, error: "Drawer pulse outcome requires staff verification; refusing to send it again" };
-      }
-      if (payload.drawerPulseQueued !== true) {
-        payload.drawerPulseAttempted = true;
-        await db.update(printJobsTable).set({ payloadJson: payload }).where(and(eq(printJobsTable.id, job.id), eq(printJobsTable.tenantId, job.tenantId)));
-        const pulse = await fetch(`${printer.bridgeUrl}/print`, {
-          method: "POST", headers: { "Content-Type": "application/json", "x-api-key": apiKey },
-          body: JSON.stringify({ printerName, jobId: job.id, role: "cash_drawer", text: "\x1b@\x1bp\x00\x19\x19", raw: true, copies: 1 }),
-          signal: controller.signal,
-        });
-        const accepted = pulse.ok && (await pulse.json() as { success?: boolean }).success === true;
-        if (!accepted) { clearTimeout(timer); return { success: false, error: "Drawer pulse was not confirmed; staff verification required" }; }
-        payload.drawerPulseQueued = true;
-        await db.update(printJobsTable).set({ payloadJson: payload }).where(and(eq(printJobsTable.id, job.id), eq(printJobsTable.tenantId, job.tenantId)));
-      }
-      bridgeBody.openCashDrawer = false;
     }
 
     const res = await fetch(`${printer.bridgeUrl}/print`, {
@@ -377,21 +353,32 @@ async function failClosedScopeMismatch(job: PrintJob, printer: PrintPrinter): Pr
 
 // ── Full Dispatch with Failover ────────────────────────────────────────────────
 
-// Defer Expo dispatch until payment commits, including jobs queued before payment.
+// Both inline dispatch and the retry worker use the committed order, never client state.
+// Only new automatic placement jobs may bypass payment for accepted cash.
 function expoIsDispatchable() {
   return sql`(
     ${printJobsTable.jobType} <> 'expo_ticket'
     OR EXISTS (
       SELECT 1 FROM orders o
       WHERE o.id = ${printJobsTable.orderId} AND o.tenant_id = ${printJobsTable.tenantId}
-        AND o.payment_status = 'paid'
-        AND o.status NOT IN ('cancelled', 'refunded', 'archived', 'voided')
-        AND CASE
-          WHEN ${printJobsTable.idempotencyKey} = concat('expo_ticket:', ${printJobsTable.tenantId}, ':', ${printJobsTable.orderId})
-            AND o.delivery_method = 'pickup' AND o.pickup_schedule_snapshot->>'mode' = 'scheduled'
-          THEN o.pickup_at <= now() + interval '30 minutes'
-          ELSE true
-        END
+        AND o.status NOT IN ('cancelled','canceled','refunded','archived','voided','closed_for_payment_review','pending_purge','failed')
+        AND (
+          (o.payment_status = 'unpaid' AND o.selected_payment_method = 'cash'
+            AND o.payment_method = 'cash' AND o.payment_intent_id IS NULL
+            AND o.status IN ('submitted','confirmed','preparing','ready')
+            AND ${printJobsTable.payloadJson}->>'placement' = 'v2'
+            AND ${printJobsTable.idempotencyKey} = concat('expo_ticket:', o.tenant_id, ':', o.id))
+          OR (o.payment_status = 'paid' AND (
+            o.payment_method IN ('cash', 'customer_credit+cash', 'customer_credit')
+            OR (o.payment_method LIKE '%paypal%' AND EXISTS (
+              SELECT 1 FROM payment_attempts a JOIN payment_captures c
+                ON c.payment_attempt_id = a.id AND c.tenant_id = a.tenant_id
+              WHERE a.tenant_id = o.tenant_id AND a.order_id = o.id AND a.state = 'captured'
+                AND c.provider_capture_id = o.payment_intent_id AND c.state = 'completed'
+                AND c.currency = 'USD' AND c.amount > 0 AND c.amount + o.customer_credit_applied = o.total
+            ))
+          ))
+        )
     )
   )`;
 }
@@ -692,8 +679,7 @@ export function automaticOrderReceiptPolicy(order: {
   selectedPaymentMethod?: string | null; closeoutReceipt?: boolean; cashDrawerConfigured?: boolean;
 }) {
   const printReceipt = order.closeoutReceipt === true && order.status === "completed" && order.paymentStatus === "paid";
-  const isCash = (order.selectedPaymentMethod ?? order.paymentMethod) === "cash";
-  return { printReceipt, openCashDrawer: printReceipt && isCash && order.cashDrawerConfigured === true };
+  return { printReceipt, openCashDrawer: false };
 }
 
 export async function enqueueOrderPrintJobs(order: {
@@ -814,23 +800,6 @@ export async function enqueueOrderPrintJobs(order: {
   const pendingDispatches: Array<() => Promise<void>> = [];
 
   const receiptPolicy = automaticOrderReceiptPolicy(order);
-  if (receiptPolicy.printReceipt && (order.selectedPaymentMethod ?? order.paymentMethod) === "cash") {
-    let box = order.cashRegister?.box;
-    let shiftCashStorage: unknown;
-    if (closingShiftId) {
-      const [shift] = await db.select({ box: labTechShiftsTable.boxAssignmentId, setup: labTechShiftsTable.setupJson }).from(labTechShiftsTable)
-        .where(and(eq(labTechShiftsTable.tenantId, tenantId), eq(labTechShiftsTable.id, closingShiftId))).limit(1);
-      box ??= shift?.box ?? undefined;
-      if (shift?.box === box) shiftCashStorage = (shift?.setup as { cashStorage?: unknown } | null)?.cashStorage;
-    }
-    if (shiftCashStorage === "bag" || shiftCashStorage === "drawer") {
-      receiptPolicy.openCashDrawer = shiftCashStorage === "drawer";
-    } else if (box) {
-      const [settings] = await db.select({ locations: adminSettingsTable.shiftLocationOptions }).from(adminSettingsTable)
-        .where(eq(adminSettingsTable.tenantId, tenantId)).limit(1);
-      receiptPolicy.openCashDrawer = cashRegisterUsesDrawer(settings?.locations, box);
-    }
-  }
   if ((controls.autoPrintReceipts || controls.autoPrintOrders) && receiptPolicy.printReceipt) {
     const result = await queueDocumentPrint({
       ...documentBase,
@@ -866,6 +835,7 @@ export async function enqueueOrderPrintJobs(order: {
     for (const ticket of ticketData ? tickets : []) {
       const result = await queueDocumentPrint({
         ...documentBase,
+        metadata: { ...documentBase.metadata, placement: "v2" },
         documentType: ticket.documentType,
         jobType: ticket.jobType,
         idempotencyKey: `${ticket.jobType}:${tenantId}:${order.id}`,
@@ -1005,4 +975,35 @@ export function startPrintWorker() {
   }
 
   setTimeout(tick, 5_000);
+}
+
+/** Resolve only an explicitly configured drawer on the authorized register's receipt route. */
+export async function drawerPrinter(tenantId: number, locationId: number | null, shiftId: number | null) {
+  const { resolveDocumentPrinter } = await import("./print/printRouting");
+  const route = await resolveDocumentPrinter({
+    tenantId, locationId, documentType: "ORDER_RECEIPT",
+    legacyFallback: async () => (await resolveReceiptPrinters(null, { tenantId, locationId, shiftId })).primary,
+  });
+  if (!route.ok || route.printer.tenantId !== tenantId || !route.printer.isActive || !route.printer.supportsCashDrawer) return null;
+  return route.printer;
+}
+
+// A committed order-scoped audit claim is required before calling this. No retry or failover.
+export async function pulseRegisterDrawer(printer: PrintPrinter, claimId: number): Promise<boolean> {
+  if (!printer.isActive || !printer.supportsCashDrawer) return false;
+  const text = "\x1b@\x1bp\x00\x19\x19";
+  if (printer.connectionType === "ethernet_direct") {
+    if (!printer.directIp) return false;
+    return (await sendRawBytes(printer.directIp, printer.directPort ?? 9100, printer.timeoutMs ?? 5000, text)).success;
+  }
+  const printerName = printer.bridgePrinterName ?? printer.name;
+  if (!printer.bridgeUrl || !/^[A-Za-z0-9_.-]{1,64}$/.test(printerName)) return false;
+  const key = await resolvePrinterBridgeKey(printer);
+  if (!key) return false;
+  const response = await fetch(`${printer.bridgeUrl}/print`, {
+    method: "POST", redirect: "error", signal: AbortSignal.timeout(printer.timeoutMs ?? 8000),
+    headers: { "Content-Type": "application/json", "x-api-key": key },
+    body: JSON.stringify({ printerName, jobId: -claimId, role: "cash_drawer", raw: true, copies: 1, text }),
+  });
+  return response.ok && (await response.json() as {success?: boolean}).success === true;
 }
