@@ -355,6 +355,9 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const created = await placeOrder("legacyCustomer");
     expect(created.status, created.text).toBe(201);
     const orderId = created.body.id;
+    const unauthorizedDrawer = await as("legacyCustomer").post(`/api/orders/${orderId}/closeout`).send({ action: "open_cash_drawer" });
+    expect(unauthorizedDrawer.status, unauthorizedDrawer.text).toBe(403);
+    expect((await storedOrder(orderId)).paymentStatus).toBe("unpaid");
     for (const path of ["/api/orders", `/api/orders/${orderId}`, `/api/orders/${orderId}/stage`, `/api/orders/${orderId}/notes`]) {
       const response = await as("legacyCustomer").get(path);
       expect(response.status, response.text).toBe(200);
