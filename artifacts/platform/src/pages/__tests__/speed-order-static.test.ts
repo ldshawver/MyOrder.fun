@@ -14,7 +14,8 @@ describe("Speed Order staff screen", () => {
   });
 
   it("keeps browsing out of the register and limits pin lookup to authorized edits", () => {
-    expect(page).not.toMatch(/categor(y|ies)|useInfiniteQuery|Load more products|<img/i);
+    expect(page).not.toMatch(/categor(y|ies)|useInfiniteQuery|Load more products|<img src=\{imageUrl\}/i);
+    expect(page).toContain("<img src={paymentQr}");
     expect(page).toContain("canPin && editSlot !== null && lookup.length >= 2");
     expect(page).toContain('"/api/speed-order/pins"');
     expect(page).toContain('method: "PUT"');
