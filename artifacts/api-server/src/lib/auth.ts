@@ -3,7 +3,7 @@ import type { Request, Response, NextFunction } from "express";
 import { db, usersTable } from "@workspace/db";
 import { eq, sql } from "drizzle-orm";
 import { logger } from "./logger";
-import { fetchAndProvisionClerkUser, ensureProvisioningSchema, normalizeEmail, preservedMembershipStatus } from "./userProvisioning";
+import { ensureProvisioningSchema, fetchAndProvisionClerkUser, getPrimaryPhone, normalizeEmail, preservedMembershipStatus } from "./userProvisioning";
 import { normalizeClerkPublicMetadata, readClerkPublicMetadata } from "./clerkSync";
 
 import { normalizeRole, hasRoleValue, type NormalizedRole } from "./roles";
@@ -158,11 +158,33 @@ export async function getOrCreateDbUser(req: Request): Promise<typeof usersTable
     if (!existing.firstName && claimFirstName) patch.firstName = claimFirstName;
     if (!existing.lastName && claimLastName) patch.lastName = claimLastName;
     if (existing.tenantId === null && normalizeRole(existing.role) === "user") patch.tenantId = await getHouseTenantId();
+    let currentUser = existing;
     if (Object.keys(patch).length > 0) {
       const [updated] = await db.update(usersTable).set(patch).where(eq(usersTable.id, existing.id)).returning();
-      return updated ?? existing;
+      currentUser = updated ?? existing;
     }
-    return existing;
+
+    // Uber Direct requires the app's contact_phone for the dropoff contact.
+    // Existing customers used to return here without ever reconciling a phone
+    // they had already saved with Clerk, leaving the delivery request blank.
+    // Reconcile only when our local value is absent so sign-in does not
+    // overwrite a customer-maintained contact number on every request.
+    if (!currentUser.contactPhone?.trim()) {
+      try {
+        const clerkUser = await clerkClient.users.getUser(clerkId);
+        const contactPhone = getPrimaryPhone(clerkUser);
+        if (contactPhone?.trim()) {
+          const [updated] = await db.update(usersTable)
+            .set({ contactPhone, updatedAt: new Date() })
+            .where(eq(usersTable.id, currentUser.id))
+            .returning();
+          return updated ?? { ...currentUser, contactPhone };
+        }
+      } catch (err) {
+        logger.warn({ err, clerkId }, "Could not reconcile missing customer phone from Clerk");
+      }
+    }
+    return currentUser;
   }
 
   // 2. Extract user info from Clerk session claims (JWT doesn't always include email,
