@@ -355,7 +355,7 @@ async function failClosedScopeMismatch(job: PrintJob, printer: PrintPrinter): Pr
 
 // Both inline dispatch and the retry worker use the committed order, never client state.
 // Only new automatic placement jobs may bypass payment for accepted cash.
-function expoIsDispatchable() {
+export function expoIsDispatchable() {
   return sql`(
     ${printJobsTable.jobType} <> 'expo_ticket'
     OR EXISTS (
@@ -946,6 +946,21 @@ export async function failStaleSendingJobs(now = new Date()): Promise<number> {
     .returning({ id: printJobsTable.id });
   if (stale.length > 0) pLog.warn({ event: "stale_sending_failed", jobIds: stale.map((job) => job.id) }, "failed jobs interrupted while sending");
   return stale.length;
+}
+
+// Wake the single existing placement job after commit. The worker remains
+// the fallback if enqueue races capture or this process exits.
+export async function releaseVerifiedExpo(tenantId: number, orderId: number) {
+  const [job] = await db.select().from(printJobsTable).where(and(
+    eq(printJobsTable.tenantId, tenantId), eq(printJobsTable.orderId, orderId),
+    eq(printJobsTable.jobType, "expo_ticket"), eq(printJobsTable.status, "queued"),
+    eq(printJobsTable.idempotencyKey, `expo_ticket:${tenantId}:${orderId}`), expoIsDispatchable(),
+  )).limit(1);
+  if (!job?.printerId) return;
+  const [printer] = await db.select().from(printPrintersTable).where(and(
+    eq(printPrintersTable.tenantId, tenantId), eq(printPrintersTable.id, job.printerId),
+  )).limit(1);
+  if (printer) await dispatchJob(job, printer);
 }
 
 let workerRunning = false;
