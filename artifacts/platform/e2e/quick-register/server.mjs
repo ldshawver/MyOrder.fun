@@ -3,6 +3,9 @@ import {readFileSync} from 'node:fs'
 import {randomBytes} from 'node:crypto'
 import {displayService} from './display.mjs'
 const html=readFileSync(new URL('./index.html',import.meta.url),'utf8')
+const js=html.split('<script>')[1].split('</script>')[0]
+const css=html.split('<style>')[1].split('</style>')[0]
+const shell=html.replace('<style>'+css+'</style>','<link rel="stylesheet" href="/assets/demo.css">').replace('<script>'+js+'</script>','<script src="/assets/demo.js"></script>')
 const products=JSON.parse(html.split('const products=')[1].split('const groups=')[0].trim().replaceAll("'",'"'))
 export async function start(){
  const key=randomBytes(24).toString('hex'), staff={tenant:'demo',register:'01',sale:'fixture-one',canAssign:true}
@@ -14,9 +17,15 @@ export async function start(){
   const deny=()=>{res.statusCode=403;res.end('{}')}
   if(req.headers.host!==new URL(origin).host)return deny()
   const path=req.url
+  if(path==='/assets/demo.js'||path==='/assets/demo.css'){
+    const script=path.endsWith('.js')
+    res.setHeader('Cache-Control','private, max-age=600')
+    res.setHeader('Content-Type',script?'application/javascript':'text/css')
+    res.end(script?js:css);return
+  }
   if(path==='/staff/speed-order'||path==='/display'){
     if(path==='/staff/speed-order'&&req.headers.cookie!=='fixtureStaff='+key)return deny()
-    res.setHeader('Content-Type','text/html');res.end(html);return
+    res.setHeader('Content-Type','text/html');res.end(shell);return
   }
   res.setHeader('Content-Type','application/json')
   const ok=v=>res.end(JSON.stringify(v))

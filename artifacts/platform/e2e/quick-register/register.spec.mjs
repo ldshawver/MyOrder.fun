@@ -28,12 +28,23 @@ test('cashier, display, rotation and clearing',async({browser})=>{
  mkdirSync('proof',{recursive:true})
  try {
  await staff.addCookies([{url:svc.origin,name:'fixtureStaff',value:svc.key,httpOnly:true}])
- await page.goto(svc.origin+'/staff/speed-order')
+ page.on('pageerror',e=>console.log('DOM Error:',e.message))
+ phone.on('pageerror',e=>console.log('Phone Error:',e.message))
+ const url=svc.origin+'/staff/speed-order'
+ expect((await page.goto(url)).status()).toBe(200)
  await expect(page.locator('#pad button')).toHaveCount(12)
  const metrics=await page.evaluate(()=>({load:performance.getEntriesByType('navigation')[0].duration,rows:new Set([...document.querySelectorAll('#pad button')].map(b=>b.offsetTop)).size,overflow:[...document.querySelectorAll('aside,article')].map(e=>e.scrollHeight-e.clientHeight)}))
  console.log('REGISTER_METRICS',JSON.stringify(metrics))
  expect(metrics.rows).toBe(3)
  expect(Math.max(...metrics.overflow)).toBeLessThanOrEqual(1)
+ const loads=[]
+ for(let i=0;i<5;i++){
+   await page.goto(url)
+   await expect(page.locator('#pad button')).toHaveCount(12)
+   loads.push(await page.evaluate(()=>({ms:performance.getEntriesByType('navigation')[0].duration,cached:performance.getEntriesByType('resource').filter(e=>e.name.includes('/assets/')&&e.transferSize===0).length})))
+ }
+ console.log('WARM_LOAD',JSON.stringify(loads))
+ expect(loads.every(l=>l.cached===2)).toBeTruthy()
  await btn('Guest').click()
  await page.screenshot({path:'proof/register.png'})
  await btn('Bakery').click();await expect(page.locator('#pad button')).toHaveCount(5)
@@ -65,7 +76,8 @@ test('cashier, display, rotation and clearing',async({browser})=>{
  await expect(phone.locator('.total b')).toHaveText(await page.locator('.total b').innerText())
  await phone.screenshot({path:'proof/portrait.png'})
  await phone.setViewportSize({width:844,height:390})
- await phone.screenshot({path:'proof/landscape.png',fullPage:true})
+ await expect(phone.locator('.total')).toBeInViewport()
+ await phone.screenshot({path:'proof/landscape.png'})
  await mobile.setOffline(true);await expect(phone.getByLabel('Pairing code')).toBeVisible()
  await btn('Remove House coffee').click();await page.waitForFunction(()=>!document.querySelector('#paper').textContent.includes('House coffee'))
  await mobile.setOffline(false)
@@ -83,6 +95,6 @@ test('cashier, display, rotation and clearing',async({browser})=>{
  return out})
  const stats=samples[0].map((_,k)=>samples.map(x=>x[k]).sort((a,b)=>a-b)[28])
  console.log('P95_MS_DOM_TWO_FRAMES',JSON.stringify(stats))
- writeFileSync('proof/timings.json',JSON.stringify({metrics,samples,stats}))
+ writeFileSync('proof/timings.json',JSON.stringify({metrics,loads,samples,stats}))
  }finally{await staff.close();await mobile.close();svc.close()}
 })
