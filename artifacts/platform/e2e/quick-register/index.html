@@ -1,0 +1,78 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MyOrder · Quick register</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#eef2f6;color:#16293c;font:16px system-ui,sans-serif}button,input,select{font:inherit;color:inherit;min-height:45px;border:1px solid #cfd8df;border-radius:10px;background:white;padding:8px 13px;font-weight:600;cursor:pointer;touch-action:manipulation}button:active{transform:scale(.97)}button:disabled{opacity:.58;cursor:default}button:hover:not(:disabled){border-color:#08857c}button.on,.primary{background:#096e66;color:white;border-color:#096e66}header,.row,nav,.split,.line{display:flex;align-items:center;gap:8px}.split,header{justify-content:space-between}header{height:58px;padding:0 22px;background:#12273b;color:white}header strong{font-size:21px;letter-spacing:-.8px}header em{color:#67e6c5;font-style:normal}header span{color:#c2d3e3;font-size:13px}.badge{font-size:11px;letter-spacing:1.4px;color:#ffdc96;background:#443c31;padding:6px 9px;border-radius:6px}main{display:grid;grid-template-columns:36% 1fr;height:calc(100dvh - 58px)}aside,article{display:flex;flex-direction:column;min-height:0;gap:12px;padding:18px;overflow:auto}aside{background:white;border-right:1px solid #d5dde4}article{padding:18px 22px}input{min-width:0;flex:1;background:#f4f6f9;cursor:text}h2,h3,p{margin:0}h2{font-size:21px;letter-spacing:-.5px}h3{font-size:14px;color:#53677b;font-weight:600}.row button,nav button{flex:1}nav button{background:#203a53;color:white;border:0;min-height:52px}.guest{flex:none!important}.line{padding:13px 0;border-bottom:1px dashed #d7dee5;font-size:15px}.line b{flex:1}.line strong{text-align:right;min-width:68px}.line button{min-height:42px;width:42px;padding:0;font-size:20px;background:#f1f6f8}.line i{min-width:18px;text-align:center;font-style:normal;font-weight:700}.line small{display:block;color:#637489;font-weight:400;margin-top:3px}#paper{flex:1;overflow:auto;min-height:115px;border-top:1px solid #dde5ed}.sum{border-top:2px solid #182f45;padding-top:9px;font-variant-numeric:tabular-nums}.sum .split{padding:2px 0;color:#516275;font-size:15px}.sum .total{color:#12273b;font-weight:800;font-size:26px}#pad{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:1fr;gap:12px;flex:1;min-height:310px}#pad button{position:relative;display:flex;flex-direction:column;align-items:flex-start;justify-content:space-between;text-align:left;border:1px solid #d4dfe7;border-top:5px solid var(--c);box-shadow:0 2px 2px #1122330a;padding:13px;gap:5px;border-radius:13px}#pad button.chosen{box-shadow:inset 0 0 0 2px #098077;background:#f0fefa}#pad small{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#54697c}#pad b{font-size:clamp(15px,1.35vw,21px);letter-spacing:-.4px}#pad span{font-weight:600;color:#466278}#pad mark{position:absolute;right:9px;top:8px;border-radius:20px;background:#096e66;color:white;padding:3px 9px;font-size:14px}#filters{display:flex;gap:7px;overflow:auto}#filters button{white-space:nowrap;flex:1}#tenders button{padding:9px 5px;min-height:54px}#note{font-size:13px;color:#765022;background:#fff5db;padding:8px;border-radius:6px}dialog{border:0;border-radius:18px;max-width:95vw;width:440px;padding:24px;color:inherit}dialog::backdrop{background:#10233788}dialog p,dialog button,dialog select,dialog input{margin-top:12px;width:100%}dialog code{font-size:32px;letter-spacing:4px}#phone{max-width:620px;margin:auto;padding:22px;display:block}#phone .sum{margin-top:24px}#phone input{width:100%}#phone h2{margin:15px 0}#phone .line{font-size:18px}#phone .total{font-size:31px}#phone button{width:100%;margin-top:12px}small{color:#526779}#customer{position:relative}#results{position:absolute;top:100%;left:0;right:0;z-index:3;background:white}#results button{width:100%}
+@media(max-height:790px){aside,article{padding:12px;gap:8px}.line{padding:6px 0}#pad{gap:8px}#pad button{padding:9px}header{height:48px}main{height:calc(100dvh - 48px)}}
+@media(max-width:950px){main{display:flex;flex-direction:column;height:auto}aside,article{overflow:visible}#pad{grid-template-columns:repeat(3,1fr)}nav{flex-wrap:wrap}header span{display:none}#pad small{font-size:9px}#pad mark{position:static}}
+</style>
+<header><strong>MyOrder<em>.fun</em></strong><span>Speed Order　 /　 Register 01</span><b class="badge">DEMO · NO SALES</b></header>
+<div id="root"></div><dialog id="modal"></dialog>
+<script>
+const $=id=>document.getElementById(id), money=n=>'$'+(n/100).toFixed(2), modal=$('modal'),root=$('root')
+const api=async (path,body)=>{const res=await fetch('/fixture/'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:body&&JSON.stringify(body),cache:'no-store'});if(!res.ok)throw Error('Unavailable');return res.json()}
+const summary=({subtotal,tax,total})=>'<div class="sum"><div class="split">Subtotal <b>'+money(subtotal)+'</b></div><div class="split">Tax · sample <b>'+money(tax)+'</b></div><div class="split total">Total <b>'+money(total)+'</b></div></div>'
+const products=[
+['House coffee',350,0],['Iced latte',575,0],['Chai latte',525,0],['Cold brew',475,0],
+['Butter croissant',425,1],['Blueberry muffin',375,1],['Banana bread',450,1],['Oat cookie',275,1],
+['Turkey club',1095,2],['Garden wrap',895,2],['Caesar salad',975,2],['Fruit cup',450,2],
+['Hot cocoa',425,0],['Lemon loaf',395,1],['Egg sandwich',725,2]]
+const groups=['Drinks','Bakery','Lunch'], colors=['#16a394','#e59c3c','#7184d9']
+const items=products.map(([name,cents,group],id)=>({name,cents,group,id,units:100-id}))
+const pins=new Map([[0,0],[4,4],[8,8]])
+function top(group){
+ const eligible=items.filter(i=>group<0||i.group===group), slots=Array(12).fill(null)
+ for(const [pos,id] of pins)if(eligible.some(x=>x.id===id))slots[pos]=items[id]
+ const auto=eligible.filter(i=>!slots.includes(i)).sort((a,b)=>b.units-a.units||a.id-b.id)
+ return slots.map(i=>i||auto.shift()).filter(Boolean)
+}
+let cart=new Map([[1,2],[4,1],[8,1]]),group=-1,paired=false,tender=''
+function lines(){return [...cart].map(([id,qty])=>({...items[id],qty}))}
+function totals(){const subtotal=lines().reduce((n,i)=>n+i.qty*i.cents,0),tax=Math.round(subtotal*.0875);return {subtotal,tax,total:subtotal+tax}}
+function show(title,html){modal.innerHTML='<h2>'+title+'</h2>'+html+'<button onclick="modal.close()">Close</button>';if(!modal.open)modal.showModal()}
+function draw(){
+ $('filters').innerHTML=['Top 12',...groups].map((g,i)=>'<button class="'+(group===i-1?'on':'')+'" onclick="group='+(i-1)+';draw()">'+g+'</button>').join('')
+ $('pad').innerHTML=top(group).map(i=>'<button class="'+(cart.has(i.id)?'chosen':'')+'" style="--c:'+colors[i.group]+'" onclick="add('+i.id+',1)"><small>'+groups[i.group]+'</small><b>'+i.name+'</b><span>'+money(i.cents)+'</span>'+(cart.has(i.id)?'<mark>'+cart.get(i.id)+'</mark>':'')+'</button>').join('')
+ $('paper').innerHTML=lines().map(i=>'<div class="line"><b>'+i.name+'<small>'+money(i.cents)+' each</small></b><button aria-label="Remove '+i.name+'" onclick="add('+i.id+',-1)">−</button><i>'+i.qty+'</i><button aria-label="Add '+i.name+'" onclick="add('+i.id+',1)">+</button><strong>'+money(i.cents*i.qty)+'</strong></div>').join('')||'<p style="padding:20px 0">Tap an item to start.</p>'
+ $('sums').innerHTML=summary(totals())
+ $('count').textContent=lines().reduce((n,i)=>n+i.qty,0)+' items'
+}
+let serial=Promise.resolve()
+function publish(){if(paired){const snapshot=[...cart];serial=serial.then(()=>api('cart',snapshot)).catch(()=>{paired=false;$('sync').textContent='Display disconnected'})}}
+function add(id,d){const qty=Math.min(99,(cart.get(id)||0)+d);if(qty)cart.set(id,qty);else cart.delete(id);draw();publish()}
+function edit(){
+ const opts=arr=>arr.map((v,i)=>'<option value="'+i+'">'+v+'</option>').join('')
+ show('Edit Top 12','<p>Sample pins apply to this preview only. Items already pinned elsewhere move to the selected position.</p><select aria-label="Position" id="pos">'+opts(top(-1).map((p,i)=>(i+1)+'. '+p.name))+'</select><select id="item" aria-label="Item">'+opts(items.map(i=>i.name))+'</select><button class="primary" onclick="pin(true)">Pin item</button><button onclick="pin(false)">Use automatic ranking</button>')
+}
+function pin(on){const p=+$('pos').value,id=+$('item').value;if(on){for(const [k,v] of pins)if(v===id&&k!==p){if(pins.has(p))pins.set(k,pins.get(p));else pins.delete(k);break}pins.set(p,id)}else pins.delete(p);group=-1;draw();modal.close()}
+function nav(i){
+ const labels=['Shift Info','Orders','Zappy','CSR Settings'],routes=['/staff','/staff/orders','/ai-concierge','/csr-settings']
+ show(labels[i],i===3?'<p>Customer display · Register 01</p><p>Pair a phone for this sample sale only.</p><button class="primary" onclick="pair()">Generate pairing code</button><p id="code"></p><button onclick="revoke()">Revoke display</button>':'<p>Preview only. The signed-in app uses '+routes[i]+'.</p>')
+}
+async function pair(){try{const data=await api('issue',{});$('code').innerHTML='<code>'+data.code+'</code><br>Single use · expires in 60 seconds';paired=true;publish();$('sync').textContent='Display sharing enabled'}catch{$('code').textContent='Pairing requires the isolated fixture server.'}}
+async function revoke(){await api('revoke',{});paired=false;$('sync').textContent='Display off';modal.close()}
+function choose(name){$('name').value=name;$('results').innerHTML=''}
+function search(q){$('results').innerHTML=q?['Jordan Taylor','Avery Lee','Sam Rivera'].filter(n=>n.toLowerCase().includes(q.toLowerCase())).map(n=>'<button onclick="choose(this.textContent)">'+n+'</button>').join(''):''}
+function pay(btn){for(const b of $('tenders').children)b.classList.toggle('on',b===btn);$('note').textContent=btn.textContent==='Digital'?'PayPal · Disabled until sandbox acceptance.':btn.textContent+' · Preview only. No payment or order will be submitted.'}
+function register(){
+root.innerHTML='<main><aside><div class="split"><h2>Current check</h2><h3 id="count"></h3></div><div id="customer" class="row"><input id="name" aria-label="Customer" placeholder="Search customer" oninput="search(this.value)"><button class="guest" onclick="choose(this.textContent)">Guest</button><div id="results"></div></div><div class="row" id="mode"><button class="on">Pickup</button><button>Delivery</button></div><div id="paper"></div><div id="sums"></div><h3>Payment</h3><div id="tenders" class="row"><button>Cash</button><button>Digital</button><button>Store Credit</button></div><div id="note">Sample totals only · Checkout disabled</div></aside><article><nav>'+['Shift Info','Orders','Zappy','CSR Settings'].map((n,i)=>'<button onclick="nav('+i+')">'+n+'</button>').join('')+'</nav><div class="split"><h2>Quick picks</h2><button onclick="edit()">Edit Top 12</button></div><div id="filters"></div><div id="pad"></div><div class="split"><small id="sync">Display off</small><small>Local sample items · 30-day ranking</small></div></article></main>'
+$('mode').onclick=e=>{if(e.target.tagName==='BUTTON'){for(const b of $('mode').children)b.classList.toggle('on',b===e.target);$('note').textContent=e.target.textContent==='Delivery'?'Delivery preview · No shipping quote':'Sample totals only · Checkout disabled'}}
+$('tenders').onclick=e=>{if(e.target.tagName==='BUTTON')pay(e.target)}
+draw();setInterval(publish,1200)
+}
+function phone(){
+document.querySelector('header span').remove()
+root.innerHTML='<section id="phone"><h2>Your order</h2><div id="view"></div></section>'
+let epoch=0,timer
+function reset(){epoch++;clearTimeout(timer);$('view').innerHTML='<input aria-label="Pairing code" inputmode="numeric" maxlength="8" placeholder="8-digit code" id="pair"><button class="primary" id="connect">Pair display</button><p id="err"></p>';$('connect').onclick=async()=>{try{await api('redeem',{code:$('pair').value});poll(epoch)}catch{$('err').textContent='Code unavailable. Request a new one.'}}}
+async function poll(e){if(e!==epoch)return
+ try{const v=await api('view');if(e!==epoch)return
+ $('view').innerHTML=!v?'<p>Waiting for the register…</p>':v.thanks?'<h2>Thank you!</h2>':v.items.map(i=>'<div class="line"><i>'+i.qty+' ×</i><b>'+i.name+'</b><strong>'+money(i.qty*i.cents)+'</strong></div>').join('')+summary(v)
+ timer=setTimeout(()=>poll(e),350)
+ }catch{if(e===epoch)reset()}}
+ document.addEventListener('visibilitychange',()=>{epoch++;clearTimeout(timer);$('view').replaceChildren();if(!document.hidden)poll(epoch)})
+ window.addEventListener('offline',reset)
+ window.addEventListener('pagehide',()=>{epoch++;clearTimeout(timer);$('view').replaceChildren()})
+ window.addEventListener('pageshow',e=>{if(e.persisted)poll(epoch)})
+ poll(epoch)
+}
+if(location.pathname==='/display')phone();else register()
+</script></html>
