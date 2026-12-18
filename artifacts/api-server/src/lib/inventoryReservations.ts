@@ -34,7 +34,7 @@ export class InventoryReservationValuationError extends Error {
   readonly status = 409;
   constructor(readonly detail: { catalogItemId: number; itemName: string | null; locationName: string | null; requiredQuantity: string; recognizedQuantity: string }) {
     const item = detail.itemName ? `${detail.itemName}: ` : "";
-    super(`Cannot close this order. ${item}shared stock at ${detail.locationName ?? "the selected location"} has ${detail.recognizedQuantity} with a recognized cost, but this order requires ${detail.requiredQuantity}.`);
+    super(`Cannot close this order. ${item}shared stock at ${detail.locationName ?? "the selected location"} has ${detail.recognizedQuantity} with a recognized cost, but this order requires ${detail.requiredQuantity}. Reconcile documented receipt cost before retrying.`);
     this.name = "InventoryReservationValuationError";
   }
 }
