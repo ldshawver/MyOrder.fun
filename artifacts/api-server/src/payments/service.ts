@@ -205,6 +205,11 @@ export class PaymentService {
       }
     });
     if ("providerError" in outcome) throw outcome.providerError;
+    if (outcome.status === "captured" && !outcome.replayed) {
+      void import("../lib/printService").then(({ releaseVerifiedExpo }) =>
+        releaseVerifiedExpo(input.tenantId, input.orderId)
+      ).catch(() => { /* committed queue remains available to the print worker */ });
+    }
     return outcome;
   }
 

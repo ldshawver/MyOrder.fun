@@ -33,6 +33,18 @@ describe("Speed Order staff screen", () => {
     expect(page).toContain('"/api/speed-order/guest", { method: "POST" }');
   });
 
+  it("separates cash placement, drawer and explicit receipt confirmation", () => {
+    const place = page.slice(page.indexOf("async function placeOrder"), page.indexOf("async function cashAction"));
+    expect(place).toContain("setCashOrder({ id: order.id");
+    expect(place).not.toContain("/closeout");
+    expect(place).not.toContain("open_cash_drawer");
+    const settlement = page.slice(page.indexOf("async function cashAction"), page.indexOf("if (cashOrder) return"));
+    expect(settlement).toContain('action: "open_cash_drawer"');
+    expect(settlement).toContain("idempotencyKey: cashOrder.key");
+    expect(settlement).not.toContain('"/api/orders"');
+    expect(page).toContain("Leave check open");
+  });
+
   it("hands digital payment to the member's existing order and waits for verified payment", () => {
     expect(page).toContain('const [paymentMethod, setPaymentMethod] = useState<"cash" | "paypal">');
     expect(page).toContain('selectedPaymentMethod: paymentMethod');

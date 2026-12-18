@@ -2882,20 +2882,24 @@ function moneyToCents(value: string | number): number | null {
 router.post("/orders/:id/closeout", requireRole("global_admin", "admin", "supervisor", "csr"), async (req, res): Promise<void> => {
   const actor = req.dbUser!;
   const orderId = Number(req.params.id);
-  const parsed = CashCloseoutBody.safeParse(req.body ?? {});
+  // A drawer request has no amount or ledger key and can never become a sale.
+  const drawerOnly = z.object({ action: z.literal("open_cash_drawer") }).strict().safeParse(req.body).success;
+  const parsed = CashCloseoutBody.safeParse(drawerOnly
+    ? { paymentMethod: "cash", amountTendered: "0", idempotencyKey: `drawer:${orderId}` }
+    : req.body ?? {});
   if (!Number.isInteger(orderId) || !parsed.success) { res.status(422).json({ error: "A valid cash tender and idempotency key are required" }); return; }
   const tenantId = req.authorizedTenantId!;
   const role = normalizeRole(actor.role);
   const canOverride = ["supervisor", "admin", "global_admin"].includes(role);
   if (parsed.data.supervisorOverride && !canOverride) { res.status(403).json({ error: "Supervisor override permission is required" }); return; }
 
-  await writeAuditLog({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, tenantId, action: "CASH_CLOSEOUT_ATTEMPTED", resourceType: "order", resourceId: String(orderId), metadata: { paymentMethod: "cash", queueContext: "resolved_server_side", supervisorOverride: parsed.data.supervisorOverride }, ipAddress: req.ip });
+  await writeAuditLog({ actorId: actor.id, actorEmail: actor.email, actorRole: actor.role, tenantId, action: drawerOnly ? "DRAWER_REQUESTED" : "CASH_CLOSEOUT_ATTEMPTED", resourceType: "order", resourceId: String(orderId), metadata: { paymentMethod: "cash", queueContext: "resolved_server_side", supervisorOverride: parsed.data.supervisorOverride }, ipAddress: req.ip });
 
   const outcome = await db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${tenantId}, ${orderId})`);
     const [order] = await tx.select().from(ordersTable).where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId))).for("update").limit(1);
     if (!order) return { status: 404, error: "Order not found" } as const;
-    const [existingLedger] = await tx.select().from(cashLedgerEntriesTable).where(and(eq(cashLedgerEntriesTable.tenantId, tenantId), eq(cashLedgerEntriesTable.idempotencyKey, parsed.data.idempotencyKey))).limit(1);
+    const [existingLedger] = drawerOnly ? [] : await tx.select().from(cashLedgerEntriesTable).where(and(eq(cashLedgerEntriesTable.tenantId, tenantId), eq(cashLedgerEntriesTable.idempotencyKey, parsed.data.idempotencyKey))).limit(1);
     if (existingLedger) {
       if (existingLedger.orderId !== orderId) return { status: 409, error: "Idempotency key is already in use" } as const;
       if (existingLedger.actorUserId !== actor.id && !parsed.data.supervisorOverride) {
@@ -2912,7 +2916,7 @@ router.post("/orders/:id/closeout", requireRole("global_admin", "admin", "superv
     const dueCents = moneyToCents(order.remainingTenderAmount ?? order.total);
     const tenderedCents = moneyToCents(parsed.data.amountTendered);
     if (dueCents == null || tenderedCents == null) return { status: 422, error: "Invalid authoritative order balance or tender" } as const;
-    if (tenderedCents < dueCents) return { status: 422, error: "Amount tendered is insufficient" } as const;
+    if (!drawerOnly && tenderedCents < dueCents) return { status: 422, error: "Amount tendered is insufficient" } as const;
     const changeCents = tenderedCents - dueCents;
 
     let shift: typeof labTechShiftsTable.$inferSelect | null = null;
@@ -2967,6 +2971,32 @@ router.post("/orders/:id/closeout", requireRole("global_admin", "admin", "superv
       if (!box) return { status: 409, error: "The active CSR register is unavailable" } as const;
       const [location] = await tx.select().from(inventoryLocationsTable).where(and(eq(inventoryLocationsTable.tenantId, tenantId), eq(inventoryLocationsTable.csrBoxId, box.id), eq(inventoryLocationsTable.isActive, true))).limit(1);
       locationId = location?.id ?? null;
+    }
+
+    if (drawerOnly) {
+      if (dueCents <= 0 || order.paymentMethod !== "cash" || order.selectedPaymentMethod !== "cash") {
+        return { status: 409, error: "An outstanding cash tender is required" } as const;
+      }
+      const [prior] = await tx.select({ id: auditLogsTable.id }).from(auditLogsTable).where(and(
+        eq(auditLogsTable.tenantId, tenantId), eq(auditLogsTable.resourceType, "order"),
+        eq(auditLogsTable.resourceId, String(orderId)), eq(auditLogsTable.action, "DRAWER_PULSE_CLAIMED"),
+      )).limit(1);
+      if (prior) return { status: 409, error: "Drawer already requested. Verify at register; do not retry." } as const;
+      const storage = (shift?.setupJson as { cashStorage?: string } | null)?.cashStorage;
+      const { drawerPrinter, cashRegisterUsesDrawer } = await import("../lib/printService");
+      const [settings] = storage == null ? await tx.select({ locations: adminSettingsTable.shiftLocationOptions })
+        .from(adminSettingsTable).where(eq(adminSettingsTable.tenantId, tenantId)).limit(1) : [];
+      const enabled = storage == null ? cashRegisterUsesDrawer(settings?.locations, boxSlug) : storage === "drawer";
+      const printer = enabled ? await drawerPrinter(tenantId, locationId, shift?.id ?? null) : null;
+      if (!printer) return { status: 409, error: "No enabled drawer for this register" } as const;
+      const [claim] = await tx.insert(auditLogsTable).values({
+        tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role,
+        action: "DRAWER_PULSE_CLAIMED", resourceType: "order", resourceId: String(orderId),
+        metadata: { register: boxSlug, printerId: printer.id, shiftId: shift?.id ?? null, sessionId: session?.id ?? null },
+        ipAddress: req.ip ?? null,
+      }).returning({ id: auditLogsTable.id });
+      if (!claim) throw new Error("No drawer audit claim");
+      return { status: 200, drawer: { printer, claimId: claim.id } } as const;
     }
 
     // Authorization and accountable cash context must be established before
@@ -3028,6 +3058,15 @@ router.post("/orders/:id/closeout", requireRole("global_admin", "admin", "superv
     return { status: 200, updated, ledger, idempotent: false } as const;
   });
 
+  if ("drawer" in outcome && outcome.drawer) {
+    const { pulseRegisterDrawer } = await import("../lib/printService");
+    const sent = await pulseRegisterDrawer(outcome.drawer.printer, outcome.drawer.claimId).catch(() => false);
+    await writeAuditLog({ tenantId, actorId: actor.id, actorEmail: actor.email, actorRole: actor.role,
+      action: sent ? "DRAWER_COMMAND_SENT" : "DRAWER_COMMAND_UNCERTAIN", resourceType: "order",
+      resourceId: String(orderId), metadata: { claimId: outcome.drawer.claimId }, ipAddress: req.ip });
+    res.status(sent ? 200 : 502).json(sent ? { sent: true } : { error: "Drawer outcome unknown. Verify at register; do not retry." });
+    return;
+  }
   if (!("updated" in outcome) || !outcome.updated || !outcome.ledger) {
     if ("updated" in outcome) {
       res.status(500).json({ error: "Cash closeout did not produce a complete ledger result" });

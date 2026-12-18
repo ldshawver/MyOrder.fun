@@ -284,6 +284,7 @@ export default function OrderDetail() {
   const creditIdempotencyKey = useRef(`customer-credit:${id}:${crypto.randomUUID()}`);
   const [closeoutBusy, setCloseoutBusy] = useState<string | null>(null);
   const [closeoutMessage, setCloseoutMessage] = useState<string | null>(null);
+  const [drawerRequestedFor, setDrawerRequestedFor] = useState<number | null>(null);
   const [showCashCloseout, setShowCashCloseout] = useState(false);
   const [amountTendered, setAmountTendered] = useState("");
   const [cashInternalNote, setCashInternalNote] = useState("");
@@ -375,6 +376,29 @@ export default function OrderDetail() {
     }
   }
 
+
+  async function openCashDrawer() {
+    if (!order || !canSettleCash || closeoutBusy || drawerRequestedFor === order.id) return;
+    setCloseoutBusy("drawer");
+    setCloseoutMessage(null);
+    try {
+      const token = await getToken();
+      setDrawerRequestedFor(order.id);
+      const res = await fetch(`/api/orders/${order.id}/closeout`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        body: JSON.stringify({ action: "open_cash_drawer" }),
+      });
+      const data = await res.json();
+      setCloseoutMessage(res.ok && data.sent === true
+        ? "Drawer command sent. Collect cash before closing the check."
+        : data.error ?? "Check the drawer with a supervisor.");
+    } catch {
+      setCloseoutMessage("Unable to confirm drawer. Verify at register before continuing.");
+    } finally {
+      setCloseoutBusy(null);
+    }
+  }
 
   async function closeOutCash() {
     if (!order || !canSettleCash) return;
@@ -950,7 +974,11 @@ export default function OrderDetail() {
                       <Textarea id="cash-note" maxLength={500} value={cashInternalNote} onChange={(event) => setCashInternalNote(event.target.value)} data-testid="input-cash-note" />
                       <p className="text-xs text-amber-300">Confirm only after physically receiving the tendered cash. This creates an audited cash-ledger entry and cannot be undone here.</p>
                       <div className="flex flex-wrap gap-2">
-                        <Button onClick={() => void closeOutCash()} disabled={closeoutBusy !== null || Number(amountTendered) < Number(unpaidBalance)} data-testid="button-confirm-cash-closeout">Confirm Cash Paid</Button>
+                        <Button variant="outline" disabled={closeoutBusy !== null || drawerRequestedFor === order.id}
+              onClick={() => void openCashDrawer()} data-testid="open-cash-drawer">
+              {closeoutBusy === "drawer" ? "Requesting drawer…" : "Open cash drawer"}
+            </Button>
+            <Button onClick={() => void closeOutCash()} disabled={closeoutBusy !== null || Number(amountTendered) < Number(unpaidBalance)} data-testid="button-confirm-cash-closeout">Confirm Cash Paid</Button>
                         <Button variant="outline" onClick={() => setShowCashCloseout(false)}>Cancel</Button>
                         {closeoutMessage?.includes("General Queue cash session") && canManageRouting && (
                           <Link href={`/staff?openGeneralQueue=1&returnOrder=${order.id}`} className="inline-flex items-center rounded-lg border px-3 py-2 text-xs font-semibold" data-testid="button-open-general-queue-session">
