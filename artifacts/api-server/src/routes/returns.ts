@@ -267,6 +267,7 @@ router.post("/orders/:id/returns", requirePermission("orders.refund"), async (re
       WHERE o.tenant_id = ${tenantId} AND o.id = ${orderId} FOR UPDATE OF o
     `))[0];
     if (!order) return { status: 404, error: "Order not found" };
+    if (order.payment_method === "external_digital") return { status: 409, error: "External digital receipts require provider-side reconciliation. No cash refund is available." };
     if (!order.locationId) return { status: 409, error: "Order has no authoritative location" };
     if (role === "csr" && Number(order.assigned_csr_user_id ?? 0) !== actor.id) return { status: 403, error: "Order is outside the CSR location assignment" };
     if (!["paid", "partially_refunded"].includes(String(order.payment_status))) return { status: 409, error: "Only settled orders may be refunded" };

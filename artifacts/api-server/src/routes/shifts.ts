@@ -880,7 +880,7 @@ async function computeShiftStats(shiftId: number, tenantId: number | null, req?:
 
   const customerMap: Record<number, { customerId: number; name: string; orderCount: number; total: number; paymentMethod: string }> = {};
   const paymentTotalsCents: Record<string, bigint> = {
-    cash: 0n, card: 0n, paypal: 0n, paypal_card: 0n, customer_credit: 0n, split: 0n, comp: 0n, other: 0n,
+    cash: 0n, external_digital: 0n, card: 0n, paypal: 0n, paypal_card: 0n, customer_credit: 0n, split: 0n, comp: 0n, other: 0n,
   };
 
   for (const order of shiftOrders) {
@@ -1837,8 +1837,11 @@ router.post(
         paymentTotalsJson: stats.paymentTotals,
         summary,
       })
-      .where(eq(labTechShiftsTable.id, activeShift.id))
+      .where(and(eq(labTechShiftsTable.id, activeShift.id), eq(labTechShiftsTable.status, "active"),
+        eq(labTechShiftsTable.tenantId, req.authorizedTenantId!),
+        sql`${labTechShiftsTable.paymentTotalsJson}::jsonb IS NOT DISTINCT FROM ${activeShift.paymentTotalsJson == null ? null : JSON.stringify(activeShift.paymentTotalsJson)}::jsonb`))
       .returning();
+    if (!updatedShift) { res.status(409).json({ error: "Shift or payment totals changed. Refresh and recount before closing." }); return; }
 
     await writeAuditLog({
       actorId: tech.id,

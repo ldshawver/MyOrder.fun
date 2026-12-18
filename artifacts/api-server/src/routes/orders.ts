@@ -2878,6 +2878,20 @@ function moneyToCents(value: string | number): number | null {
   return Number.isSafeInteger(cents) ? cents : null;
 }
 
+router.post("/admin/orders/:id/external-tender", requireRole("global_admin", "admin", "supervisor"),
+  requirePermission("cash_closeout.override"), requirePermission("orders.update"), async (req, res): Promise<void> => {
+    if (!req.is("application/json") || !req.get("Authorization")?.startsWith("Bearer ") || req.get("Sec-Fetch-Site") === "cross-site") {
+      res.status(403).json({ error: "Authenticated staff request required" }); return;
+    }
+    try {
+      const { correctExternalTender } = await import("../lib/externalTender");
+      const result = await correctExternalTender(req.authorizedTenantId!, req.dbUser!.id, Number(req.params.id), req.body);
+      res.set("Cache-Control", "no-store").status(result.status).json(result);
+    } catch {
+      res.status(500).json({ error: "Could not confirm the correction. Refresh before retrying with the same reference." });
+    }
+  });
+
 // POST /api/orders/:id/closeout — accountable, idempotent CASH closeout.
 router.post("/orders/:id/closeout", requireRole("global_admin", "admin", "supervisor", "csr"), async (req, res): Promise<void> => {
   const actor = req.dbUser!;

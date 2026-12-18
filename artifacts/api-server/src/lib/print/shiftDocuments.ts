@@ -124,7 +124,7 @@ export function shiftReportContext(ctx: ShiftDocumentContext, generatedAt: strin
   };
 }
 
-const PAYMENT_LABELS: Record<string, string> = { cash: "Cash", card: "Card", comp: "Comp", split: "Split", other: "Other", cash_app: "Cash App", paypal_card: "PayPal" };
+const PAYMENT_LABELS: Record<string, string> = { external_digital: "External digital (staff recorded)", cash: "Cash", card: "Card", comp: "Comp", split: "Split", other: "Other", cash_app: "Cash App", paypal_card: "PayPal" };
 
 /** Normalises computeShiftStats output (money in dollars) to report data in cents. */
 export function shiftSalesData(stats: Record<string, unknown>): ShiftSalesData {

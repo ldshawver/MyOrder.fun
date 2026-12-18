@@ -128,6 +128,7 @@ function deepFreeze<T>(value: T): T {
 
 const TENDER_LABELS: Record<string, string> = {
   cash: "Cash",
+  external_digital: "External digital (staff recorded)",
   cash_app: "Cash App",
   paypal: "PayPal",
   paypal_card: "PayPal",

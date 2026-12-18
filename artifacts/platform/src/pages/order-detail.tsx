@@ -1,3 +1,4 @@
+import { ExternalTenderCorrection } from "@/components/ExternalTenderCorrection";
 import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { SupervisorOrderEditor } from "@/components/SupervisorOrderEditor";
 import { useState, useEffect, useRef } from "react";
@@ -870,7 +871,13 @@ export default function OrderDetail() {
                 </span>
               </div>
 
-              {(captureConfirmed || order.paymentStatus === OrderPaymentStatus.paid) && (
+              {recordedTender === "external_digital" && <p role="status">External digital · Recorded by staff, not gateway verified.</p>}
+              {canRefund && recordedTender === "cash" && order.paymentStatus === OrderPaymentStatus.paid &&
+                (["submitted", "confirmed", "preparing", "in_progress", "ready"].includes(order.status)
+                  ? <ExternalTenderCorrection key={order.id} orderId={order.id} total={Number(order.total)} getToken={getToken}
+                      refresh={async () => { await queryClient.invalidateQueries({ queryKey: getGetOrderQueryKey(id) }); }} />
+                  : <p>Closed checks require reconciliation review. Payment editing is disabled.</p>)}
+              {recordedTender !== "external_digital" && (captureConfirmed || order.paymentStatus === OrderPaymentStatus.paid) && (
                 <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-200" role="status" data-testid="payment-confirmed-banner">
                   <div className="flex items-center gap-2 font-semibold"><CheckCircle2 size={16} /> Payment confirmed</div>
                   <p className="mt-1 text-xs text-emerald-100/80">Your order is in the fulfillment queue. Preparation and tracking updates will appear on this order.</p>
@@ -881,6 +888,7 @@ export default function OrderDetail() {
                 <p className="rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-sm font-semibold" data-testid="recorded-payment-method">
                   Payment method: {({
                     cash: "Cash",
+                    external_digital: "External digital (staff recorded)",
                     paypal: "PayPal",
                     paypal_card: "Card",
                     customer_credit: "Customer credit",
