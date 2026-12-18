@@ -291,7 +291,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const { expoIsDispatchable } = await import("../../lib/printService");
     // Shadow all four relations for one statement; never create a printable job.
     const result = await dbModule.db.execute(sql`
-      WITH orders(id, tenant_id, status, payment_status, selected_payment_method, payment_method, payment_intent_id, customer_credit_applied, total) AS (
+      WITH fixtures(id, tenant_id, status, payment_status, selected_payment_method, payment_method, payment_intent_id, customer_credit_applied, total) AS (
         VALUES (1,1,'submitted','unpaid','cash','cash',NULL,0,10),
                (2,1,'submitted','unpaid','paypal','paypal',NULL,0,10),
                (3,1,'confirmed','paid','paypal','paypal','ok',2,10),
@@ -302,6 +302,9 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
                (8,1,'submitted','unpaid','cash','cash',NULL,0,10),
                (9,1,'closed_for_payment_review','paid','cash','cash',NULL,0,10),
                (10,1,'confirmed','paid','customer_credit','customer_credit',NULL,10,10)
+      ), orders AS (
+        SELECT *, 'pickup' AS delivery_method, '{"mode":"scheduled"}'::jsonb AS pickup_schedule_snapshot,
+          now() + interval '2 hours' AS pickup_at FROM fixtures
       ), payment_attempts(id, tenant_id, order_id, state) AS (
         VALUES (30,1,3,'captured'),(70,1,7,'captured')
       ), payment_captures(payment_attempt_id, tenant_id, provider_capture_id, state, currency, amount) AS (
