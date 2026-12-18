@@ -361,6 +361,13 @@ export function expoIsDispatchable() {
     OR EXISTS (
       SELECT 1 FROM orders o
       WHERE o.id = ${printJobsTable.orderId} AND o.tenant_id = ${printJobsTable.tenantId}
+        AND CASE
+          WHEN ${printJobsTable.payloadJson}->>'placement' IS DISTINCT FROM 'v2'
+            AND ${printJobsTable.idempotencyKey} = concat('expo_ticket:', o.tenant_id, ':', o.id)
+            AND o.delivery_method = 'pickup' AND o.pickup_schedule_snapshot->>'mode' = 'scheduled'
+          THEN o.pickup_at <= now() + interval '30 minutes'
+          ELSE true
+        END
         AND o.status NOT IN ('cancelled','canceled','refunded','archived','voided','closed_for_payment_review','pending_purge','failed')
         AND (
           (o.payment_status = 'unpaid' AND o.selected_payment_method = 'cash'
@@ -997,7 +1004,7 @@ export async function drawerPrinter(tenantId: number, locationId: number | null,
   const { resolveDocumentPrinter } = await import("./print/printRouting");
   const route = await resolveDocumentPrinter({
     tenantId, locationId, documentType: "ORDER_RECEIPT",
-    legacyFallback: async () => (await resolveReceiptPrinters(null, { tenantId, locationId, shiftId })).primary,
+    legacyFallback: shiftId && locationId ? async () => (await resolveReceiptPrinters(null, { tenantId, locationId, shiftId })).primary : undefined,
   });
   if (!route.ok || route.printer.tenantId !== tenantId || !route.printer.isActive || !route.printer.supportsCashDrawer) return null;
   return route.printer;
