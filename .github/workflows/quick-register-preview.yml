@@ -1,0 +1,38 @@
+name: Quick register fixture preview
+on:
+  push:
+    branches: [dev/quick-register-12-preview]
+  pull_request:
+    paths: ['artifacts/platform/e2e/quick-register/**']
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: artifacts/platform
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.26.1"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright test --no-deps --project=chromium --reporter=list e2e/quick-register/register.spec.mjs
+        env:
+          PLAYWRIGHT_BASE_URL: http://127.0.0.1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quick-register-preview
+          path: |
+            artifacts/platform/proof/
+            artifacts/platform/e2e/quick-register/index.html
