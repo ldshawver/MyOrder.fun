@@ -93,6 +93,13 @@ function readPending(): unknown { try { return JSON.parse(sessionStorage.getItem
 export function PayPalCheckoutButton({ orderId, createOrder, eligibilityAmount, getToken, onCaptured, onAbandoned, disabled = false }: Props) {
   const walletContainer = useRef<HTMLDivElement>(null);
   const internalOrderId = useRef<number | undefined>(orderId);
+  // The checkout page supplies callbacks inline. Keep their latest values in
+  // refs so a normal parent re-render does not recreate PayPal's hosted card
+  // iframes and erase the buyer's in-progress card entry.
+  const getTokenRef = useRef(getToken); getTokenRef.current = getToken;
+  const createOrderRef = useRef(createOrder); createOrderRef.current = createOrder;
+  const onCapturedRef = useRef(onCaptured); onCapturedRef.current = onCaptured;
+  const onAbandonedRef = useRef(onAbandoned); onAbandonedRef.current = onAbandoned;
   const sessions = useRef<Partial<Record<Method, WalletSession>>>({}); const attempt = useRef<{ id: number; providerOrderId: string; fundingSource?: "google_pay" } | undefined>(undefined);
   const busyRef = useRef(false);
   const applePay = useRef<ApplePaySetup | null>(null);
@@ -100,12 +107,12 @@ export function PayPalCheckoutButton({ orderId, createOrder, eligibilityAmount, 
   const [walletEligible, setWalletEligible] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false); const [message, setMessage] = useState<string | null>(null);
 
-  const authHeaders = useCallback(async (): Promise<Record<string, string>> => { const token = await getToken(); return token ? { Authorization: `Bearer ${token}` } : {}; }, [getToken]);
+  const authHeaders = useCallback(async (): Promise<Record<string, string>> => { const token = await getTokenRef.current(); return token ? { Authorization: `Bearer ${token}` } : {}; }, []);
   const resolveInternalOrder = useCallback(async () => {
     if (internalOrderId.current) return internalOrderId.current;
-    if (!createOrder) throw new Error("Checkout order is not ready");
-    const created = await createOrder(); internalOrderId.current = created; return created;
-  }, [createOrder]);
+    if (!createOrderRef.current) throw new Error("Checkout order is not ready");
+    const created = await createOrderRef.current(); internalOrderId.current = created; return created;
+  }, []);
   const createProviderOrder = useCallback(async (fundingSource?: "google_pay") => {
     if (attempt.current) {
       if (attempt.current.fundingSource !== fundingSource) throw new Error("Resolve the current payment attempt before changing payment methods");
@@ -126,8 +133,8 @@ export function PayPalCheckoutButton({ orderId, createOrder, eligibilityAmount, 
     const body = await response.json() as { error?: string };
     if (!response.ok) throw new Error(body.error ?? "PayPal capture requires reconciliation");
     clearPending();
-    setMessage("PayPal payment captured and verified."); onCaptured(checkoutOrderId);
-  }, [authHeaders, onCaptured, resolveInternalOrder]);
+    setMessage("PayPal payment captured and verified."); onCapturedRef.current(checkoutOrderId);
+  }, [authHeaders, resolveInternalOrder]);
   const readWalletOrderInfo = useCallback(async (): Promise<WalletOrderInfo> => {
     const id = await resolveInternalOrder();
     const response = await fetch(`/api/orders/${id}`, { headers: await authHeaders(), credentials: "same-origin", cache: "no-store" });
@@ -153,14 +160,14 @@ export function PayPalCheckoutButton({ orderId, createOrder, eligibilityAmount, 
       // order before atomically releasing the local reservation and credit.
       const abandonedOrderId = checkoutOrderId;
       internalOrderId.current = undefined; attempt.current = undefined; clearPending();
-      onAbandoned?.(abandonedOrderId);
+      onAbandonedRef.current?.(abandonedOrderId);
       setMessage("PayPal approval was canceled. Your cart is unchanged and no payment was captured.");
     } catch {
       // Do not discard a pending provider identity if local cancellation did
       // not complete. It remains recoverable and cannot be silently retried.
       setMessage("PayPal approval was canceled, but checkout recovery is still pending. Do not retry payment until the order status is confirmed.");
     }
-  }, [authHeaders, onAbandoned]);
+  }, [authHeaders]);
   const startApplePay = useCallback(() => {
     const setup = applePay.current;
     const ApplePay = window.ApplePaySession;
