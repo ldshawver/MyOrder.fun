@@ -14,7 +14,7 @@ import {
 
 const SHA = "414081c48d8cd889a7344eda6b175c4f98e7896f";
 const DAEMON = "90b592a4-aee8-4d61-99a2-1a6a8b58ed55";
-const PINNED = "40fccbc3d9464ddfa5574f2cb57b71d0fe3ab833";
+const PINNED = "2f85cfe62796ef3b3e9385db1d27d9b0368d5905";
 const source = readFileSync(new URL("./safe-compose.mjs", import.meta.url), "utf8");
 
 test("verified-release mode is opt-in, staging-only and needs a full non-pinned SHA", () => {

@@ -118,7 +118,7 @@ test("rejects Compose service substitution and emits no-build/no-pull immutable 
   assert.ok(args.includes("--no-build"));
   assert.deepEqual(args.slice(0, 3), ["up", "--pull", "never"]);
   assert.ok(!args.includes("build") && !args.includes("always"));
-  assert.throws(() => validateBuildPolicy({ environment: "staging", action: "build", deploySha: "40fccbc3d9464ddfa5574f2cb57b71d0fe3ab833" }), /rebuild is prohibited/);
+  assert.throws(() => validateBuildPolicy({ environment: "staging", action: "build", deploySha: "2f85cfe62796ef3b3e9385db1d27d9b0368d5905" }), /rebuild is prohibited/);
   assert.equal(validateBuildPolicy({ environment: "staging", action: "build", deploySha: "another-candidate" }), true);
   const runArgs = pinnedRunArgs("migrate", "pnpm");
   assert.deepEqual(runArgs.slice(0, 3), ["run", "--pull", "never"]);
