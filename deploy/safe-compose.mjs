@@ -19,20 +19,20 @@ const EXPECTED_DOCKER_DAEMON_ID = "90b592a4-aee8-4d61-99a2-1a6a8b58ed55";
 const STAGING_VM_DOCKER_DAEMON_ID = "fe9efaf7-eae3-48af-9e85-a7bef881d2f8";
 const EXPECTED_ARCH = "amd64";
 const PINNED_CANDIDATE = {
-  sha: "40fccbc3d9464ddfa5574f2cb57b71d0fe3ab833",
-  tree: "76bb2bc969450206f0be4754a6ef95434cd27b4a",
+  sha: "2f85cfe62796ef3b3e9385db1d27d9b0368d5905",
+  tree: "1501f56f7bf8505e01980224019b4a19153ad326",
   images: {
-    api: { id: "sha256:acafc8bdb7899d2c85b47cc234ac58ad99e854034571ba6634aa51983c6b229b", reference: "myorder-api@sha256:acafc8bdb7899d2c85b47cc234ac58ad99e854034571ba6634aa51983c6b229b" },
-    platform: { id: "sha256:fbd2185bca1e471462a41fac0c50595643c84a6e506076311655c792b2a2ca13", reference: "myorder-platform@sha256:fbd2185bca1e471462a41fac0c50595643c84a6e506076311655c792b2a2ca13" },
-    migrate: { id: "sha256:878d21dec057bfccbf294465e77627f20e04df6d82bba70f549473aa84454461", reference: "myorder-migrate@sha256:878d21dec057bfccbf294465e77627f20e04df6d82bba70f549473aa84454461" },
+    api: { id: "sha256:7614b507f68007ca0a057cc050510b930bc308f506d6921a7b6d2c9fe380161a", reference: "myorder-api@sha256:7614b507f68007ca0a057cc050510b930bc308f506d6921a7b6d2c9fe380161a" },
+    platform: { id: "sha256:c3d9ae6150af6c61ad58a0699cee188f515b6cb1b2914dc0b898c0fc0d2261ec", reference: "myorder-platform@sha256:c3d9ae6150af6c61ad58a0699cee188f515b6cb1b2914dc0b898c0fc0d2261ec" },
+    migrate: { id: "sha256:7d517b91b586f32cc612863714c00817b64c743fea560a01d8f9c5bb7b37e337", reference: "myorder-migrate@sha256:7d517b91b586f32cc612863714c00817b64c743fea560a01d8f9c5bb7b37e337" },
   },
 };
 const PINNED_ROLLBACK = {
-  sha: "c549816b2ce647c38fdf4a7c4d7d5e5b0036a8a6",
-  tree: "eb3bb038ca02ef94312c08ab8a8899f958ab51f7",
+  sha: "c2579ec29d650fdce864b67a5d7bdfe7a9998b22",
+  tree: "9da78bad4cfb49fb478f00a688f42e7a944ab663",
   images: {
-    api: { id: "sha256:c88bc44648cb2c953fc3662c0141e8066bf1af97beb413fc4e7557aaeee69a2c", reference: "myorder-api@sha256:c88bc44648cb2c953fc3662c0141e8066bf1af97beb413fc4e7557aaeee69a2c" },
-    platform: { id: "sha256:62397f96aa63207aa0b63ab90f1c0bbbcd30df19f0aef142e6931bb1356e829a", reference: "myorder-platform@sha256:62397f96aa63207aa0b63ab90f1c0bbbcd30df19f0aef142e6931bb1356e829a" },
+    api: { id: "sha256:e91eb2fd21834bcabab527e26dc88c19c146b9515b1c9d9cb93f59ff7598e392", reference: "myorder-api@sha256:e91eb2fd21834bcabab527e26dc88c19c146b9515b1c9d9cb93f59ff7598e392" },
+    platform: { id: "sha256:499d11ce894d2abfbc3927947f9ec869b6af754ab2dbe90168812040963d5ae2", reference: "myorder-platform@sha256:499d11ce894d2abfbc3927947f9ec869b6af754ab2dbe90168812040963d5ae2" },
   },
 };
 const TOOLING_ONLY_PATHS = new Set(["deploy/docker-compose.staging.yml", "deploy/safe-compose.mjs", "deploy/safe-compose.test.mjs"]);
