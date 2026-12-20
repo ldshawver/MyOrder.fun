@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import {
   APPROVED_RELEASE,
   EXPECTED_PRODUCTION_MIGRATIONS,
+  APPLIED_PRODUCTION_MIGRATIONS,
   FROZEN_RELEASE,
   MIGRATION_0077,
   MIGRATION_0078,
@@ -1347,10 +1348,12 @@ test("migration lineage accepts only the reviewed 0092 continuation", () => {
   const predecessor = tags.slice(0, -1);
   const migration = tags.slice(-1);
   assert.equal(classifyMigrationLineage(ledger(tags, [], "67/67")), "applied");
+  assert.equal(classifyMigrationLineage(ledger(APPLIED_PRODUCTION_MIGRATIONS, [], "71/71")), "applied");
   assert.equal(classifyMigrationLineage(ledger(predecessor, migration, "66/67")), "pending");
   assert.throws(() => classifyMigrationLineage(ledger([], tags, "58/67")), /exact 66-row/);
   assert.throws(() => classifyMigrationLineage(ledger(predecessor, [], "66/67")), /exact 66-row/);
   assert.throws(() => classifyMigrationLineage(ledger(predecessor.slice(1), migration, "66/67")), /exact 66-row/);
+  assert.throws(() => classifyMigrationLineage(ledger(APPLIED_PRODUCTION_MIGRATIONS.slice(0, -1), [], "70/71")), /exact 66-row/);
 });
 
 test("approved image gate keeps manifest, repository, config and metadata identities separate", () => {
