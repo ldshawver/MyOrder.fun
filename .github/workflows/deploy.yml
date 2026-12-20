@@ -33,8 +33,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PINNED_RELEASE_SHA: 6c90d581cd6dcc011d579766ea429a55a7c5ad94
-  PINNED_RELEASE_TREE: a0dd09ccd98240db3b0c4fe2a88bfa227043f2f3
+  PINNED_RELEASE_SHA: 2f85cfe62796ef3b3e9385db1d27d9b0368d5905
+  PINNED_RELEASE_TREE: 1501f56f7bf8505e01980224019b4a19153ad326
 
 jobs:
   test:
@@ -43,8 +43,8 @@ jobs:
     timeout-minutes: 15
 
     env:
-      RELEASE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.release_sha || '6c90d581cd6dcc011d579766ea429a55a7c5ad94' }}
-      RELEASE_TREE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tree || 'a0dd09ccd98240db3b0c4fe2a88bfa227043f2f3' }}
+      RELEASE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.release_sha || '2f85cfe62796ef3b3e9385db1d27d9b0368d5905' }}
+      RELEASE_TREE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tree || '1501f56f7bf8505e01980224019b4a19153ad326' }}
 
     steps:
       - name: Checkout code
