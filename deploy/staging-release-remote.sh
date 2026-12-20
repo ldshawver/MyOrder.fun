@@ -101,7 +101,10 @@ if [ -e "$WT" ]; then
     [ "$(realpath -- "$WORKTREES_ROOT/quarantine")" = "$WORKTREES_ROOT/quarantine" ] && [ -O "$WORKTREES_ROOT/quarantine" ] || fail "Staging quarantine directory is not safe"
     mv -- "$WT" "$quarantine" || fail "Could not quarantine unregistered staging worktree"
     echo "STAGING_WORKTREE_QUARANTINED=${SHA:0:12}"
-    git -C "$SOURCE_REPO" worktree add --quiet --detach "$WT" "$SHA"
+    # The path was quarantined but its stale registration can remain in the
+    # repository metadata; force is safe here because the old path is no
+    # longer present and was preserved under quarantine above.
+    git -C "$SOURCE_REPO" worktree add --quiet --force --detach "$WT" "$SHA"
   fi
 else
   # Serialize the check-and-create sequence. The path must still be absent
