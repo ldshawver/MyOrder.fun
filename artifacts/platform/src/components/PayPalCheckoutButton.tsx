@@ -115,7 +115,7 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
     if (prepareAttempt) { const prepared = await prepareAttempt(); internalOrderId.current = prepared; return prepared; }
     if (!createOrderRef.current) throw new Error("Checkout order is not ready");
     const created = await createOrderRef.current(); internalOrderId.current = created; return created;
-  }, [createOrder, prepareAttempt]);
+  }, [prepareAttempt]);
   const createProviderOrder = useCallback(async (fundingSource?: "google_pay") => {
     if (attempt.current) {
       if (attempt.current.fundingSource !== fundingSource) throw new Error("Resolve the current payment attempt before changing payment methods");
