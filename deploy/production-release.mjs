@@ -137,6 +137,12 @@ const HOLIDAY_DECORATIONS_MIGRATION = Object.freeze({ tag: "0089_holiday_decorat
 const STAFF_SESSIONS_MIGRATION = Object.freeze({ tag: "0090_staff_active_sessions", sha256: "58ff460e07cc966ef213de89fa2d8e935500f9d9fdcb33fb3da801716c759c7d" });
 const CUSTOMER_DEBT_MIGRATION = Object.freeze({ tag: "0091_customer_amounts_owed", sha256: "58ed4f8cf82f4346cc0116c8b8ffe13b01dcb324ed25014b76d1dcea48dc5cb3" });
 const SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION = Object.freeze({ tag: "0092_shift_inventory_override_codes", sha256: "106466a1d8a65ab03c9733dfbbb25b98c143c0a8842f29350d60ec9d187c423b" });
+const POST_0092_MIGRATIONS = Object.freeze([
+  { tag: "0093_crawler_visibility_policies", sha256: "eba161a3204e5ec04fee052727dabde1c192bbf42df2a395abd29f9ac8bfefd6" },
+  { tag: "0094_payment_review_inventory_recovery", sha256: "00fe5a2ccf81c71853d4ff04dc4b14eef5665a9d75af4062d9ba5f8d5c34dc6d" },
+  { tag: "0095_digital_checkout_attempts", sha256: "2048ae3508ec9630c27c22ee8a5612b373afdb10b68509b6e07f0bc58c89212a" },
+  { tag: "0096_digital_checkout_attempt_inventory_snapshots", sha256: "b5414db8a9f699c7437affabadec4a71ee67c562cd219229ac8d173cb650d529" },
+]);
 const customerDebtSchemaSql = `
   EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
     AND table_name='customer_credit_accounts' AND column_name='amount_owed'
@@ -299,6 +305,7 @@ export const PRODUCTION_SMOKE_DOCKER_CHECKS = Object.freeze({
 });
 
 export const EXPECTED_PRODUCTION_MIGRATIONS = Object.freeze([...FORWARD_MIGRATIONS, STOREFRONT_CLOSURE_MIGRATION, HOLIDAY_DECORATIONS_MIGRATION, STAFF_SESSIONS_MIGRATION, CUSTOMER_DEBT_MIGRATION, SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION].map(migration => migration.tag));
+export const APPLIED_PRODUCTION_MIGRATIONS = Object.freeze([...EXPECTED_PRODUCTION_MIGRATIONS, ...POST_0092_MIGRATIONS.map(migration => migration.tag)]);
 
 const preReleaseSchemaInvariants = (ledgerRows) => Object.freeze([
   Object.freeze({ id: "migration_ledger_rows", expected: String(ledgerRows), allowed: /^\d+$/ }),
@@ -2318,6 +2325,7 @@ function verifyP0Schema(compose) {
 
 export function classifyMigrationLineage(output) {
   const expected = EXPECTED_PRODUCTION_MIGRATIONS;
+  const applied = APPLIED_PRODUCTION_MIGRATIONS;
   const pending = [
     ...output.matchAll(/\[migration-ledger\] PENDING ([^ ]+)/g),
   ].map((match) => match[1]);
@@ -2331,6 +2339,12 @@ export function classifyMigrationLineage(output) {
     pending.length === 0 &&
     expected.every((tag) => output.includes(`APPLIED ${tag} `)) &&
     output.includes("recognized lineage preserved: 67/67")
+  )
+    return "applied";
+  if (
+    pending.length === 0 &&
+    applied.every((tag) => output.includes(`APPLIED ${tag} `)) &&
+    output.includes("recognized lineage preserved: 71/71")
   )
     return "applied";
   throw new Error(
