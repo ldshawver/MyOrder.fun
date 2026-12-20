@@ -190,7 +190,8 @@ const staffSessionSchemaSql = `
 `;
 const PRODUCTION_PREDECESSOR_LEDGER_ROWS = 66;
 const PRODUCTION_TARGET_LEDGER_ROWS = 67;
-const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, 65, PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS];
+const PRODUCTION_CURRENT_LEDGER_ROWS = 71;
+const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, 65, PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS];
 const fulfillmentSchemaSql = [
   "checkout_quotes", "order_fulfillment_groups", "carrier_quotes", "cj_order_fulfillments", "cj_fulfillment_events",
 ].map(table => `to_regclass('public.${table}') IS NOT NULL`).join(" AND ");
@@ -1630,9 +1631,9 @@ function createSnapshot(compose, backupRoot, baseline) {
     compose,
     "SELECT id || '|' || hash || '|' || created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
-  if (![PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS].includes(ledger.split("\n").length))
+  if (![PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS].includes(ledger.split("\n").length))
     throw new Error(
-      "Expected the recognized 66-row predecessor or 67-row applied production ledger",
+      "Expected the recognized 66-row predecessor, 67-row applied, or 71-row current production ledger",
     );
   const counts = query(
     compose,
@@ -2094,6 +2095,7 @@ function verifyMigrationSourceChecksums(releaseRoot) {
     [STAFF_SESSIONS_MIGRATION, `${STAFF_SESSIONS_MIGRATION.tag}.sql`],
     [CUSTOMER_DEBT_MIGRATION, `${CUSTOMER_DEBT_MIGRATION.tag}.sql`],
     [SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION, `${SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION.tag}.sql`],
+    ...POST_0092_MIGRATIONS.map(migration => [migration, `${migration.tag}.sql`]),
   ]) {
     const migrationPath = path.join(releaseRoot, "lib/db/drizzle", filename);
     if (createHash("sha256").update(readFileSync(migrationPath)).digest("hex") !== migration.sha256)
@@ -2107,16 +2109,17 @@ function verifyMigration(compose) {
     compose,
     "SELECT substring(hash from 1 for 0) || id::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
-  if (actual.split("\n").length !== PRODUCTION_TARGET_LEDGER_ROWS)
-    throw new Error("Production migration ledger count is not 67");
+  const ledgerRows = actual.split("\n").length;
+  if (![PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS].includes(ledgerRows))
+    throw new Error("Production migration ledger count is not the recognized 67-row or 71-row lineage");
   const journal = JSON.parse(
     readFileSync(
       path.join(compose.releaseRoot, "lib/db/drizzle/meta/_journal.json"),
       "utf8",
     ),
   );
-  if (journal.entries.length !== PRODUCTION_TARGET_LEDGER_ROWS)
-    throw new Error("Candidate migration journal must contain all 67 canonical entries through 0092");
+  if (![PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS].includes(journal.entries.length))
+    throw new Error("Candidate migration journal must contain a recognized 67-entry or 71-entry canonical lineage");
   if (
     expected.some((tag) => !journal.entries.some((entry) => entry.tag === tag))
   )
@@ -2138,14 +2141,16 @@ function verifyMigration(compose) {
     ],
     { env: { ...process.env, DEPLOY_SHA: releaseIdentity.sha } },
   );
-  for (const tag of expected)
+  const expectedApplied = ledgerRows === PRODUCTION_CURRENT_LEDGER_ROWS ? APPLIED_PRODUCTION_MIGRATIONS : expected;
+  for (const tag of expectedApplied)
     if (!validator.includes(`APPLIED ${tag} `))
       throw new Error(`Post-migration validator did not confirm ${tag}`);
   if (!validator.includes(`APPLIED ${MIGRATION_0077.tag} `))
     throw new Error(`Post-migration validator did not preserve ${MIGRATION_0077.tag}`);
   if (!validator.includes(`APPLIED ${MIGRATION_0078.tag} `))
     throw new Error(`Post-migration validator did not preserve ${MIGRATION_0078.tag}`);
-  if (!validator.includes("recognized lineage preserved: 67/67"))
+  const expectedMarker = ledgerRows === PRODUCTION_CURRENT_LEDGER_ROWS ? "recognized lineage preserved: 71/71" : "recognized lineage preserved: 67/67";
+  if (!validator.includes(expectedMarker))
     throw new Error(
       "Post-migration validator did not confirm the complete candidate migration lineage",
     );
