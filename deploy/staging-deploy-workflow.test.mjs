@@ -80,7 +80,7 @@ test("staging worktree recovery repairs only registered metadata or quarantines 
   assert.match(remote, /pgrep -f -- "\$WT"/);
   assert.match(remote, /active_container_uses_worktree/);
   assert.match(remote, /mv -- "\$WT" "\$quarantine"/);
-  assert.match(remote, /mv -- "\$WT" "\$quarantine"[\s\S]*git -C "\$SOURCE_REPO" worktree add --quiet --detach "\$WT" "\$SHA"/);
+  assert.match(remote, /mv -- "\$WT" "\$quarantine"[\s\S]*git -C "\$SOURCE_REPO" worktree add --quiet --force --detach "\$WT" "\$SHA"/);
   assert.match(remote, /registered_worktree_is_unlocked/);
   assert.match(remote, /git -C "\$SOURCE_REPO" worktree add --quiet --force --detach "\$WT" "\$SHA"/);
   assert.match(remote, /STAGING_WORKTREE_RECREATED=/);

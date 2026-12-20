@@ -319,8 +319,8 @@ jobs:
              test \"\$platform_config\" = 'sha256:63e1c84cfe9b6a37908df6fc119c94cd4b26899acb4f38c4208c9243b80c132d'; \
              for ref in '${REPLACEMENT_API_REFERENCE}' '${REPLACEMENT_MIGRATE_REFERENCE}' '${REPLACEMENT_PLATFORM_REFERENCE}'; do \
                test \"\$(docker image inspect --format '{{.Os}}/{{.Architecture}}' \"\$ref\")\" = 'linux/amd64'; \
-               docker image inspect --format '{{.Config.Labels}}' \"\$ref\" | grep -Fq 'org.opencontainers.image.revision:6c90d581cd6dcc011d579766ea429a55a7c5ad94'; \
-               docker image inspect --format '{{.Config.Labels}}' \"\$ref\" | grep -Fq 'com.myorder.deploy-sha:6c90d581cd6dcc011d579766ea429a55a7c5ad94'; \
+               docker image inspect --format '{{.Config.Labels}}' \"\$ref\" | grep -Fq 'org.opencontainers.image.revision:2f85cfe62796ef3b3e9385db1d27d9b0368d5905'; \
+               docker image inspect --format '{{.Config.Labels}}' \"\$ref\" | grep -Fq 'com.myorder.deploy-sha:2f85cfe62796ef3b3e9385db1d27d9b0368d5905'; \
                docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \"\$ref\" | grep -Fx \"\$ref\" >/dev/null; \
              done"
 
