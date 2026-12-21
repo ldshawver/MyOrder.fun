@@ -25,6 +25,16 @@ describe("customer checkout approval wiring", () => {
     expect(paypal).toContain('router.post("/payments/paypal/orders/:orderId/capture", ...customerAuth');
   });
 
+  it("blocks new PayPal payment initiation during a storefront closure without blocking settlement paths", () => {
+    const paypal = read("api-server/src/routes/paypal-payments.ts");
+    expect(paypal).toContain('import { activeStorefrontClosure, loadStorefrontClosures } from "../lib/storefrontClosures"');
+    expect(paypal).toContain('async function requireOrderingOpen(tenantId: number)');
+    expect(paypal).toContain('router.post("/payments/paypal/attempts/:attemptId", ...customerAuth, async (req, res) => {\n  try {\n    await requireOrderingOpen(req.authorizedTenantId!)');
+    expect(paypal).toContain('router.post("/payments/paypal/orders/:orderId", ...customerAuth, async (req, res) => {\n  try {\n    await requireOrderingOpen(req.authorizedTenantId!)');
+    expect(paypal).not.toContain('router.post("/payments/paypal/attempts/:attemptId/capture", ...customerAuth, async (req, res) => {\n  try {\n    await requireOrderingOpen');
+    expect(paypal).toContain('router.post("/webhooks/paypal", limiter');
+  });
+
   it("limits the legacy customer policy in the credit-payment router to payment URLs", () => {
     const payments = read("api-server/src/routes/payments.ts");
     expect(payments).toContain('router.use("/payments", requireAuth, loadDbUser, requireDbUser, requireCustomerCheckoutAccess)');
