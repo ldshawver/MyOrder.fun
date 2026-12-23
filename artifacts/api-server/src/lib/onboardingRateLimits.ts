@@ -18,7 +18,10 @@ function retryHandler(action: string) {
 }
 
 function authenticatedOrIpKey(req: Request): string {
-  const userId = (req as Request & { auth?: { userId?: string | null } }).auth?.userId;
+  // Clerk middleware can expose a callable accessor or a resolved auth object.
+  type Identity = { userId?: string | null };
+  const { auth } = req as unknown as { auth?: Identity | (() => Identity | null) };
+  const userId = (typeof auth === "function" ? auth() : auth)?.userId;
   return userId ? `user:${userId}` : `ip:${ipKeyGenerator(req.ip ?? "")}`;
 }
 
