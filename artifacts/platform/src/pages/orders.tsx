@@ -28,6 +28,24 @@ function CashCloseout({ order, getToken, onClosed }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [key] = useState(() => `order-card-${order.id}-${crypto.randomUUID()}`);
+  const [drawerRequested, setDrawerRequested] = useState(false);
+  const [drawerMessage, setDrawerMessage] = useState("");
+  async function openDrawer() {
+    if (busy || drawerRequested) return;
+    setBusy(true);
+    try {
+      const token = await getToken();
+      setDrawerRequested(true);
+      const res = await fetch(`/api/orders/${order.id}/closeout`, {
+        method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "open_cash_drawer" }),
+      });
+      const body = await res.json();
+      setDrawerMessage(res.ok && body.sent ? "Drawer command sent. Collect cash before closing." :
+        body.error ?? "Verify drawer with supervisor.");
+    } catch { setDrawerMessage("Check drawer at register before continuing."); }
+    finally { setBusy(false); }
+  }
   async function close() {
     setBusy(true);
     setError(null);
@@ -45,6 +63,9 @@ function CashCloseout({ order, getToken, onClosed }: {
     } finally { setBusy(false); }
   }
   return <div className="mt-3 space-y-2 rounded-lg border p-3">
+    <button type="button" disabled={busy || drawerRequested} onClick={() => void openDrawer()}
+      className="w-full rounded-lg border p-2 text-sm disabled:opacity-50">Open cash drawer</button>
+    {drawerMessage && <p role="status" className="text-sm">{drawerMessage}</p>}
     <label className="block text-sm">Cash received
       <input aria-label={`Cash received for order ${order.id}`} inputMode="decimal" value={amount}
         onChange={event => setAmount(event.target.value)} disabled={busy}

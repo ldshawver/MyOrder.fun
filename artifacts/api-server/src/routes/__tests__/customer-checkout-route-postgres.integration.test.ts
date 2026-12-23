@@ -366,6 +366,38 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     return order;
   }
 
+  it("gates the automatic expo claim on cash acceptance or a matching committed capture", async () => {
+    const { sql } = await import("drizzle-orm");
+    const { expoIsDispatchable } = await import("../../lib/printService");
+    // Shadow all four relations for one statement; never create a printable job.
+    const result = await dbModule.db.execute(sql`
+      WITH fixtures(id, tenant_id, status, payment_status, selected_payment_method, payment_method, payment_intent_id, customer_credit_applied, total) AS (
+        VALUES (1,1,'submitted','unpaid','cash','cash',NULL,0,10),
+               (2,1,'submitted','unpaid','paypal','paypal',NULL,0,10),
+               (3,1,'confirmed','paid','paypal','paypal','ok',2,10),
+               (4,1,'cancelled','paid','cash','cash',NULL,0,10),
+               (5,1,'confirmed','paid','paypal','paypal','missing',0,10),
+               (6,1,'submitted','failed','paypal','paypal',NULL,0,10),
+               (7,1,'confirmed','paid','paypal','paypal','short',0,10),
+               (8,1,'submitted','unpaid','cash','cash',NULL,0,10),
+               (9,1,'closed_for_payment_review','paid','cash','cash',NULL,0,10),
+               (10,1,'confirmed','paid','customer_credit','customer_credit',NULL,10,10)
+      ), orders AS (
+        SELECT *, 'pickup' AS delivery_method, '{"mode":"scheduled"}'::jsonb AS pickup_schedule_snapshot,
+          now() + interval '2 hours' AS pickup_at FROM fixtures
+      ), payment_attempts(id, tenant_id, order_id, state) AS (
+        VALUES (30,1,3,'captured'),(70,1,7,'captured')
+      ), payment_captures(payment_attempt_id, tenant_id, provider_capture_id, state, currency, amount) AS (
+        VALUES (30,1,'ok','completed','USD',8),(70,1,'short','completed','USD',9)
+      ), print_jobs AS (
+        SELECT id AS order_id, tenant_id, 'expo_ticket' AS job_output, concat('expo_ticket:1:',id) AS idempotency_key,
+          CASE WHEN id = 8 THEN '{}'::jsonb ELSE '{"placement":"v2"}'::jsonb END AS payload_json FROM orders
+      )
+      SELECT order_id FROM print_jobs WHERE ${expoIsDispatchable()} ORDER BY order_id
+    `);
+    expect(result.rows.map(row => row.order_id)).toEqual([1, 3, 10]);
+  });
+
   it("blocks a debt added after quoting and keeps the block until full repayment", async () => {
     const acceptance = await as("debtCustomer").post("/api/customer/disclaimer/accept").send({ version: 1 });
     expect(acceptance.status, acceptance.text).toBe(201);
@@ -403,6 +435,9 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const created = await placeOrder("legacyCustomer");
     expect(created.status, created.text).toBe(201);
     const orderId = created.body.id;
+    const unauthorizedDrawer = await as("legacyCustomer").post(`/api/orders/${orderId}/closeout`).send({ action: "open_cash_drawer" });
+    expect(unauthorizedDrawer.status, unauthorizedDrawer.text).toBe(403);
+    expect((await storedOrder(orderId)).paymentStatus).toBe("unpaid");
     for (const path of ["/api/orders", `/api/orders/${orderId}`, `/api/orders/${orderId}/stage`, `/api/orders/${orderId}/notes`]) {
       const response = await as("legacyCustomer").get(path);
       expect(response.status, response.text).toBe(200);
