@@ -17,6 +17,7 @@ import { logger } from "../lib/logger";
 import { requireTenantContext } from "../lib/tenantContext";
 import { releaseInventoryReservationsForOrder } from "../lib/inventoryReservations";
 import { createDigitalProviderOrder, finalizeDigitalCheckoutAttempt, finalizeDigitalCheckoutFromProvider } from "../payments/digitalCheckoutFinalizer";
+import { activeStorefrontClosure, loadStorefrontClosures } from "../lib/storefrontClosures";
 
 const router: IRouter = Router();
 const limiter = rateLimit({ windowMs: 60_000, max: 30, standardHeaders: true, legacyHeaders: false, message: { error: "Payment requests rate-limited" } });
@@ -38,6 +39,17 @@ async function service(tenantId: number) { const config = requireOnlinePayments(
 function fail(res: Response, error: unknown) {
   const known = error as { statusCode?: number; code?: string };
   res.status(known.statusCode ?? 502).json({ error: known.code ?? "PAYMENT_PROVIDER_ERROR" });
+}
+
+/**
+ * New provider orders are a customer-ordering operation, so they must honor
+ * the tenant's storefront closure even when a caller bypasses the web UI.
+ * Captures, webhooks, refunds, and reconciliation deliberately do not use
+ * this guard: they complete or recover transactions that already existed.
+ */
+async function requireOrderingOpen(tenantId: number): Promise<void> {
+  const closure = activeStorefrontClosure((await loadStorefrontClosures(tenantId)).windows);
+  if (closure) throw new PaymentServiceError(409, "STOREFRONT_CLOSED", closure.message);
 }
 
 /** An untrusted webhook may select a candidate tenant only through an existing
@@ -74,6 +86,7 @@ router.get("/payments/config", ...customerAuth, async (req, res) => {
 // of historical orders only; new storefront checkout must use these paths.
 router.post("/payments/paypal/attempts/:attemptId", ...customerAuth, async (req, res) => {
   try {
+    await requireOrderingOpen(req.authorizedTenantId!);
     const attemptId = Id.parse(req.params.attemptId);
     const result = await createDigitalProviderOrder({ tenantId: req.authorizedTenantId!, customerId: req.dbUser!.id, attemptId, provider: new PayPalProvider(requireOnlinePayments(await loadTenantPaymentConfig(req.authorizedTenantId!))) });
     res.status(result.replayed ? 200 : 201).json(result);
@@ -111,6 +124,7 @@ router.post("/payments/paypal/attempts/:attemptId/capture", ...customerAuth, asy
 
 router.post("/payments/paypal/orders/:orderId", ...customerAuth, async (req, res) => {
   try {
+    await requireOrderingOpen(req.authorizedTenantId!);
     const { fundingSource } = Create.parse(req.body);
     const orderId = Id.parse(req.params.orderId);
     const actor = req.dbUser!;
