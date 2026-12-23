@@ -695,6 +695,7 @@ export async function enqueueOrderPrintJobs(order: {
   paymentMethod?: string | null;
   selectedPaymentMethod?: string | null;
   closeoutReceipt?: boolean;
+  placementExpoOnly?: boolean;
   notes: string | null;
   subtotal: string;
   tax: string;
@@ -861,7 +862,7 @@ export async function enqueueOrderPrintJobs(order: {
   }
 
   // ── Label ─────────────────────────────────────────────────────────────────
-  if (controls.autoPrintLabels && !order.closeoutReceipt) {
+  if (controls.autoPrintLabels && !order.closeoutReceipt && !order.placementExpoOnly) {
     const { resolveRoutingDecision, shouldPrintLabel } = await import("./printRoutingResolver.js");
 
     // Label eligibility gate — only delivery orders or Lucifer Cruz shipments

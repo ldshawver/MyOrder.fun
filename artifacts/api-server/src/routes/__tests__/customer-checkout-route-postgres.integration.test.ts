@@ -508,38 +508,52 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
   it("routes a verified capture, webhook retry, and reconciliation to one paid order", async () => {
     const { pool } = dbModule;
     paypal.reset();
-    await pool.query("UPDATE users SET approved_by_clerk_id=$3, approved_at=now() WHERE tenant_id=$1 AND id=$2", [tenantId, legacyCustomerId, "checkout_owner_fixture"]);
-    const prepared = await prepareDigitalCheckout("legacyCustomer", { idempotencyKey: "finalizer-route-fixture-001" });
-    expect(prepared.status, prepared.text).toBe(201);
-    const attemptId = prepared.body.attemptId as number;
-    const created = await as("legacyCustomer").post(`/api/payments/paypal/attempts/${attemptId}`).send({});
-    expect(created.status, created.text).toBe(201);
-    expect(created.body.providerOrderId).toBe(paypal.orderId);
+    const printing = await import("../../lib/printService");
+    const observedPaid: number[] = [];
+    const expo = vi.spyOn(printing, "enqueueOrderPrintJobs").mockImplementation(async (order) => {
+      const committed = await pool.query("SELECT payment_status FROM orders WHERE tenant_id=$1 AND id=$2", [tenantId, order.id]);
+      if (committed.rows[0]?.payment_status === "paid") observedPaid.push(order.id);
+    });
+    try {
+      await pool.query("UPDATE users SET approved_by_clerk_id=$3, approved_at=now() WHERE tenant_id=$1 AND id=$2", [tenantId, legacyCustomerId, "checkout_owner_fixture"]);
+      const prepared = await prepareDigitalCheckout("legacyCustomer", { idempotencyKey: "finalizer-route-fixture-001" });
+      expect(prepared.status, prepared.text).toBe(201);
+      const attemptId = prepared.body.attemptId as number;
+      const created = await as("legacyCustomer").post(`/api/payments/paypal/attempts/${attemptId}`).send({});
+      expect(created.status, created.text).toBe(201);
+      expect(created.body.providerOrderId).toBe(paypal.orderId);
 
-    const capture = await as("legacyCustomer").post(`/api/payments/paypal/attempts/${attemptId}/capture`).send({});
-    expect(capture.status, capture.text).toBe(200);
-    const event = { id: "WH-DIGITAL-FIXTURE-001", event_type: "PAYMENT.CAPTURE.COMPLETED", resource: { id: paypal.captureId, supplementary_data: { related_ids: { order_id: paypal.orderId } } } };
-    const webhook = await request.post("/api/webhooks/paypal")
-      .set("Content-Type", "application/json")
-      .set("PayPal-Transmission-Id", "fixture-transmission")
-      .set("PayPal-Transmission-Time", new Date().toISOString())
-      .set("PayPal-Transmission-Sig", "fixture-signature")
-      .set("PayPal-Cert-Url", "https://example.invalid/cert")
-      .set("PayPal-Auth-Algo", "SHA256withRSA")
-      .send(JSON.stringify(event));
-    expect(webhook.status, webhook.text).toBe(200);
-    const reconciled = await as("checkoutAdmin").post(`/api/admin/payments/paypal/attempts/${attemptId}/reconcile`).send({});
-    expect(reconciled.status, reconciled.text).toBe(200);
-    expect(reconciled.body.orderId).toBe(capture.body.orderId);
-    const replay = await as("legacyCustomer").post(`/api/payments/paypal/attempts/${attemptId}/capture`).send({});
-    expect(replay.status, replay.text).toBe(200);
-    expect(replay.body).toMatchObject({ orderId: capture.body.orderId, replayed: true });
-    expect(paypal.captureCalls).toBe(1);
-    const counts = await pool.query<{ orders: number; captures: number; events: number }>(`
-      SELECT (SELECT count(*)::int FROM orders WHERE id=$1 AND payment_status='paid') AS orders,
-        (SELECT count(*)::int FROM payment_captures pc JOIN payment_attempts pa ON pa.id=pc.payment_attempt_id WHERE pa.order_id=$1) AS captures,
-        (SELECT count(*)::int FROM order_notification_events WHERE order_id=$1) AS events`, [capture.body.orderId]);
-    expect(counts.rows[0]).toEqual({ orders: 1, captures: 1, events: 1 });
+      expect(expo).not.toHaveBeenCalled();
+      const capture = await as("legacyCustomer").post(`/api/payments/paypal/attempts/${attemptId}/capture`).send({});
+      expect(capture.status, capture.text).toBe(200);
+      const event = { id: "WH-DIGITAL-FIXTURE-001", event_type: "PAYMENT.CAPTURE.COMPLETED", resource: { id: paypal.captureId, supplementary_data: { related_ids: { order_id: paypal.orderId } } } };
+      const webhook = await request.post("/api/webhooks/paypal")
+        .set("Content-Type", "application/json")
+        .set("PayPal-Transmission-Id", "fixture-transmission")
+        .set("PayPal-Transmission-Time", new Date().toISOString())
+        .set("PayPal-Transmission-Sig", "fixture-signature")
+        .set("PayPal-Cert-Url", "https://example.invalid/cert")
+        .set("PayPal-Auth-Algo", "SHA256withRSA")
+        .send(JSON.stringify(event));
+      expect(webhook.status, webhook.text).toBe(200);
+      const reconciled = await as("checkoutAdmin").post(`/api/admin/payments/paypal/attempts/${attemptId}/reconcile`).send({});
+      expect(reconciled.status, reconciled.text).toBe(200);
+      expect(reconciled.body.orderId).toBe(capture.body.orderId);
+      const replay = await as("legacyCustomer").post(`/api/payments/paypal/attempts/${attemptId}/capture`).send({});
+      expect(replay.status, replay.text).toBe(200);
+      expect(replay.body).toMatchObject({ orderId: capture.body.orderId, replayed: true });
+      expect(paypal.captureCalls).toBe(1);
+      const counts = await pool.query<{ orders: number; captures: number; events: number }>(`
+        SELECT (SELECT count(*)::int FROM orders WHERE id=$1 AND payment_status='paid') AS orders,
+          (SELECT count(*)::int FROM payment_captures pc JOIN payment_attempts pa ON pa.id=pc.payment_attempt_id WHERE pa.order_id=$1) AS captures,
+          (SELECT count(*)::int FROM order_notification_events WHERE order_id=$1) AS events`, [capture.body.orderId]);
+      expect(counts.rows[0]).toEqual({ orders: 1, captures: 1, events: 1 });
+      expect(observedPaid).toEqual([capture.body.orderId]);
+      expect(expo).toHaveBeenCalledTimes(1);
+      expect(expo).toHaveBeenCalledWith(expect.objectContaining({
+        id: capture.body.orderId, tenantId, paymentStatus: "paid", placementExpoOnly: true,
+      }));
+    } finally { expo.mockRestore(); }
   });
 
   it("replays a verified webhook after a post-capture local transaction rollback", async () => {

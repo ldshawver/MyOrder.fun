@@ -5,6 +5,7 @@ import {
 } from "@workspace/db";
 import type { PaymentProvider, ProviderCapture, ProviderOrder } from "./provider";
 import { PaymentServiceError } from "./service";
+import { logger } from "../lib/logger";
 import { enqueueOrderCreated } from "../lib/orderNotifications";
 import { deductPaidOrderInventory, type PaymentTransaction } from "./inventory";
 
@@ -34,7 +35,32 @@ export async function finalizeDigitalCheckoutAttempt(input: {
   tenantId: number; attemptId: number; capture: ProviderCapture;
   actor: { id: number; email?: string | null; role: string; ipAddress?: string };
 }) {
-  return db.transaction(async tx => finalizeInTransaction(tx, input));
+  const result = await db.transaction(async tx => finalizeInTransaction(tx, input));
+  // Finalization owns publication, so attempt-native checkout must enqueue
+  // its placement expo after the capture/order transaction commits. Do not
+  // dispatch from inside the transaction or replay old completed attempts.
+  if (!result.replayed) {
+    try {
+      const order = result.order;
+      const items = await db.select().from(orderItemsTable).where(eq(orderItemsTable.orderId, order.id));
+      const { enqueueOrderPrintJobs } = await import("../lib/printService");
+      await enqueueOrderPrintJobs({
+        id: order.id, tenantId: order.tenantId, status: order.status,
+        paymentStatus: order.paymentStatus, paymentMethod: order.paymentMethod,
+        selectedPaymentMethod: order.selectedPaymentMethod, placementExpoOnly: true,
+        notes: order.notes, subtotal: String(order.subtotal), tax: String(order.tax),
+        total: String(order.total), createdAt: order.createdAt,
+        assignedShiftId: order.assignedShiftId, items: items.map(item => ({
+          quantity: item.quantity, catalogItemName: item.catalogItemName,
+          unitPrice: String(item.unitPrice), totalPrice: String(item.totalPrice),
+          alavontName: item.alavontName, luciferCruzName: item.luciferCruzName,
+        })),
+      });
+    } catch (err) {
+      logger.warn({ err, orderId: result.order.id }, "Digital checkout expo enqueue failed after verified capture");
+    }
+  }
+  return result;
 }
 
 /** Shared recovery path for direct capture, a verified webhook, and a poller.
