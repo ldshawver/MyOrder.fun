@@ -6,6 +6,7 @@ import rateLimit from "express-rate-limit";
 import { clerkMiddleware } from "@clerk/express";
 import { clerkSessionBoundary } from "./middlewares/clerkSessionBoundary";
 import { CLERK_PROXY_PATH, clerkProxyMiddleware } from "./middlewares/clerkProxyMiddleware";
+import { authHandoffDiagnostics } from "./middlewares/authHandoffDiagnostics";
 import router from "./routes";
 import { staffSessionBoundary } from "./lib/staffSession";
 import healthRouter from "./routes/health";
@@ -188,6 +189,9 @@ app.use(clerkSessionBoundary(clerkMiddleware({
     ? { proxyUrl: _clerkProxyUrl }
     : {}),
 })));
+// This runs after Clerk has evaluated the request so it can correlate
+// presence-only handoff metadata with Clerk's selected authentication state.
+app.use(authHandoffDiagnostics);
 
 // These must be mounted after Clerk so authenticated uploads/submissions are
 // budgeted per account rather than sharing a NAT/IP bucket. Reads stay public

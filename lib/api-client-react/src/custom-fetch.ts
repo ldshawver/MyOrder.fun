@@ -355,6 +355,10 @@ export async function customFetch<T = unknown>(
     const token = await _authTokenGetter();
     if (token) {
       headers.set("authorization", `Bearer ${token}`);
+      // Presence-only handoff marker. This lets the origin distinguish a
+      // browser that attached a bearer credential from an intermediary that
+      // failed to forward it, without ever recording the credential itself.
+      headers.set("x-myorder-auth-handoff", "bearer-attached");
     }
   }
 
