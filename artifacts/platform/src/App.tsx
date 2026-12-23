@@ -138,6 +138,14 @@ function SignInPage({ orderId }: { orderId?: string }) {
         signUpUrl={`${basePath}/sign-up`}
         forceRedirectUrl={orderId ? `${basePath}/orders/${orderId}` : `${basePath}/catalog`}
       />
+      <details className="mx-auto mt-4 max-w-sm rounded-lg border border-white/20 p-4 text-sm">
+        <summary className="cursor-pointer font-medium">Forgot your password or locked out?</summary>
+        <div className="mt-3 space-y-2 text-[#c0c0c0]">
+          <p>For a password account, enter your email and choose Forgot password if offered. Enter any recovery code only in the sign-in form. If a temporary lock is shown, wait until it expires.</p>
+          <p>If you sign in with Google or another provider, recover access with that provider and use the same sign-in button.</p>
+          <p>For more help, use the support option in the sign-in form if available. Never share passwords, verification codes, authenticator secrets or backup codes with support.</p>
+        </div>
+      </details>
     </AuthBrandWrapper>
   );
 }

@@ -6,9 +6,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Bell, Shield, Fingerprint, User as UserIcon, Upload, Wrench } from "lucide-react";
-import { Link } from "wouter";
 import { useEffect, useState } from "react";
-import { useAuth } from "@clerk/react";
+import { useAuth, useClerk, useUser } from "@clerk/react";
 import { repairPushNotifications } from "@/lib/pwaPushRepair";
 
 type InAppAlertMode = "silent" | "sound" | "vibrate" | "sound_vibrate";
@@ -42,6 +41,8 @@ function normalizeNotificationPreferences(raw: unknown): NotificationPreferences
 export default function Account() {
   const { data: user, isLoading, refetch } = useGetCurrentUser({ query: { queryKey: ["getCurrentUser"] } });
   const { getToken } = useAuth();
+  const { openUserProfile } = useClerk();
+  const { isLoaded: clerkLoaded, user: clerkUser } = useUser();
 
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
@@ -314,22 +315,33 @@ export default function Account() {
             <CardTitle className="text-sm font-semibold uppercase tracking-wider">Access Security</CardTitle>
           </CardHeader>
           <CardContent className="pt-6 space-y-6">
-            <div className={`p-4 border rounded-sm flex items-start gap-4 ${user.mfaEnabled ? 'bg-primary/5 border-primary/20' : 'bg-secondary/10 border-border/50'}`}>
-              <div className={`p-2 rounded-sm shrink-0 ${user.mfaEnabled ? 'bg-primary/20 text-primary' : 'bg-muted text-muted-foreground'}`}>
+            <div className="p-4 border rounded-sm flex items-start gap-4 bg-secondary/10 border-border/50">
+              <div className="p-2 rounded-sm shrink-0 bg-muted text-muted-foreground">
                 <Shield size={20} />
               </div>
               <div>
-                <div className="font-semibold text-sm mb-1 uppercase tracking-wider">Multi-Factor Auth</div>
+                <div className="font-semibold text-sm mb-1 uppercase tracking-wider">Sign-in security</div>
                 <div className="text-xs text-muted-foreground leading-relaxed">
-                  {user.mfaEnabled ? "MFA is currently active and protecting your session." : "Add an extra layer of security to your authentication flow."}
+                  {!clerkLoaded || !clerkUser
+                    ? "Checking sign-in security settings…"
+                    : clerkUser.totpEnabled
+                      ? "An authenticator app is registered with your sign-in provider."
+                      : "An authenticator app is not registered with your sign-in provider."}
                 </div>
               </div>
             </div>
-            {user.role === 'admin' && !user.mfaEnabled && (
-              <Button asChild className="w-full rounded-sm font-semibold uppercase tracking-wider text-xs h-10" data-testid="button-setup-mfa">
-                <Link href="/admin/mfa">Initialize MFA Setup</Link>
-              </Button>
-            )}
+            <p className="text-xs text-muted-foreground">
+              Manage your password, available sign-in factors, and recovery options through the sign-in provider. Set up an authenticator app or supported passkey before you need to recover your account. Keep backup codes private and offline.
+            </p>
+            <Button
+              type="button"
+              onClick={() => openUserProfile()}
+              disabled={!clerkLoaded || !clerkUser}
+              className="w-full rounded-sm font-semibold uppercase tracking-wider text-xs h-10"
+              data-testid="button-manage-sign-in-security"
+            >
+              Manage Sign-in Security
+            </Button>
             <div className="text-[10px] text-muted-foreground font-mono uppercase tracking-widest flex items-center gap-2 pt-2 border-t border-border/50">
               <UserIcon size={12} /> Member since {new Date(user.createdAt).toLocaleDateString()}
             </div>
