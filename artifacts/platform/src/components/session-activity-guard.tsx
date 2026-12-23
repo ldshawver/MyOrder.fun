@@ -11,7 +11,7 @@ const WARNING_MS = 60_000;
 const CHECK_MS = 60_000;
 const REQUEST_MS = 10_000;
 const base = import.meta.env.BASE_URL.replace(/\/$/, "");
-type State = "checking" | "ready" | "warning" | "unavailable" | "ended";
+type State = "checking" | "ready" | "warning" | "unavailable" | "reauthentication_required" | "ended";
 
 /** Browser inactivity UX; the API and Clerk remain the authentication authority. */
 export function SessionActivityGuard({ children }: { children: ReactNode }) {
@@ -27,6 +27,7 @@ export function SessionActivityGuard({ children }: { children: ReactNode }) {
     if (!isLoaded || !isSignedIn || !sessionId) return;
     let disposed = false;
     let ended = false;
+    let reauthenticationRequired = false;
     let pending = false;
     let warning = false;
     let lastCheck = 0;
@@ -66,6 +67,7 @@ export function SessionActivityGuard({ children }: { children: ReactNode }) {
 
     async function check(extend = false) {
       if (disposed || ended || pending) return;
+      reauthenticationRequired = false;
       refreshSharedActivity();
       if (Date.now() - lastActivity >= IDLE_MS) { leave(); return; }
       pending = true;
@@ -77,16 +79,36 @@ export function SessionActivityGuard({ children }: { children: ReactNode }) {
         const timeout = new Promise<never>((_, reject) => {
           timer = setTimeout(() => { controller.abort(); reject(new Error("Session check timeout")); }, REQUEST_MS);
         });
-        const response = await Promise.race([timeout, (async () => {
+        const verify = async () => {
           const token = await getToken({ skipCache: true });
-          if (disposed || ended || controller.signal.aborted) return null;
-          if (!token) { leave(); return null; }
+          if (disposed || ended || controller.signal.aborted || !token) return null;
           return fetch(`${base}/api/users/me`, {
-            headers: { Authorization: `Bearer ${token}` }, cache: "no-store", signal: controller.signal,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              // Presence-only diagnostic marker; neither the token nor any
+              // cookie is copied into application logs.
+              "X-MyOrder-Auth-Handoff": "bearer-attached",
+            },
+            cache: "no-store",
+            signal: controller.signal,
           });
-        })()]);
-        if (disposed || ended || !response) return;
-        if (response.status === 401) { leave(); return; }
+        };
+        let response = await Promise.race([timeout, verify()]);
+        // A session may have just been initialized or refreshed. Obtain one
+        // fresh credential and retry once before treating the API's 401 as a
+        // reauthentication requirement. Do not replay callers' failed APIs.
+        if (!response || response.status === 401) response = await verify();
+        if (disposed || ended) return;
+        if (!response) {
+          reauthenticationRequired = true;
+          setState("reauthentication_required");
+          return;
+        }
+        if (response.status === 401) {
+          reauthenticationRequired = true;
+          setState("reauthentication_required");
+          return;
+        }
         // An approval/permission error is distinct from an expired session.
         if (!response.ok && response.status !== 403) throw new Error("Session verification unavailable");
         if (Date.now() - lastActivity >= IDLE_MS) { leave(); return; }
@@ -112,7 +134,7 @@ export function SessionActivityGuard({ children }: { children: ReactNode }) {
       remember();
     }
     function tick() {
-      if (disposed || ended) return;
+      if (disposed || ended || reauthenticationRequired) return;
       refreshSharedActivity();
       const remaining = IDLE_MS - (Date.now() - lastActivity);
       if (remaining <= 0) { leave(); return; }
@@ -152,24 +174,28 @@ export function SessionActivityGuard({ children }: { children: ReactNode }) {
 
   const unexpectedlySignedOut = isLoaded && !isSignedIn && verifiedId !== null;
   const ended = state === "ended" || unexpectedlySignedOut;
+  const reauthentication = state === "reauthentication_required";
   if (!isLoaded || (!isSignedIn && !unexpectedlySignedOut)) return children;
-  const blocked = ended || state === "checking" || state === "unavailable" || verifiedId !== sessionId;
+  const blocked = ended || reauthentication || state === "checking" || state === "unavailable" || verifiedId !== sessionId;
   return <>
     {!blocked && children}
     {state === "checking" && !ended && <p role="status">Checking your session…</p>}
-    <AlertDialog open={ended || state === "warning" || state === "unavailable"}>
+    <AlertDialog open={ended || reauthentication || state === "warning" || state === "unavailable"}>
       <AlertDialogContent>
-        <AlertDialogTitle>{ended ? "Please sign in again" : state === "unavailable" ? "Unable to verify your session" : "Do you need more time?"}</AlertDialogTitle>
+        <AlertDialogTitle>{ended || reauthentication ? "Please sign in again" : state === "unavailable" ? "Unable to verify your session" : "Do you need more time?"}</AlertDialogTitle>
         <AlertDialogDescription>
-          {ended ? "Your session has ended. Sign in again to continue." : state === "unavailable"
+          {ended ? "Your session has ended. Sign in again to continue." : reauthentication ? "We could not verify your sign-in after refreshing it. Please sign in again to continue." : state === "unavailable"
             ? "We could not check your sign-in. Check your connection and try again."
             : `You’ve been inactive. You’ll be signed out in ${seconds} seconds unless you choose to stay signed in.`}
         </AlertDialogDescription>
         <AlertDialogFooter>
-          {ended ? <button type="button" onClick={() => {
+          {ended || reauthentication ? <>
+            {reauthentication && <button type="button" onClick={() => actions?.retry()}>Retry verification</button>}
+            <button type="button" onClick={() => {
             if (isSignedIn) actions?.leave();
             else window.location.replace(`${base}/sign-in`);
-          }}>Sign in again</button> : <>
+          }}>Sign in again</button>
+          </> : <>
             <button type="button" onClick={() => actions?.leave()}>Sign out</button>
             <button type="button" onClick={() => state === "unavailable" ? actions?.retry() : actions?.stay()}>
               {state === "unavailable" ? "Retry verification" : "Yes, stay signed in"}

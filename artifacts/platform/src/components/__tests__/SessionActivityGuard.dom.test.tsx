@@ -43,6 +43,7 @@ describe("session activity guard", () => {
     await render(); expect(host.textContent).toContain("Private screen");
     expect(mocks.auth.getToken).toHaveBeenCalledWith({ skipCache: true });
     expect(fetchMock).toHaveBeenCalledWith("/api/users/me", expect.objectContaining({ cache: "no-store" }));
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ headers: expect.objectContaining({ "X-MyOrder-Auth-Handoff": "bearer-attached" }) });
   });
   it("warns, then signs out without a response even while background checks succeed", async () => {
     await render(); await advance(14 * 60_000);
@@ -63,15 +64,19 @@ describe("session activity guard", () => {
     await render(); await advance(14 * 60_000); await click("Sign out");
     expect(mocks.signOut).toHaveBeenCalledTimes(1);
   });
-  it("does not revive an expired session when Stay signed in gets 401", async () => {
+  it("retries one fresh credential before prompting for reauthentication", async () => {
     await render(); await advance(14 * 60_000);
     fetchMock.mockResolvedValue(new Response("{}", { status: 401 }));
+    const previous = fetchMock.mock.calls.length;
     await click("Yes, stay signed in");
-    expect(host.textContent).toContain("Please sign in again"); expect(mocks.signOut).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain("Please sign in again");
+    expect(mocks.signOut).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(previous + 2);
   });
-  it("locks immediately when the fresh token is missing", async () => {
+  it("prompts without revoking when the fresh credential is unavailable", async () => {
     mocks.auth.getToken.mockResolvedValue(null); await render();
-    expect(fetchMock).not.toHaveBeenCalled(); expect(mocks.signOut).toHaveBeenCalledTimes(1);
+    expect(fetchMock).not.toHaveBeenCalled(); expect(mocks.signOut).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Please sign in again");
   });
   it("treats network failures as unavailable, limits retries, and offers recovery", async () => {
     fetchMock.mockRejectedValue(new Error("offline")); await render();
@@ -107,8 +112,9 @@ describe("session activity guard", () => {
     await render(); const previous = fetchMock.mock.calls.length;
     fetchMock.mockResolvedValue(new Response("{}", { status: 401 }));
     await act(async () => window.dispatchEvent(new Event("myorder:authentication-required")));
-    expect(fetchMock).toHaveBeenCalledTimes(previous + 1);
-    expect(mocks.signOut).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(previous + 2);
+    expect(mocks.signOut).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Please sign in again");
   });
   it("does not count synthetic activity as human input or dismiss the warning", async () => {
     await render(); await advance(14 * 60_000);
