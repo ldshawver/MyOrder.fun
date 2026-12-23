@@ -4,6 +4,29 @@ import supertest from "supertest";
 import { createOnboardingRateLimiters } from "../lib/onboardingRateLimits";
 
 describe("onboarding rate-limit isolation", () => {
+  it("keeps separate authenticated budgets on one IP and limits anonymous retries", async () => {
+    const app = express();
+    const limits = createOnboardingRateLimiters();
+    let subject: string | null = "first";
+    app.use((req, _res, next) => {
+      Object.assign(req, { auth: () => ({ userId: subject }) });
+      next();
+    });
+    app.post("/api/onboarding/request", limits.onboardingSubmission, (_req, res) => res.sendStatus(201));
+    app.post("/api/profile-images", limits.profileImageUpload, (_req, res) => res.sendStatus(201));
+    const submit = () => supertest(app).post("/api/onboarding/request");
+    for (let i = 0; i < 5; i++) await submit().expect(201);
+    await submit().expect(429);
+    await supertest(app).post("/api/profile-images").expect(201);
+    subject = "second";
+    await submit().expect(201);
+    subject = null;
+    for (let i = 0; i < 5; i++) await submit().expect(201);
+    await submit().set("X-User-Id", "ignored").expect(429);
+    subject = "first";
+    await submit().expect(429);
+  });
+
   it("completes the authenticated phone-and-photo step after image reads while throttling repeated sign-ups", async () => {
     const app = express();
     const limiters = createOnboardingRateLimiters();
