@@ -17,6 +17,7 @@ vi.mock("@/components/ui/alert-dialog", () => ({
   AlertDialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
 }));
 import { SessionActivityGuard } from "../session-activity-guard";
+import { StaffSessionGuard } from "../staff-session-guard";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root, host: HTMLDivElement;
 let fetchMock: ReturnType<typeof vi.fn>;
@@ -137,5 +138,42 @@ describe("session activity guard", () => {
     expect(host.textContent).toContain("Private screen");
     await advance(60_000);
     expect(mocks.signOut).not.toHaveBeenCalled();
+  });
+});
+
+describe("combined production session gates", () => {
+  async function renderBoth() {
+    await act(async () => root.render(
+      <StaffSessionGuard><SessionActivityGuard><div>Private screen</div></SessionActivityGuard></StaffSessionGuard>
+    ));
+  }
+  it("claims a staff session before reading the profile, preventing the 401 sign-out loop", async () => {
+    let claimed = false;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/staff-session/claim") {
+        claimed = true;
+        return new Response(JSON.stringify({ required: true, remainingMs: 900_000 }), { status: 200 });
+      }
+      if (url === "/api/users/me") return new Response("{}", { status: claimed ? 200 : 401 });
+      throw new Error("Unexpected request");
+    });
+    await renderBoth();
+    expect(fetchMock.mock.calls.map(c => c[0])).toEqual(["/api/staff-session/claim", "/api/users/me"]);
+    expect(host.textContent).toContain("Private screen");
+    expect(mocks.signOut).not.toHaveBeenCalled();
+  });
+  it("retains authentication for an approved customer whose staff lock is not required", async () => {
+    fetchMock.mockImplementation(async (url: string) => new Response(url === "/api/staff-session/claim"
+      ? JSON.stringify({ required: false }) : "{}", { status: 200 }));
+    await renderBoth();
+    expect(host.textContent).toContain("Private screen");
+    expect(mocks.signOut).not.toHaveBeenCalled();
+  });
+  it("does not expose private content or request a profile after a denied staff claim", async () => {
+    fetchMock.mockResolvedValue(new Response("{}", { status: 401 }));
+    await renderBoth();
+    expect(fetchMock.mock.calls.map(c => c[0])).toEqual(["/api/staff-session/claim"]);
+    expect(host.textContent).not.toContain("Private screen");
+    expect(mocks.signOut).toHaveBeenCalledTimes(1);
   });
 });
