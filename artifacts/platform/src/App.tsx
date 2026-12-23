@@ -691,12 +691,14 @@ function ClerkProviderWithRoutes() {
         <QueryClientProvider client={queryClient}>
           <ClerkAuthTokenSetter />
           <ClerkQueryClientCacheInvalidator />
-          <SessionActivityGuard>
-            <StaffSessionGuard>
+          {/* The server locks staff API calls until the signed-in session is claimed.
+              Claim first, then allow the general guard to verify /api/users/me. */}
+          <StaffSessionGuard>
+            <SessionActivityGuard>
               <StorefrontClosureNotice />
               <HolidayStorefront><Router /></HolidayStorefront>
-            </StaffSessionGuard>
-          </SessionActivityGuard>
+            </SessionActivityGuard>
+          </StaffSessionGuard>
         </QueryClientProvider>
       </CartProvider>
     </ClerkProvider>
