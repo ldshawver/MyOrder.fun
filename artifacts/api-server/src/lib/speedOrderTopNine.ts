@@ -1,7 +1,7 @@
 import { isCatalogItemForSale } from "./catalogEligibility";
 import { resolveEffectiveCatalogUnitPrice } from "./checkoutNormalizer";
 
-export const SPEED_ORDER_SLOT_COUNT = 9;
+export const SPEED_ORDER_SLOT_COUNT = 12;
 export const SPEED_ORDER_RANK_WINDOW_DAYS = 30;
 /** Stored under tenants.settings so no new table or migration is required. */
 export const SPEED_ORDER_PINS_KEY = "speedOrderPins";
@@ -49,7 +49,7 @@ export function parseSpeedOrderPins(value: unknown): SpeedOrderPin[] {
 export function acceptSpeedOrderPins(value: unknown): { ok: true; pins: SpeedOrderPin[] } | { ok: false; error: string } {
   if (!value || typeof value !== "object" || Array.isArray(value) || !Array.isArray((value as { pins?: unknown }).pins)) return { ok: false, error: "Pins must be a list" };
   const raw = (value as { pins: unknown[] }).pins;
-  if (raw.length > SPEED_ORDER_SLOT_COUNT) return { ok: false, error: "At most nine pins are allowed" };
+  if (raw.length > SPEED_ORDER_SLOT_COUNT) return { ok: false, error: "At most twelve pins are allowed" };
   const pins = parseSpeedOrderPins(raw);
   return pins.length === raw.length ? { ok: true, pins } : { ok: false, error: "Pins must use unique slots and eligible catalog item IDs" };
 }
@@ -68,18 +68,18 @@ export function speedOrderSellableItem(row: SellableSource): SpeedOrderCatalogIt
   } catch { return null; }
 }
 
-export function selectHybridTopNine(input: { ranked: RankedSale[]; pins: SpeedOrderPin[]; catalog: SpeedOrderCatalogItem[] }): SpeedOrderSlot[] {
+export function selectHybridSpeedOrder(input: { ranked: RankedSale[]; pins: SpeedOrderPin[]; catalog: SpeedOrderCatalogItem[] }, slotCount: 9 | 12): SpeedOrderSlot[] {
   const catalog = new Map(input.catalog.map(item => [item.id, item]));
   const units = new Map<number, number>();
   for (const row of input.ranked) if (positiveInteger(row.catalogItemId) && Number.isFinite(row.units) && row.units > 0) units.set(row.catalogItemId, Math.max(units.get(row.catalogItemId) ?? 0, row.units));
   const used = new Set<number>();
   const pinsBySlot = new Map<number, SpeedOrderPin>();
-  for (const pin of parseSpeedOrderPins(input.pins)) if (catalog.has(pin.catalogItemId) && !used.has(pin.catalogItemId)) { pinsBySlot.set(pin.slot, pin); used.add(pin.catalogItemId); }
+  for (const pin of parseSpeedOrderPins(input.pins)) if (pin.slot < slotCount && catalog.has(pin.catalogItemId) && !used.has(pin.catalogItemId)) { pinsBySlot.set(pin.slot, pin); used.add(pin.catalogItemId); }
   const automatic = [...units.entries()]
     .filter(([id]) => catalog.has(id) && !used.has(id))
     .sort(([leftId, leftUnits], [rightId, rightUnits]) => rightUnits - leftUnits || leftId - rightId);
   let next = 0;
-  return Array.from({ length: SPEED_ORDER_SLOT_COUNT }, (_, slot): SpeedOrderSlot => {
+  return Array.from({ length: slotCount }, (_, slot): SpeedOrderSlot => {
     const selected = pinsBySlot.get(slot) ?? (automatic[next] ? { slot, catalogItemId: automatic[next++]![0] } : undefined);
     const item = selected ? catalog.get(selected.catalogItemId) : undefined;
     if (!item) return { slot, source: "empty", catalogItemId: null, units: 0, name: null, price: null, imageUrl: null };
