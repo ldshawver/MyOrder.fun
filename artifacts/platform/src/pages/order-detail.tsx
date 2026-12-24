@@ -1,3 +1,4 @@
+import { CustomerSupportChat } from "@/components/zappy-support-chat";
 import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { SupervisorOrderEditor } from "@/components/SupervisorOrderEditor";
 import { useState, useEffect, useRef } from "react";
@@ -543,6 +544,7 @@ export default function OrderDetail() {
         </p>
       </div>
 
+      {isCustomer && <CustomerSupportChat context={{ subject: "order", orderId: order.id }} />}
       {isStaffCloseout && <OrderCardDetails order={order} />}
       {canRefund && <SupervisorOrderEditor key={`${order.id}:${order.updatedAt}`} order={order} getToken={getToken}
         onSaved={async () => { await queryClient.invalidateQueries({ queryKey: getGetOrderQueryKey(id) }); }} />}
