@@ -1,5 +1,6 @@
 import { Router, type IRouter } from "express";
 import webhooksRouter from "./webhooks";
+import supportChatRouter from "./support-chat";
 import usersRouter from "./users";
 import onboardingRouter from "./onboarding";
 import tenantsRouter from "./tenants";
@@ -55,6 +56,7 @@ router.use(publicBrandingRouter);
 router.use(publicCatalogRouter);
 router.use(printBridgeDiscoveryRouter);
 router.use(onboardingRouter);
+router.use(supportChatRouter);
 router.use(usersRouter);
 // Own feedback and store credit must run before the path-less provenance
 // gates on catalogue, settings, and shifts. Those gates were answering 403
