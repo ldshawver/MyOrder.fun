@@ -4,6 +4,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useAuth } from "@clerk/react";
 import { CheckCircle2, Minus, Plus, RefreshCw, Search, ShoppingBasket, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useStorefrontClosure } from "@/components/StorefrontClosureNotice";
 
@@ -92,6 +93,27 @@ export default function SpeedOrder() {
     if (!response.ok) throw new Error(errorMessage(data, `Request failed (${response.status})`));
     return data as T;
   }, [authHeaders]);
+
+  const [noSaleOpen, setNoSaleOpen] = useState(false);
+  const [noSaleBusy, setNoSaleBusy] = useState(false);
+  const [noSaleNotice, setNoSaleNotice] = useState("");
+  async function openDrawerWithoutSale() {
+    if (noSaleBusy || busy || itemCount > 0) return;
+    setNoSaleBusy(true);
+    setNoSaleNotice("");
+    try {
+      await request<{ sent: true }>("/api/speed-order/no-sale", {
+        method: "POST",
+        body: JSON.stringify({ requestId: crypto.randomUUID() }),
+      });
+      setNoSaleNotice("Drawer command sent. Check the drawer.");
+    } catch (error) {
+      setNoSaleNotice(error instanceof Error ? error.message : "Drawer result unknown. Check the drawer.");
+    } finally {
+      setNoSaleBusy(false);
+      setNoSaleOpen(false);
+    }
+  }
 
   const digitalPayment = useQuery({
     queryKey: ["speed-order", sessionId, "payment", digitalOrder?.id],
@@ -336,6 +358,17 @@ export default function SpeedOrder() {
         <Button asChild variant="outline"><a href="/staff">Shift Info</a></Button>
         <Button asChild variant="outline"><a href="/staff/orders">Orders</a></Button>
         <StaffSupportInbox />
+        <Dialog open={noSaleOpen} onOpenChange={open => { if (!noSaleBusy) setNoSaleOpen(open); }}>
+          <DialogTrigger asChild><Button type="button" variant="outline" disabled={!!busy || noSaleBusy || itemCount > 0}>No Sale</Button></DialogTrigger>
+          <DialogContent>
+            <DialogHeader><DialogTitle>Open cash drawer?</DialogTitle>
+              <DialogDescription>This opens the drawer for your register and records the action without creating a sale.</DialogDescription>
+            </DialogHeader>
+            <Button type="button" disabled={noSaleBusy || !!busy || itemCount > 0} onClick={() => void openDrawerWithoutSale()}>
+              {noSaleBusy ? "Sending…" : "Open drawer"}
+            </Button>
+          </DialogContent>
+        </Dialog>
         <Button asChild variant="outline"><a href="/csr-settings">CSR Settings</a></Button>
         {document.fullscreenEnabled && (
           <Button type="button" variant="outline" onClick={() => void toggleFullscreen()}>
@@ -344,6 +377,7 @@ export default function SpeedOrder() {
         )}
       </nav>
     </header>
+    {noSaleNotice && <p role="status" className="px-2 text-sm">{noSaleNotice}</p>}
     {fullscreenError && <p role="status">Full screen is unavailable in this browser window.</p>}
     <div className="grid gap-2 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(19rem,1fr)_minmax(0,2fr)]">
       <div className="flex min-w-0 flex-col rounded-xl border bg-card lg:min-h-0">
