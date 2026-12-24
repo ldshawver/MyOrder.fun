@@ -1,3 +1,4 @@
+import { CustomerSupportChat } from "@/components/zappy-support-chat";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { useAiConciergeChat, AiChatMessage, type CatalogItem } from "@workspace/api-client-react";
@@ -446,6 +447,7 @@ export default function AiConcierge() {
 
   return (
     <>
+      <div className="relative z-10 mb-3 flex justify-end"><CustomerSupportChat context={{ subject: "general" }} /></div>
       <BackgroundField />
       <SendFlash show={sendFlash} />
       <AnimatePresence>
