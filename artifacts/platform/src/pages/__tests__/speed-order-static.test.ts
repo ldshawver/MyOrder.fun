@@ -6,22 +6,22 @@ const app = readFileSync(new URL("../../App.tsx", import.meta.url), "utf8");
 const layout = readFileSync(new URL("../../components/layout.tsx", import.meta.url), "utf8");
 
 describe("Speed Order staff screen", () => {
-  it("uses the server-ranked top nine and same-tenant member service", () => {
-    expect(page).toContain('"/api/speed-order/top-nine"');
+  it("uses the server-ranked top twelve and same-tenant member service", () => {
+    expect(page).toContain('"/api/speed-order/top-twelve"');
     expect(page).toContain("/api/speed-order/members?q=");
-    expect(page).toContain('slots.slice(0, 9)');
     expect(page).toContain('"X-Speed-Order-Member-Id"');
   });
 
-  it("keeps browsing out of the register and limits pin lookup to authorized edits", () => {
-    expect(page).not.toMatch(/categor(y|ies)|useInfiniteQuery|Load more products|<img src=\{imageUrl\}/i);
+  it("uses server categories and limits pin lookup to authorized edits", () => {
+    expect(page).toContain("/api/speed-order/categories");
+    expect(page).toContain("/api/speed-order/category-items?category=");
     expect(page).toContain("<img src={paymentQr}");
     expect(page).toContain("canPin && editSlot !== null && lookup.length >= 2");
     expect(page).toContain('"/api/speed-order/pins"');
     expect(page).toContain('method: "PUT"');
     expect(page).toContain('s.source === "pin" && s.slot !== editSlot');
     expect(page).toContain("Use automatic ranking");
-    expect(page).toContain("changeQuantity(id, 1)");
+    expect(page).toContain("changeQuantity(product.id, 1)");
     expect(page).toContain("changeQuantity(id, -1)");
   });
 
@@ -65,11 +65,11 @@ describe("Speed Order staff screen", () => {
     expect(layout).toContain('{ href: "/staff/speed-order", label: "Speed Order", icon: Zap, roles: SHIFT_ROLES }');
   });
 
-  it("uses compact Speed 9 rows and exposes an Orders shortcut", () => {
-    expect(page).toContain("MyOrder register");
-    expect(page).toContain("Quick register");
+  it("renders separate product buttons and cash register receipt controls", () => {
+    expect(page).toContain('aria-label="Current order"');
+    expect(page).toContain('aria-label="Product categories"');
     expect(page).toContain('href="/staff/orders"');
-    expect(page).toContain("Edit Speed 9");
-    expect(page).toContain('<ol aria-label="Speed 9"');
+    expect(page).toContain("Edit Top Sellers");
+    expect(page).toContain('<button key={product.id} type="button"');
   });
 });
