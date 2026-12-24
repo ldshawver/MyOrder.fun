@@ -65,6 +65,14 @@ describe("Speed Order staff screen", () => {
     expect(layout).toContain('{ href: "/staff/speed-order", label: "Speed Order", icon: Zap, roles: SHIFT_ROLES }');
   });
 
+  it("uses the viewport as a dedicated register and offers browser full screen", () => {
+    expect(layout).toContain('location === "/staff/speed-order"');
+    expect(layout).toContain('aria-label="Speed Order register"');
+    expect(page).toContain("document.documentElement.requestFullscreen()");
+    expect(page).toContain('document.addEventListener("fullscreenchange", update)');
+    expect(page).toContain('lg:overflow-y-auto');
+  });
+
   it("renders separate product buttons and cash register receipt controls", () => {
     expect(page).toContain('aria-label="Current order"');
     expect(page).toContain('aria-label="Product categories"');
