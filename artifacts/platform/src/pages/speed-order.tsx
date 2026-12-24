@@ -34,6 +34,25 @@ export default function SpeedOrder() {
   const [term, setTerm] = useState("");
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState("");
+  const [fullscreen, setFullscreen] = useState(() => Boolean(document.fullscreenElement));
+  const [fullscreenError, setFullscreenError] = useState(false);
+
+  useEffect(() => {
+    const update = () => setFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", update);
+    return () => document.removeEventListener("fullscreenchange", update);
+  }, []);
+
+  async function toggleFullscreen() {
+    setFullscreenError(false);
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await document.documentElement.requestFullscreen();
+    } catch {
+      setFullscreenError(true);
+    }
+  }
+
   const [category, setCategory] = useState<string | null>(null);
   const [saleProducts, setSaleProducts] = useState<Record<number, RegisterProduct>>({});
   const [slots, setSlots] = useState<Slot[]>([]);
@@ -309,47 +328,28 @@ export default function SpeedOrder() {
 
   if (success) return <section className="mx-auto max-w-lg py-8" data-testid="speed-order-success"><div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-6 text-center"><CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" /><h1 className="mt-3 text-2xl font-bold">Order complete</h1><p className="mt-2">Order #{success.orderId} · ${success.total.toFixed(2)}</p><p className="text-sm text-muted-foreground">Change due: ${success.change.toFixed(2)}</p><Button className="mt-5 w-full min-h-12" onClick={() => setSuccess(null)}>Start another Speed Order</Button></div></section>;
 
-  return <section className="mx-auto max-w-7xl space-y-5" data-testid="speed-order-screen">
-    <header className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+  return <section className="flex min-h-full flex-col gap-2 p-2 lg:h-full lg:min-h-0" data-testid="speed-order-screen">
+    <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-2 pb-2">
       <h1 className="text-xl font-bold">Speed Order</h1>
       <nav aria-label="Register navigation" className="flex flex-wrap gap-2">
         <Button asChild variant="outline"><a href="/staff">Shift Info</a></Button>
         <Button asChild variant="outline"><a href="/staff/orders">Orders</a></Button>
         <Button asChild variant="outline"><a href="/csr-settings">CSR Settings</a></Button>
+        {document.fullscreenEnabled && (
+          <Button type="button" variant="outline" onClick={() => void toggleFullscreen()}>
+            {fullscreen ? "Exit full screen" : "Full screen"}
+          </Button>
+        )}
       </nav>
     </header>
-    <div className="grid items-start gap-4 lg:grid-cols-[minmax(18rem,1fr)_minmax(0,2fr)]">
-      <div className="space-y-3 lg:col-start-1 lg:row-start-1">
-    <div className="rounded-2xl border bg-card p-4 shadow-sm"><div className="flex items-center gap-2"><UserRound className="h-5 w-5 text-primary" /><label className="text-base font-bold" htmlFor="member-search">Customer</label><span className="text-xs text-muted-foreground">Start here</span></div><div className="mt-3 flex items-center gap-2"><div className="relative min-w-0 flex-1"><Search className="absolute left-3 top-3 h-5 w-5 text-muted-foreground" /><Input id="member-search" disabled={busy !== null} className="h-12 pl-10 text-base" value={memberQuery} onChange={event => { setMemberQuery(event.target.value); setSelectedMember(null); invalidateReview(); }} placeholder="Search name or email" /></div>
+    {fullscreenError && <p role="status">Full screen is unavailable in this browser window.</p>}
+    <div className="grid gap-2 lg:min-h-0 lg:flex-1 lg:grid-cols-[minmax(19rem,1fr)_minmax(0,2fr)]">
+      <div className="flex min-w-0 flex-col rounded-xl border bg-card lg:min-h-0">
+        <div className="space-y-2 p-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
+    <div className="border-b pb-3"><div className="flex items-center gap-2"><UserRound className="h-5 w-5 text-primary" /><label className="text-base font-bold" htmlFor="member-search">Customer</label></div><div className="mt-3 flex items-center gap-2"><div className="relative min-w-0 flex-1"><Search className="absolute left-3 top-3 h-5 w-5 text-muted-foreground" /><Input id="member-search" disabled={busy !== null} className="h-12 pl-10 text-base" value={memberQuery} onChange={event => { setMemberQuery(event.target.value); setSelectedMember(null); invalidateReview(); }} placeholder="Search name or email" /></div>
       <Button type="button" variant="outline" className="h-12 shrink-0 font-bold" disabled={busy !== null}
         onClick={() => void selectGuest()}>Guest</Button></div>
       {selectedMember ? <div className="mt-2 rounded-lg bg-primary/10 p-3 font-medium">{selectedMember.name}</div> : <div className="mt-2 max-h-44 overflow-y-auto rounded-lg border">{membersLoading ? <p className="p-3 text-sm text-muted-foreground">Loading members…</p> : members.length ? members.map(member => <button type="button" key={member.id} disabled={busy !== null} onClick={() => { setSelectedMember(member); setMemberQuery(member.name); invalidateReview(); }} className="block min-h-11 w-full border-b px-3 py-2 text-left text-sm last:border-0 hover:bg-muted">{member.name}</button>) : <p className="p-3 text-sm text-muted-foreground">No eligible members found.</p>}</div>}</div>
-    <section aria-label="Current order" className="rounded-xl border bg-card p-3">
-      <h2 className="font-bold">Current order</h2>
-      {lines.length === 0 && <p className="mt-2 text-sm text-muted-foreground">Tap a product to add it.</p>}
-      <ul className="divide-y">
-        {lines.map(({ catalogItemId: id, quantity }) => {
-          const product = saleProducts[id];
-          if (!product) return null;
-          return (
-            <li key={id} className="space-y-2 py-2">
-              <div className="flex justify-between gap-2">
-                <span>{product.name}</span>
-                <span className="tabular-nums">${(product.price * quantity).toFixed(2)}</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <Button type="button" variant="outline" size="icon" disabled={!!busy} aria-label={`Remove one ${product.name}`} onClick={() => changeQuantity(id, -1)}><Minus /></Button>
-                <span className="tabular-nums">{quantity}</span>
-                <Button type="button" variant="outline" size="icon" disabled={!!busy || quantity >= 99} aria-label={`Add one ${product.name}`} onClick={() => changeQuantity(id, 1)}><Plus /></Button>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-      {!quote && lines.length > 0 && <p className="mt-2 text-sm">
-        Estimated subtotal: ${lines.reduce((sum, line) => sum + (saleProducts[line.catalogItemId]?.price ?? 0) * line.quantity, 0).toFixed(2)}
-      </p>}
-    </section>
     {activeClosure && <p role="status" className="text-base font-semibold text-destructive">Pickup scheduling is paused while the store is closed.</p>}
     {!activeClosure && selectedMember && pickupLocations.length > 0 && (
       <fieldset disabled={busy !== null} className="grid gap-3 rounded-xl border bg-card p-4 sm:grid-cols-2">
@@ -375,6 +375,34 @@ export default function SpeedOrder() {
         </label>
       </fieldset>
     )}
+    <section aria-label="Current order" className="border-t pt-3">
+      <h2 className="font-bold">Current order</h2>
+      {lines.length === 0 && <p className="mt-2 text-sm text-muted-foreground">Tap a product to add it.</p>}
+      <ul className="divide-y">
+        {lines.map(({ catalogItemId: id, quantity }) => {
+          const product = saleProducts[id];
+          if (!product) return null;
+          return (
+            <li key={id} className="space-y-2 py-2">
+              <div className="flex justify-between gap-2">
+                <span>{product.name}</span>
+                <span className="tabular-nums">${(product.price * quantity).toFixed(2)}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="outline" size="icon" disabled={!!busy} aria-label={`Remove one ${product.name}`} onClick={() => changeQuantity(id, -1)}><Minus /></Button>
+                <span className="tabular-nums">{quantity}</span>
+                <Button type="button" variant="outline" size="icon" disabled={!!busy || quantity >= 99} aria-label={`Add one ${product.name}`} onClick={() => changeQuantity(id, 1)}><Plus /></Button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {!quote && lines.length > 0 && <p className="mt-2 text-sm">
+        Estimated subtotal: ${lines.reduce((sum, line) => sum + (saleProducts[line.catalogItemId]?.price ?? 0) * line.quantity, 0).toFixed(2)}
+      </p>}
+    </section>
+        </div>
+        <div className="space-y-2 border-t p-3 lg:max-h-[48%] lg:shrink-0 lg:overflow-y-auto">
     <fieldset className="rounded-xl border bg-card p-3" disabled={busy !== null}>
       <legend className="px-1 text-sm font-semibold">Payment</legend>
       <div className="grid grid-cols-2 gap-2">
@@ -392,13 +420,14 @@ export default function SpeedOrder() {
       </p>}
     </fieldset>
     <div className="rounded-xl border bg-card p-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2"><ShoppingBasket className="h-5 w-5" /><span className="font-semibold">{itemCount} item{itemCount === 1 ? "" : "s"}</span></div>{quote && <span className="text-xl font-bold">${quote.tenderDue.toFixed(2)}</span>}</div>{quote && <div className="mt-3 space-y-1 rounded-lg bg-muted p-3 text-sm"><div className="flex justify-between"><span>Merchandise</span><span>${quote.merchandiseSubtotal.toFixed(2)}</span></div><div className="flex justify-between"><span>Tax</span><span>${quote.customerTax.toFixed(2)}</span></div><div className="flex justify-between font-bold"><span>Server total</span><span>${quote.finalAmountDue.toFixed(2)}</span></div></div>}<label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" className="mt-1 h-4 w-4" checked={accepted} onChange={event => { setAccepted(event.target.checked); invalidateReview(); }} /><span>{selectedMember?.terms && <span className="mb-2 block whitespace-pre-wrap">{selectedMember.terms.text}</span>}{FINAL_SALE_TEXT}{selectedMember?.terms && " I confirm the guest accepted the customer terms."}</span></label>{actionError && <div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{actionError}</div>}{quote && pickupLocations.length > 0 && <div className="mt-3 text-xs text-muted-foreground">Pickup: {pickupLocations.find(location => location.locationId === pickupLocationId)?.locationName} · {pickupAt === "immediate" ? "as soon as available" : pickupLocations.flatMap(location => location.slots).find(slot => slot.at === pickupAt)?.label}</div>}<Button className="mt-3 min-h-12 w-full text-base" disabled={!selectedMember || !lines.length || !accepted || !pickupSelected || busy !== null} onClick={() => void (quote ? placeOrder() : reviewOrder())}>{busy ? "Working…" : quote ? (paymentMethod === "cash" ? "Place cash order" : "Create order & show payment QR") : "Review server total"}</Button></div>
+        </div>
       </div>
-    <section aria-label="Products" className="min-w-0 rounded-xl border bg-card p-4 lg:col-start-2 lg:row-start-1">
-      <div aria-label="Product categories" className="mb-4 flex flex-wrap gap-2">
-        <Button type="button" variant={category === null ? "default" : "outline"} aria-pressed={category === null}
+    <section aria-label="Products" className="min-w-0 rounded-xl border bg-card p-3 lg:overflow-y-auto">
+      <div aria-label="Product categories" className="mb-3 flex gap-2 overflow-x-auto pb-2">
+        <Button type="button" className="min-h-11 shrink-0" variant={category === null ? "default" : "outline"} aria-pressed={category === null}
           onClick={() => { edit(null); setCategory(null); }}>Top Sellers</Button>
         {categories.data?.categories.map(name => (
-          <Button key={name} type="button" variant={category === name ? "default" : "outline"} aria-pressed={category === name}
+          <Button key={name} type="button" className="min-h-11 shrink-0" variant={category === name ? "default" : "outline"} aria-pressed={category === name}
             onClick={() => { edit(null); setCategory(name); }}>{name}</Button>
         ))}
       </div>
@@ -445,7 +474,7 @@ export default function SpeedOrder() {
                   setSaleProducts(current => ({ ...current, [product.id]: product }));
                   changeQuantity(product.id, 1);
                 }}
-                className="flex min-h-20 touch-manipulation flex-col justify-between gap-2 rounded-xl border bg-primary/10 p-3 text-left font-semibold hover:bg-primary/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50">
+                className="flex min-h-24 touch-manipulation flex-col justify-between gap-2 rounded-xl border bg-primary/10 p-3 text-left font-semibold hover:bg-primary/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50">
                 <span className="break-words">{product.name}</span>
                 <span className="text-sm tabular-nums">${product.price.toFixed(2)}</span>
               </button>
