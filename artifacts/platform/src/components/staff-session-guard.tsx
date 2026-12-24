@@ -33,15 +33,22 @@ export function StaffSessionGuard({ children }: { children: ReactNode }) {
       pending = true;
       const startedAt = performance.now();
       try {
-        const token = await getToken();
-        if (!token) throw new Error("Session unavailable");
-        const res = await fetch(`/api/staff-session${action ? `/${action}` : ""}`, {
+        const send = async () => {
+          const token = await getToken({ skipCache: true });
+          if (!token) throw new Error("Session unavailable");
+          return fetch(`/api/staff-session${action ? `/${action}` : ""}`, {
           method: action ? "POST" : "GET",
           headers: { Authorization: `Bearer ${token}`, ...(action && { "Content-Type": "application/json" }) },
           body: action ? "{}" : undefined,
           cache: "no-store",
           signal: controller.signal,
-        });
+          });
+        };
+        let res = await send();
+        // Clerk may still be refreshing immediately after sign-in. The claim
+        // is idempotent and remains behind the staff lock, so retry it once
+        // with a freshly obtained credential before ending the Clerk session.
+        if (action === "claim" && res.status === 401 && !controller.signal.aborted) res = await send();
         if (controller.signal.aborted) return;
         if (res.status === 401) {
           signOutLockedSession();
