@@ -1,3 +1,4 @@
+import { CustomerSupportChat } from "@/components/zappy-support-chat";
 import { useStorefrontClosure } from "@/components/StorefrontClosureNotice";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -630,6 +631,7 @@ export default function NewOrder() {
           <p className="text-muted-foreground">Review your cart, choose pickup or delivery, and pay securely.</p>
         </div>
       </div>
+      {normalizeNotificationRole(user?.role) === "user" && <div><CustomerSupportChat context={{ subject: "checkout" }} /></div>}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
         {/* Cart */}
         <Card className="overflow-hidden rounded-sm border-border/50 shadow-sm bg-card">

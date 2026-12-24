@@ -1,3 +1,4 @@
+import { StaffSupportInbox } from "@/components/zappy-support-chat";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useAuth } from "@clerk/react";
@@ -334,6 +335,7 @@ export default function SpeedOrder() {
       <nav aria-label="Register navigation" className="flex flex-wrap gap-2">
         <Button asChild variant="outline"><a href="/staff">Shift Info</a></Button>
         <Button asChild variant="outline"><a href="/staff/orders">Orders</a></Button>
+        <StaffSupportInbox />
         <Button asChild variant="outline"><a href="/csr-settings">CSR Settings</a></Button>
         {document.fullscreenEnabled && (
           <Button type="button" variant="outline" onClick={() => void toggleFullscreen()}>

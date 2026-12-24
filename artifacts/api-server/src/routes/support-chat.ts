@@ -1,0 +1,247 @@
+import { randomUUID } from "node:crypto";
+import { db, ordersTable, supportMessages, supportThreads } from "@workspace/db";
+import { and, asc, desc, eq, ne, or } from "drizzle-orm";
+import { Router, type ErrorRequestHandler } from "express";
+import rateLimit from "express-rate-limit";
+import { z } from "zod/v4";
+import { buildKnowledgeRegistry, renderKnowledgeForPrompt } from "../lib/adiKnowledge";
+import { loadDbUser, requireApproved, requireAuth, requireDbUser } from "../lib/auth";
+import { requirePermission } from "../lib/roles";
+import { logger } from "../lib/logger";
+import { requireTenantContext } from "../lib/tenantContext";
+import { postChatCompletion } from "../lib/zappyAiProvider";
+
+const router = Router();
+const prefix = "/support-chat";
+const threadIdSchema = z.uuid();
+const messageSchema = z.strictObject({ requestId: z.uuid(), body: z.string().trim().min(1).max(2000) });
+const contextSchema = z.discriminatedUnion("subject", [
+  z.strictObject({ subject: z.literal("general") }),
+  z.strictObject({ subject: z.literal("checkout") }),
+  z.strictObject({ subject: z.literal("order"), orderId: z.coerce.number().int().positive().max(2147483647) }),
+]);
+const completionSchema = z.object({
+  choices: z.array(z.object({ message: z.object({ content: z.string() }) })).nonempty(),
+});
+const empty = z.strictObject({});
+const staffAccess = requirePermission("speed_order.use");
+const writeLimiter = rateLimit({
+  windowMs: 60_000,
+  limit: 20,
+  keyGenerator: req => String(req.dbUser!.id),
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "Too many chat actions. Try again shortly." },
+});
+
+router.use(prefix, requireAuth, loadDbUser, requireDbUser, requireApproved, requireTenantContext, (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  if (req.method === "POST" && (!req.is("application/json") || !req.get("Authorization")?.startsWith("Bearer ")
+    || req.get("Sec-Fetch-Site") === "cross-site")) {
+    res.status(400).json({ error: "Invalid chat request" });
+    return;
+  }
+  next();
+});
+
+function ownedThread(tenantId: number, customerId: number, id: string) {
+  return and(eq(supportThreads.tenantId, tenantId), eq(supportThreads.customerId, customerId), eq(supportThreads.id, id));
+}
+
+function scopedOrder(tenantId: number, customerId: number, id: number) {
+  return db.select({ status: ordersTable.status, paymentStatus: ordersTable.paymentStatus }).from(ordersTable)
+    .where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.customerId, customerId), eq(ordersTable.id, id))).limit(1);
+}
+
+function chatView(thread: typeof supportThreads.$inferSelect, customer = true) {
+  const { id, orderId, subject, state, updatedAt } = thread;
+  return customer ? { id, orderId, subject, state, updatedAt }
+    : { id, orderId, subject, state, updatedAt, claimantId: thread.claimantId };
+}
+
+async function transcript(threadId: string) {
+  const rows = await db.select({
+    id: supportMessages.id, sender: supportMessages.sender, body: supportMessages.body, createdAt: supportMessages.createdAt,
+  }).from(supportMessages).where(eq(supportMessages.threadId, threadId)).orderBy(desc(supportMessages.id)).limit(80);
+  return rows.reverse();
+}
+
+router.get(prefix + "/customer", async (req, res) => {
+  const input = contextSchema.safeParse(req.query);
+  if (!input.success) { res.status(400).json({ error: "Invalid chat context" }); return; }
+  const { subject } = input.data;
+  const orderId = subject === "order" ? input.data.orderId : null;
+  const [thread] = await db.select().from(supportThreads).where(and(
+    eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.customerId, req.dbUser!.id),
+    eq(supportThreads.contextKey, orderId === null ? subject : `order:${orderId}`),
+  )).orderBy(desc(ne(supportThreads.state, "closed")), desc(supportThreads.updatedAt)).limit(1);
+  res.json({ thread: thread ? chatView(thread) : null, messages: thread ? await transcript(thread.id) : [] });
+});
+
+router.post(prefix + "/customer", writeLimiter, async (req, res) => {
+  const input = contextSchema.safeParse(req.body);
+  if (!input.success) { res.status(400).json({ error: "Invalid chat context" }); return; }
+  const tenantId = req.authorizedTenantId!;
+  const customerId = req.dbUser!.id;
+  const { subject } = input.data;
+  const orderId = subject === "order" ? input.data.orderId : null;
+  if (orderId !== null && !(await scopedOrder(tenantId, customerId, orderId)).length) {
+    res.status(404).json({ error: "Order unavailable" }); return;
+  }
+  const contextKey = orderId === null ? subject : `order:${orderId}`;
+  await db.insert(supportThreads).values({ tenantId, customerId, orderId, subject, contextKey }).onConflictDoNothing();
+  const [thread] = await db.select().from(supportThreads).where(and(
+    eq(supportThreads.tenantId, tenantId), eq(supportThreads.customerId, customerId),
+    eq(supportThreads.contextKey, contextKey), ne(supportThreads.state, "closed"),
+  )).limit(1);
+  if (!thread) { res.status(409).json({ error: "Chat changed. Refresh and try again." }); return; }
+  res.json({ thread: chatView(thread) });
+});
+
+router.post(prefix + "/customer/:id/handoff", writeLimiter, async (req, res) => {
+  const id = threadIdSchema.safeParse(req.params.id);
+  if (!id.success || !empty.safeParse(req.body).success) { res.status(400).json({ error: "Invalid handoff" }); return; }
+  const scope = ownedThread(req.authorizedTenantId!, req.dbUser!.id, id.data);
+  await db.update(supportThreads).set({ state: "queued", updatedAt: new Date() })
+    .where(and(scope, eq(supportThreads.state, "assistant")));
+  const [row] = await db.select().from(supportThreads).where(scope);
+  if (!row) { res.status(404).json({ error: "Chat unavailable" }); return; }
+  if (row.state === "closed") { res.status(409).json({ error: "Chat is closed" }); return; }
+  res.json({ thread: chatView(row) });
+});
+
+router.post(prefix + "/customer/:id/messages", writeLimiter, async (req, res) => {
+  const id = threadIdSchema.safeParse(req.params.id);
+  const input = messageSchema.safeParse(req.body);
+  if (!id.success || !input.success) { res.status(400).json({ error: "Invalid message" }); return; }
+  const tenantId = req.authorizedTenantId!;
+  const customerId = req.dbUser!.id;
+  const scope = ownedThread(tenantId, customerId, id.data);
+
+  const saved = await db.transaction(async tx => {
+    const [thread] = await tx.select().from(supportThreads).where(scope).for("update");
+    if (!thread || thread.state === "closed") return null;
+    const [message] = await tx.insert(supportMessages).values({ ...input.data, threadId: thread.id, sender: "customer" })
+      .onConflictDoNothing().returning({ id: supportMessages.id });
+    if (message) await tx.update(supportThreads).set({ updatedAt: new Date() }).where(scope);
+    return { thread, message };
+  });
+  if (!saved) { res.status(404).json({ error: "Chat unavailable" }); return; }
+
+  if (saved.message && saved.thread.state === "assistant") {
+    const history = await transcript(saved.thread.id);
+    const [order] = saved.thread.orderId === null ? [] : await scopedOrder(tenantId, customerId, saved.thread.orderId);
+    let answer: string | undefined;
+    try {
+      const result = await postChatCompletion({
+        max_tokens: 280,
+        messages: [
+          { role: "system", content: "You are Zappy, MyOrder customer support. Answer briefly from verified context only. You cannot change a cart, order, account or payment. Never request credentials or payment details. Output exactly NEEDS_CSR when the customer asks for staff, the answer needs facts you lack, or the customer reports a dispute. Do not guess. " +
+            (order ? `Verified order status: ${order.status}. Verified payment status: ${order.paymentStatus}.` : "There is no verified order attached.") +
+            "\n" + renderKnowledgeForPrompt(buildKnowledgeRegistry()) },
+          ...history.slice(-8).filter(message => message.sender !== "staff")
+            .map(message => ({ role: message.sender === "customer" ? "user" : "assistant", content: message.body })),
+        ],
+      });
+      const parsed = completionSchema.safeParse(result);
+      answer = parsed.success ? parsed.data.choices[0].message.content.trim().slice(0, 2000) : undefined;
+    } catch {
+      logger.warn({ event: "zappy_support_provider_unavailable" });
+    }
+
+    const messageId = saved.message.id;
+    await db.transaction(async tx => {
+      const [thread] = await tx.select().from(supportThreads).where(scope).for("update");
+      if (thread?.state !== "assistant") return;
+      const [latest] = await tx.select({ id: supportMessages.id }).from(supportMessages)
+        .where(eq(supportMessages.threadId, thread.id)).orderBy(desc(supportMessages.id)).limit(1);
+      if (latest?.id !== messageId) return;
+      if (!answer || /NEEDS_CSR/i.test(answer)) {
+        await tx.update(supportThreads).set({ state: "queued", updatedAt: new Date() }).where(scope);
+      } else {
+        await tx.insert(supportMessages).values({ threadId: thread.id, requestId: randomUUID(), sender: "assistant", body: answer });
+      }
+    });
+  }
+
+  const [thread] = await db.select().from(supportThreads).where(scope);
+  if (!thread) { res.status(404).json({ error: "Chat unavailable" }); return; }
+  res.json({ thread: chatView(thread), messages: await transcript(thread.id) });
+});
+
+router.get(prefix + "/staff", staffAccess, async (req, res) => {
+  if (!empty.safeParse(req.query).success) { res.status(400).json({ error: "Invalid inbox request" }); return; }
+  const tenantId = req.authorizedTenantId!;
+  const staffId = req.dbUser!.id;
+  const threads = await db.select().from(supportThreads).where(and(eq(supportThreads.tenantId, tenantId), or(
+    eq(supportThreads.state, "queued"),
+    and(eq(supportThreads.state, "claimed"), eq(supportThreads.claimantId, staffId)),
+  ))).orderBy(asc(supportThreads.updatedAt), asc(supportThreads.id)).limit(100);
+  res.json({ threads: threads.map(thread => chatView(thread, false)) });
+});
+
+router.get(prefix + "/staff/:id", staffAccess, async (req, res) => {
+  const id = threadIdSchema.safeParse(req.params.id);
+  if (!id.success) { res.status(400).json({ error: "Invalid chat" }); return; }
+  const [thread] = await db.select().from(supportThreads).where(and(
+    eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.id, id.data),
+    eq(supportThreads.claimantId, req.dbUser!.id), eq(supportThreads.state, "claimed"),
+  ));
+  if (!thread) { res.status(404).json({ error: "Chat unavailable" }); return; }
+  res.json({ thread: chatView(thread, false), messages: await transcript(thread.id) });
+});
+
+router.post(prefix + "/staff/:id/claim", staffAccess, writeLimiter, async (req, res) => {
+  const id = threadIdSchema.safeParse(req.params.id);
+  if (!id.success || !empty.safeParse(req.body).success) { res.status(400).json({ error: "Invalid claim" }); return; }
+  const staffId = req.dbUser!.id;
+  const [thread] = await db.update(supportThreads).set({ state: "claimed", claimantId: staffId, updatedAt: new Date() }).where(and(
+    eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.id, id.data),
+    or(eq(supportThreads.state, "queued"), and(eq(supportThreads.state, "claimed"), eq(supportThreads.claimantId, staffId))),
+  )).returning();
+  if (!thread) { res.status(409).json({ error: "Chat is no longer available to claim" }); return; }
+  res.json({ thread: chatView(thread, false) });
+});
+
+router.post(prefix + "/staff/:id/messages", staffAccess, writeLimiter, async (req, res) => {
+  const id = threadIdSchema.safeParse(req.params.id);
+  const input = messageSchema.safeParse(req.body);
+  if (!id.success || !input.success) { res.status(400).json({ error: "Invalid message" }); return; }
+  const scope = and(eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.id, id.data),
+    eq(supportThreads.claimantId, req.dbUser!.id), eq(supportThreads.state, "claimed"));
+  const saved = await db.transaction(async tx => {
+    const [thread] = await tx.select().from(supportThreads).where(scope).for("update");
+    if (!thread) return false;
+    const [message] = await tx.insert(supportMessages).values({ ...input.data, threadId: thread.id, sender: "staff" })
+      .onConflictDoNothing().returning({ id: supportMessages.id });
+    if (message) await tx.update(supportThreads).set({ updatedAt: new Date() }).where(scope);
+    return true;
+  });
+  if (!saved) { res.status(404).json({ error: "Chat unavailable" }); return; }
+  res.json({ messages: await transcript(id.data) });
+});
+
+router.post(prefix + "/staff/:id/:action", staffAccess, writeLimiter, async (req, res) => {
+  const id = threadIdSchema.safeParse(req.params.id);
+  const { action } = req.params;
+  if (!id.success || !empty.safeParse(req.body).success || (action !== "close" && action !== "release")) {
+    res.status(400).json({ error: "Invalid chat action" }); return;
+  }
+  const state = action === "close" ? "closed" : "queued";
+  const [thread] = await db.update(supportThreads)
+    .set({ state, ...(state === "queued" ? { claimantId: null } : {}), updatedAt: new Date() }).where(and(
+      eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.id, id.data),
+      eq(supportThreads.claimantId, req.dbUser!.id), eq(supportThreads.state, "claimed"),
+    )).returning({ id: supportThreads.id });
+  if (!thread) { res.status(404).json({ error: "Chat unavailable" }); return; }
+  res.json({ state });
+});
+
+const handleChatError: ErrorRequestHandler = (_error, _req, res, next) => {
+  if (res.headersSent) { next(_error); return; }
+  logger.error({ event: "support_chat_request_failed" });
+  res.status(500).json({ error: "Chat is temporarily unavailable" });
+};
+router.use(prefix, handleChatError);
+
+export default router;

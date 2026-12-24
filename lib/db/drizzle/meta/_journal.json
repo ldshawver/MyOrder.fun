@@ -498,6 +498,13 @@
       "when": 1799460000000,
       "tag": "0096_digital_checkout_attempt_inventory_snapshots",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1799463600000,
+      "tag": "0097_zappy_support_chat",
+      "breakpoints": true
     }
   ]
 }
