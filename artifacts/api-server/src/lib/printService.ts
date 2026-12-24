@@ -1000,17 +1000,22 @@ export function startPrintWorker() {
 }
 
 /** Resolve only an explicitly configured drawer on the authorized register's receipt route. */
-export async function drawerPrinter(tenantId: number, locationId: number | null, shiftId: number | null) {
+export async function drawerPrinter(
+  tenantId: number, locationId: number | null, shiftId: number | null,
+  options: { requireRegisterLocation?: boolean } = {},
+) {
   const { resolveDocumentPrinter } = await import("./print/printRouting");
   const route = await resolveDocumentPrinter({
     tenantId, locationId, documentType: "ORDER_RECEIPT",
     legacyFallback: shiftId && locationId ? async () => (await resolveReceiptPrinters(null, { tenantId, locationId, shiftId })).primary : undefined,
   });
   if (!route.ok || route.printer.tenantId !== tenantId || !route.printer.isActive || !route.printer.supportsCashDrawer) return null;
+  if (options.requireRegisterLocation && (locationId === null
+    || (route.source !== "location-route" && route.printer.locationId !== locationId))) return null;
   return route.printer;
 }
 
-// A committed order-scoped audit claim is required before calling this. No retry or failover.
+// A committed drawer audit claim is required before calling this. No retry or failover.
 export async function pulseRegisterDrawer(printer: PrintPrinter, claimId: number): Promise<boolean> {
   if (!printer.isActive || !printer.supportsCashDrawer) return false;
   const text = "\x1b@\x1bp\x00\x19\x19";
