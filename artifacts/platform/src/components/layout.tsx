@@ -303,6 +303,14 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
     );
   }
 
+  if (location === "/staff/speed-order") {
+    return (
+      <main className="h-dvh overflow-y-auto bg-background text-foreground" aria-label="Speed Order register">
+        {children}
+      </main>
+    );
+  }
+
   return (
     <div className="min-h-[100dvh] bg-background text-foreground flex font-sans">
 
