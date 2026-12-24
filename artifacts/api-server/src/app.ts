@@ -183,15 +183,14 @@ const _clerkPubKey =
 const _clerkProxyUrl = _clerkPubKey?.startsWith("pk_test_")
   ? undefined
   : process.env.CLERK_PROXY_URL || process.env.VITE_CLERK_PROXY_URL;
-// Register before Clerk so a Clerk-owned early rejection is observed too. The
-// finish callback reads Clerk's selected state after the middleware runs.
-app.use(authHandoffDiagnostics);
 app.use(clerkSessionBoundary(clerkMiddleware({
   publishableKey: _clerkPubKey,
   ...(process.env.NODE_ENV === "production" && _clerkProxyUrl
     ? { proxyUrl: _clerkProxyUrl }
     : {}),
 })));
+// Clerk must decorate the request before diagnostics read its selected state.
+app.use(authHandoffDiagnostics);
 
 // These must be mounted after Clerk so authenticated uploads/submissions are
 // budgeted per account rather than sharing a NAT/IP bucket. Reads stay public
