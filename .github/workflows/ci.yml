@@ -132,6 +132,8 @@ jobs:
             // predecessor ledger.  Otherwise the normal runner would see an
             // already-created table for a migration it still needs to apply.
             await client.query('DROP TABLE digital_checkout_attempts');
+            // Rewind chat tables created by the current-schema fixture, child first.
+            await client.query('DROP TABLE support_messages, support_threads');
             await client.query('CREATE SCHEMA drizzle');
             await client.query('CREATE TABLE drizzle.__drizzle_migrations (id serial PRIMARY KEY, hash text NOT NULL, created_at bigint)');
             for (const entry of entries.slice(0, recovery)) {
@@ -164,6 +166,8 @@ jobs:
             if (rows[0].name !== 'myorder_p0_owner_approval_checkout_ci') throw new Error('Expected disposable CI database');
             await client.query('BEGIN');
             await client.query('DROP TABLE digital_checkout_attempts');
+            // Rewind chat tables created by the current-schema fixture, child first.
+            await client.query('DROP TABLE support_messages, support_threads');
             await client.query('DROP TABLE drizzle.__drizzle_migrations');
             await client.query('CREATE TABLE drizzle.__drizzle_migrations (id serial PRIMARY KEY, hash text NOT NULL, created_at bigint)');
             for (const entry of entries.slice(0, candidate)) {
