@@ -25,3 +25,5 @@ export * from "./digitalCheckoutAttempts";
 export * from "./carrierQuotes";
 export * from "./cjFulfillment";
 export * from "./crawler-visibility";
+
+export * from "./support-chat";
