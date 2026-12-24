@@ -7,7 +7,7 @@ import { publicCatalogEligibility } from "../lib/catalogEligibility";
 import { logger } from "../lib/logger";
 import { hasPermission, requirePermission } from "../lib/roles";
 import { requireTenantContext } from "../lib/tenantContext";
-import { SPEED_ORDER_PINS_KEY, SPEED_ORDER_RANK_WINDOW_DAYS, acceptSpeedOrderPins, parseSpeedOrderPins, selectHybridTopNine, speedOrderSellableItem, type RankedSale, type SpeedOrderCatalogItem, type SpeedOrderPin } from "../lib/speedOrderTopNine";
+import { SPEED_ORDER_PINS_KEY, SPEED_ORDER_RANK_WINDOW_DAYS, acceptSpeedOrderPins, parseSpeedOrderPins, selectHybridSpeedOrder, speedOrderSellableItem, type RankedSale, type SpeedOrderCatalogItem, type SpeedOrderPin } from "../lib/speedOrderTopNine";
 
 const router: IRouter = Router();
 const catalogColumns = {
@@ -52,7 +52,7 @@ async function paidUnitRankings(tenantId: number): Promise<RankedSale[]> {
 
 router.use("/speed-order", requireAuth, loadDbUser, requireDbUser, requireApproved, requireTenantContext);
 
-router.get("/speed-order/top-nine", requirePermission("speed_order.use"), async (req, res): Promise<void> => {
+router.get(["/speed-order/top-nine", "/speed-order/top-twelve"], requirePermission("speed_order.use"), async (req, res): Promise<void> => {
   const tenantId = req.authorizedTenantId!;
   try {
     const [tenant] = await db.select({ settings: tenantsTable.settings }).from(tenantsTable).where(eq(tenantsTable.id, tenantId)).limit(1);
@@ -60,8 +60,8 @@ router.get("/speed-order/top-nine", requirePermission("speed_order.use"), async 
     const pins = parseSpeedOrderPins(settings(tenant.settings)[SPEED_ORDER_PINS_KEY]);
     const ranked = await paidUnitRankings(tenantId);
     const catalog = await loadSellable(tenantId, [...new Set([...pins.map(pin => pin.catalogItemId), ...ranked.map(row => row.catalogItemId)])]);
-    res.json({ windowDays: SPEED_ORDER_RANK_WINDOW_DAYS, canPin: await hasPermission(req.dbUser!, "speed_order.pin", tenantId), slots: selectHybridTopNine({ ranked, pins, catalog }) });
-  } catch (error) { logger.error({ error, tenantId }, "Speed Order top nine failed"); res.status(500).json({ error: "Could not load Speed Order" }); }
+    res.json({ windowDays: SPEED_ORDER_RANK_WINDOW_DAYS, canPin: await hasPermission(req.dbUser!, "speed_order.pin", tenantId), slots: selectHybridSpeedOrder({ ranked, pins, catalog }, req.path.endsWith("/top-nine") ? 9 : 12) });
+  } catch (error) { logger.error({ error, tenantId }, "Speed Order ranking failed"); res.status(500).json({ error: "Could not load Speed Order" }); }
 });
 
 const browseEligible = (tenantId: number) => and(
