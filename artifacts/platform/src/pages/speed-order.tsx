@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useAuth } from "@clerk/react";
-import { CheckCircle2, ClipboardList, Minus, Plus, RefreshCw, Search, ShoppingBasket, UserRound, Zap } from "lucide-react";
+import { CheckCircle2, Minus, Plus, RefreshCw, Search, ShoppingBasket, UserRound } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useStorefrontClosure } from "@/components/StorefrontClosureNotice";
 
 type Slot = { slot: number; source: "pin" | "rank" | "empty"; catalogItemId: number | null; units: number; name: string | null; price: number | null; imageUrl: string | null };
+
+type RegisterProduct = { id: number; name: string; price: number };
 
 type Member = { id: number; name: string; terms?: { text: string; version: number } };
 type PickupLocation = { locationId: number; locationName: string; configured: boolean; immediateAvailable: boolean; slots: Array<{ at: string; label: string }>; message: string };
@@ -32,6 +34,8 @@ export default function SpeedOrder() {
   const [term, setTerm] = useState("");
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState("");
+  const [category, setCategory] = useState<string | null>(null);
+  const [saleProducts, setSaleProducts] = useState<Record<number, RegisterProduct>>({});
   const [slots, setSlots] = useState<Slot[]>([]);
   const [quantities, setQuantities] = useState<Record<number, number>>({});
   const [loading, setLoading] = useState(true);
@@ -92,17 +96,35 @@ export default function SpeedOrder() {
       `/api/speed-order/catalog?q=${encodeURIComponent(lookup)}`, { signal }),
   });
 
-  const loadTopNine = useCallback(async () => {
+  const categories = useQuery({
+    queryKey: ["speed-order", sessionId, "categories"],
+    enabled: !!sessionId,
+    queryFn: ({ signal }) => request<{ categories: string[] }>("/api/speed-order/categories", { signal }),
+  });
+  const categoryItems = useInfiniteQuery({
+    queryKey: ["speed-order", sessionId, "category-items", category],
+    enabled: !!sessionId && category !== null,
+    initialPageParam: 0,
+    queryFn: ({ signal, pageParam }) => request<{ items: RegisterProduct[]; nextCursor: number | null }>(
+      `/api/speed-order/category-items?category=${encodeURIComponent(category ?? "")}&after=${pageParam}`, { signal }),
+    getNextPageParam: page => page.nextCursor ?? undefined,
+  });
+  const products = category === null
+    ? slots.flatMap(({ catalogItemId, name, price }) =>
+      catalogItemId !== null && name !== null && price !== null ? [{ id: catalogItemId, name, price }] : [])
+    : categoryItems.data?.pages.flatMap(page => page.items) ?? [];
+
+  const loadTopTwelve = useCallback(async () => {
     setLoading(true); setLoadError(null);
     try {
-      const data = await request<{ slots: Slot[]; canPin: boolean }>("/api/speed-order/top-nine");
+      const data = await request<{ slots: Slot[]; canPin: boolean }>("/api/speed-order/top-twelve");
       setCanPin(data.canPin === true);
       setSlots(Array.isArray(data.slots) ? data.slots : []);
     } catch (error) { setLoadError(error instanceof Error ? error.message : "Could not load Speed Order."); }
     finally { setLoading(false); }
   }, [request]);
 
-  useEffect(() => { void loadTopNine(); }, [loadTopNine]);
+  useEffect(() => { void loadTopTwelve(); }, [loadTopTwelve]);
   useEffect(() => {
     const timer = window.setTimeout(async () => {
       setMembersLoading(true);
@@ -279,78 +301,55 @@ export default function SpeedOrder() {
     try {
       await request("/api/speed-order/pins", { method: "PUT", body: JSON.stringify({ pins }) });
       edit(null);
-      await loadTopNine();
+      await loadTopTwelve();
     } catch (error) {
-      setEditError(error instanceof Error ? error.message : "Could not save Speed 9.");
+      setEditError(error instanceof Error ? error.message : "Could not save Top Sellers.");
     } finally { setSaving(false); }
   }
 
   if (success) return <section className="mx-auto max-w-lg py-8" data-testid="speed-order-success"><div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-6 text-center"><CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" /><h1 className="mt-3 text-2xl font-bold">Order complete</h1><p className="mt-2">Order #{success.orderId} · ${success.total.toFixed(2)}</p><p className="text-sm text-muted-foreground">Change due: ${success.change.toFixed(2)}</p><Button className="mt-5 w-full min-h-12" onClick={() => setSuccess(null)}>Start another Speed Order</Button></div></section>;
 
   return <section className="mx-auto max-w-7xl space-y-5" data-testid="speed-order-screen">
-    <header className="overflow-hidden rounded-3xl border bg-gradient-to-br from-primary/15 via-card to-amber-500/10 p-5 shadow-sm sm:p-7">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div className="flex items-center gap-4"><div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary text-primary-foreground shadow-lg"><Zap className="h-7 w-7" /></div><div><p className="text-xs font-bold uppercase tracking-[0.2em] text-primary">MyOrder register</p><h1 className="mt-1 text-3xl font-black tracking-tight sm:text-4xl">Speed Order</h1><p className="mt-1 text-sm text-muted-foreground">Select a customer and add items from Speed 9.</p></div></div>
-        <a href="/staff/orders" className="inline-flex min-h-12 items-center gap-2 rounded-xl border bg-background px-4 text-sm font-bold shadow-sm transition-colors hover:bg-muted"><ClipboardList className="h-5 w-5" />Orders</a>
-      </div>
-      <div className="mt-5 flex flex-wrap gap-2 text-xs font-semibold text-muted-foreground"><span className="rounded-full border bg-background/80 px-3 py-1">Quick register</span><span className="rounded-full border bg-background/80 px-3 py-1">{itemCount} item{itemCount === 1 ? "" : "s"} in register</span>{selectedMember && <span className="rounded-full border bg-background/80 px-3 py-1">Customer: {selectedMember.name}</span>}</div>
+    <header className="flex flex-wrap items-center justify-between gap-3 border-b pb-3">
+      <h1 className="text-xl font-bold">Speed Order</h1>
+      <nav aria-label="Register navigation" className="flex flex-wrap gap-2">
+        <Button asChild variant="outline"><a href="/staff">Shift Info</a></Button>
+        <Button asChild variant="outline"><a href="/staff/orders">Orders</a></Button>
+        <Button asChild variant="outline"><a href="/csr-settings">CSR Settings</a></Button>
+      </nav>
     </header>
-    <div className="rounded-2xl border bg-card p-4 shadow-sm"><div className="flex items-center gap-2"><UserRound className="h-5 w-5 text-primary" /><label className="text-base font-bold" htmlFor="member-search">Customer</label><span className="text-xs text-muted-foreground">Start here</span></div><div className="relative mt-3"><Search className="absolute left-3 top-3 h-5 w-5 text-muted-foreground" /><Input id="member-search" disabled={busy !== null} className="h-12 pl-10 text-base" value={memberQuery} onChange={event => { setMemberQuery(event.target.value); setSelectedMember(null); }} placeholder="Search name or email" /></div>
-      <Button type="button" variant="outline" className="mt-3 min-h-11 font-bold" disabled={busy !== null}
-        onClick={() => void selectGuest()}>Guest</Button>
-      {selectedMember ? <div className="mt-2 rounded-lg bg-primary/10 p-3 font-medium">{selectedMember.name}</div> : <div className="mt-2 max-h-44 overflow-y-auto rounded-lg border">{membersLoading ? <p className="p-3 text-sm text-muted-foreground">Loading members…</p> : members.length ? members.map(member => <button type="button" key={member.id} disabled={busy !== null} onClick={() => { setSelectedMember(member); setMemberQuery(member.name); }} className="block min-h-11 w-full border-b px-3 py-2 text-left text-sm last:border-0 hover:bg-muted">{member.name}</button>) : <p className="p-3 text-sm text-muted-foreground">No eligible members found.</p>}</div>}</div>
-    <div className="rounded-2xl border bg-card p-4 shadow-sm sm:p-5">
-      <div className="mb-3 flex items-center justify-between">
-        <div><h2 className="text-lg font-bold">Speed 9</h2>
-          <p className="text-xs text-muted-foreground">Tap a name to add one.</p></div>
-        <div className="flex gap-1">
-          {canPin && <Button variant="outline" disabled={!!busy || saving || loading || !!itemCount || !!loadError}
-            onClick={() => edit(editSlot === null ? 0 : null)}>{editSlot === null ? "Edit Speed 9" : "Done"}</Button>}
-          <Button size="icon" variant="ghost" aria-label="Refresh Speed 9" disabled={loading || saving || !!itemCount || editSlot !== null}
-            onClick={() => void loadTopNine()}><RefreshCw className={loading ? "animate-spin" : ""} /></Button>
-        </div>
-      </div>
-      {loading ? <p role="status">Loading Speed 9…</p> : loadError ? <p role="alert">{loadError}</p>
-        : canPin && editSlot !== null ? (
-        <fieldset disabled={saving} className="space-y-3">
-          <label className="block text-sm font-medium">Register position
-            <select className="mt-1 block min-h-11 w-full rounded-lg border bg-background px-3" value={editSlot}
-              onChange={e => edit(Number(e.target.value))}>
-              {slots.map(s => <option key={s.slot} value={s.slot}>{s.slot + 1}. {s.name ?? "Empty"} · {s.source === "pin" ? "Pinned" : "Automatic"}</option>)}
-            </select>
-          </label>
-          <label className="block text-sm font-medium">Find a replacement by name or SKU
-            <Input value={term} maxLength={80} placeholder="Type at least two characters" onChange={e => setTerm(e.target.value)} />
-          </label>
-          {lookup.length >= 2 && (matches.isError ? <p role="alert">Search unavailable. Try again.</p>
-            : matches.isFetching ? <p role="status">Searching…</p>
-            : matches.data?.items.length ? matches.data.items.slice(0, 5).map(item =>
-              <button key={item.id} type="button" className="block min-h-11 w-full rounded-lg border px-3 text-left disabled:opacity-50"
-                disabled={slots.some(s => s.source === "pin" && s.catalogItemId === item.id)}
-                onClick={() => void saveSlot(item.id)}>Pin {item.name} · ${item.price.toFixed(2)}</button>)
-            : <p>No matching items.</p>)}
-          {slots.some(s => s.slot === editSlot && s.source === "pin") &&
-            <Button variant="outline" onClick={() => void saveSlot(null)}>Use automatic ranking</Button>}
-          {editError && <p role="alert">{editError}</p>}
-        </fieldset>
-      ) : (
-        <ol aria-label="Speed 9" className="divide-y">
-          {slots.slice(0, 9).map(({ slot, catalogItemId: id, name, price }) =>
-            <li key={slot} className="flex min-h-12 items-center gap-2 py-1">
-              <span className="w-5 text-center text-xs tabular-nums text-muted-foreground">{slot + 1}</span>
-              {id === null ? <span className="text-sm text-muted-foreground">Empty</span> : <>
-                <button type="button" disabled={!!busy} onClick={() => changeQuantity(id, 1)}
-                  className="flex min-h-11 min-w-0 flex-1 items-center justify-between gap-2 text-left text-sm font-semibold">
-                  <span className="break-words">{name}</span><span className="tabular-nums">${price?.toFixed(2)}</span>
-                </button>
-                <Button size="icon" variant="outline" disabled={!!busy || !quantities[id]} aria-label={`Remove ${name}`} onClick={() => changeQuantity(id, -1)}><Minus /></Button>
-                <span className="w-6 text-center font-bold tabular-nums">{quantities[id] ?? 0}</span>
-                <Button size="icon" variant="outline" disabled={!!busy || quantities[id] >= 99} aria-label={`Add ${name}`} onClick={() => changeQuantity(id, 1)}><Plus /></Button>
-              </>}
-            </li>)}
-        </ol>
-      )}
-    </div>
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(18rem,1fr)_minmax(0,2fr)]">
+      <div className="space-y-3 lg:col-start-1 lg:row-start-1">
+    <div className="rounded-2xl border bg-card p-4 shadow-sm"><div className="flex items-center gap-2"><UserRound className="h-5 w-5 text-primary" /><label className="text-base font-bold" htmlFor="member-search">Customer</label><span className="text-xs text-muted-foreground">Start here</span></div><div className="mt-3 flex items-center gap-2"><div className="relative min-w-0 flex-1"><Search className="absolute left-3 top-3 h-5 w-5 text-muted-foreground" /><Input id="member-search" disabled={busy !== null} className="h-12 pl-10 text-base" value={memberQuery} onChange={event => { setMemberQuery(event.target.value); setSelectedMember(null); invalidateReview(); }} placeholder="Search name or email" /></div>
+      <Button type="button" variant="outline" className="h-12 shrink-0 font-bold" disabled={busy !== null}
+        onClick={() => void selectGuest()}>Guest</Button></div>
+      {selectedMember ? <div className="mt-2 rounded-lg bg-primary/10 p-3 font-medium">{selectedMember.name}</div> : <div className="mt-2 max-h-44 overflow-y-auto rounded-lg border">{membersLoading ? <p className="p-3 text-sm text-muted-foreground">Loading members…</p> : members.length ? members.map(member => <button type="button" key={member.id} disabled={busy !== null} onClick={() => { setSelectedMember(member); setMemberQuery(member.name); invalidateReview(); }} className="block min-h-11 w-full border-b px-3 py-2 text-left text-sm last:border-0 hover:bg-muted">{member.name}</button>) : <p className="p-3 text-sm text-muted-foreground">No eligible members found.</p>}</div>}</div>
+    <section aria-label="Current order" className="rounded-xl border bg-card p-3">
+      <h2 className="font-bold">Current order</h2>
+      {lines.length === 0 && <p className="mt-2 text-sm text-muted-foreground">Tap a product to add it.</p>}
+      <ul className="divide-y">
+        {lines.map(({ catalogItemId: id, quantity }) => {
+          const product = saleProducts[id];
+          if (!product) return null;
+          return (
+            <li key={id} className="space-y-2 py-2">
+              <div className="flex justify-between gap-2">
+                <span>{product.name}</span>
+                <span className="tabular-nums">${(product.price * quantity).toFixed(2)}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="outline" size="icon" disabled={!!busy} aria-label={`Remove one ${product.name}`} onClick={() => changeQuantity(id, -1)}><Minus /></Button>
+                <span className="tabular-nums">{quantity}</span>
+                <Button type="button" variant="outline" size="icon" disabled={!!busy || quantity >= 99} aria-label={`Add one ${product.name}`} onClick={() => changeQuantity(id, 1)}><Plus /></Button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {!quote && lines.length > 0 && <p className="mt-2 text-sm">
+        Estimated subtotal: ${lines.reduce((sum, line) => sum + (saleProducts[line.catalogItemId]?.price ?? 0) * line.quantity, 0).toFixed(2)}
+      </p>}
+    </section>
     {activeClosure && <p role="status" className="text-base font-semibold text-destructive">Pickup scheduling is paused while the store is closed.</p>}
     {!activeClosure && selectedMember && pickupLocations.length > 0 && (
       <fieldset disabled={busy !== null} className="grid gap-3 rounded-xl border bg-card p-4 sm:grid-cols-2">
@@ -376,18 +375,90 @@ export default function SpeedOrder() {
         </label>
       </fieldset>
     )}
-    <label className="block rounded-xl border bg-card p-4 text-sm font-semibold">
-      Payment method
-      <select className="mt-2 block w-full rounded-md border bg-background p-2" value={paymentMethod}
-        disabled={busy !== null} onChange={event => {
-          setPaymentMethod(event.target.value === "paypal" ? "paypal" : "cash");
-          invalidateReview();
-        }}>
-        <option value="cash">Cash</option>
-        <option value="paypal" disabled={!selectedMember || !!selectedMember.terms}>Card, Venmo, Apple Pay, Google Pay or PayPal</option>
-      </select>
-      {selectedMember?.terms && <span className="mt-2 block font-normal text-muted-foreground">Guest orders accept cash. Select a member for digital payment.</span>}
-    </label>
-    <div className="sticky bottom-20 z-20 rounded-xl border bg-card p-4 shadow-xl md:bottom-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2"><ShoppingBasket className="h-5 w-5" /><span className="font-semibold">{itemCount} item{itemCount === 1 ? "" : "s"}</span></div>{quote && <span className="text-xl font-bold">${quote.tenderDue.toFixed(2)}</span>}</div>{quote && <div className="mt-3 space-y-1 rounded-lg bg-muted p-3 text-sm"><div className="flex justify-between"><span>Merchandise</span><span>${quote.merchandiseSubtotal.toFixed(2)}</span></div><div className="flex justify-between"><span>Tax</span><span>${quote.customerTax.toFixed(2)}</span></div><div className="flex justify-between font-bold"><span>Server total</span><span>${quote.finalAmountDue.toFixed(2)}</span></div></div>}<label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" className="mt-1 h-4 w-4" checked={accepted} onChange={event => { setAccepted(event.target.checked); invalidateReview(); }} /><span>{selectedMember?.terms && <span className="mb-2 block whitespace-pre-wrap">{selectedMember.terms.text}</span>}{FINAL_SALE_TEXT}{selectedMember?.terms && " I confirm the guest accepted the customer terms."}</span></label>{actionError && <div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{actionError}</div>}{quote && pickupLocations.length > 0 && <div className="mt-3 text-xs text-muted-foreground">Pickup: {pickupLocations.find(location => location.locationId === pickupLocationId)?.locationName} · {pickupAt === "immediate" ? "as soon as available" : pickupLocations.flatMap(location => location.slots).find(slot => slot.at === pickupAt)?.label}</div>}<Button className="mt-3 min-h-12 w-full text-base" disabled={!selectedMember || !lines.length || !accepted || !pickupSelected || busy !== null} onClick={() => void (quote ? placeOrder() : reviewOrder())}>{busy ? "Working…" : quote ? (paymentMethod === "cash" ? "Place cash order" : "Create order & show payment QR") : "Review server total"}</Button></div>
+    <fieldset className="rounded-xl border bg-card p-3" disabled={busy !== null}>
+      <legend className="px-1 text-sm font-semibold">Payment</legend>
+      <div className="grid grid-cols-2 gap-2">
+        <Button type="button" variant={paymentMethod === "cash" ? "default" : "outline"}
+          aria-pressed={paymentMethod === "cash"} onClick={() => { setPaymentMethod("cash"); invalidateReview(); }}>Cash</Button>
+        <Button type="button" variant={paymentMethod === "paypal" ? "default" : "outline"}
+          aria-pressed={paymentMethod === "paypal"} disabled={!selectedMember || !!selectedMember.terms}
+          onClick={() => { setPaymentMethod("paypal"); invalidateReview(); }}>Digital</Button>
+      </div>
+      {paymentMethod === "paypal" && <p className="mt-2 text-sm text-muted-foreground">
+        Available card and wallet options appear on the customer's payment page.
+      </p>}
+      {selectedMember?.terms && <p className="mt-2 text-sm text-muted-foreground">
+        Guest orders accept cash. Select a member for digital payment.
+      </p>}
+    </fieldset>
+    <div className="rounded-xl border bg-card p-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2"><ShoppingBasket className="h-5 w-5" /><span className="font-semibold">{itemCount} item{itemCount === 1 ? "" : "s"}</span></div>{quote && <span className="text-xl font-bold">${quote.tenderDue.toFixed(2)}</span>}</div>{quote && <div className="mt-3 space-y-1 rounded-lg bg-muted p-3 text-sm"><div className="flex justify-between"><span>Merchandise</span><span>${quote.merchandiseSubtotal.toFixed(2)}</span></div><div className="flex justify-between"><span>Tax</span><span>${quote.customerTax.toFixed(2)}</span></div><div className="flex justify-between font-bold"><span>Server total</span><span>${quote.finalAmountDue.toFixed(2)}</span></div></div>}<label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" className="mt-1 h-4 w-4" checked={accepted} onChange={event => { setAccepted(event.target.checked); invalidateReview(); }} /><span>{selectedMember?.terms && <span className="mb-2 block whitespace-pre-wrap">{selectedMember.terms.text}</span>}{FINAL_SALE_TEXT}{selectedMember?.terms && " I confirm the guest accepted the customer terms."}</span></label>{actionError && <div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{actionError}</div>}{quote && pickupLocations.length > 0 && <div className="mt-3 text-xs text-muted-foreground">Pickup: {pickupLocations.find(location => location.locationId === pickupLocationId)?.locationName} · {pickupAt === "immediate" ? "as soon as available" : pickupLocations.flatMap(location => location.slots).find(slot => slot.at === pickupAt)?.label}</div>}<Button className="mt-3 min-h-12 w-full text-base" disabled={!selectedMember || !lines.length || !accepted || !pickupSelected || busy !== null} onClick={() => void (quote ? placeOrder() : reviewOrder())}>{busy ? "Working…" : quote ? (paymentMethod === "cash" ? "Place cash order" : "Create order & show payment QR") : "Review server total"}</Button></div>
+      </div>
+    <section aria-label="Products" className="min-w-0 rounded-xl border bg-card p-4 lg:col-start-2 lg:row-start-1">
+      <div aria-label="Product categories" className="mb-4 flex flex-wrap gap-2">
+        <Button type="button" variant={category === null ? "default" : "outline"} aria-pressed={category === null}
+          onClick={() => { edit(null); setCategory(null); }}>Top Sellers</Button>
+        {categories.data?.categories.map(name => (
+          <Button key={name} type="button" variant={category === name ? "default" : "outline"} aria-pressed={category === name}
+            onClick={() => { edit(null); setCategory(name); }}>{name}</Button>
+        ))}
+      </div>
+      {categories.isError && <p role="alert">Categories could not be loaded.</p>}
+      <div className="mb-3 flex items-center justify-between">
+        <div><h2 className="text-lg font-bold">{category ?? "Top Sellers"}</h2></div>
+        <div className="flex gap-1">
+          {category === null && canPin && <Button variant="outline" disabled={!!busy || saving || loading || !!itemCount || !!loadError}
+            onClick={() => edit(editSlot === null ? 0 : null)}>{editSlot === null ? "Edit Top Sellers" : "Done"}</Button>}
+          {category === null && <Button size="icon" variant="ghost" aria-label="Refresh Top Sellers" disabled={loading || saving || !!itemCount || editSlot !== null}
+            onClick={() => void loadTopTwelve()}><RefreshCw className={loading ? "animate-spin" : ""} /></Button>}
+        </div>
+      </div>
+      {(category === null ? loading : categoryItems.isPending) ? <p role="status">Loading products…</p>
+        : (category === null ? loadError : categoryItems.isError) ? <p role="alert">Products could not be loaded.</p>
+        : canPin && editSlot !== null ? (
+        <fieldset disabled={saving} className="space-y-3">
+          <label className="block text-sm font-medium">Register position
+            <select className="mt-1 block min-h-11 w-full rounded-lg border bg-background px-3" value={editSlot}
+              onChange={e => edit(Number(e.target.value))}>
+              {slots.map(s => <option key={s.slot} value={s.slot}>{s.slot + 1}. {s.name ?? "Empty"} · {s.source === "pin" ? "Pinned" : "Automatic"}</option>)}
+            </select>
+          </label>
+          <label className="block text-sm font-medium">Find a replacement by name or SKU
+            <Input value={term} maxLength={80} placeholder="Type at least two characters" onChange={e => setTerm(e.target.value)} />
+          </label>
+          {lookup.length >= 2 && (matches.isError ? <p role="alert">Search unavailable. Try again.</p>
+            : matches.isFetching ? <p role="status">Searching…</p>
+            : matches.data?.items.length ? matches.data.items.slice(0, 5).map(item =>
+              <button key={item.id} type="button" className="block min-h-11 w-full rounded-lg border px-3 text-left disabled:opacity-50"
+                disabled={slots.some(s => s.source === "pin" && s.catalogItemId === item.id)}
+                onClick={() => void saveSlot(item.id)}>Pin {item.name} · ${item.price.toFixed(2)}</button>)
+            : <p>No matching items.</p>)}
+          {slots.some(s => s.slot === editSlot && s.source === "pin") &&
+            <Button variant="outline" onClick={() => void saveSlot(null)}>Use automatic ranking</Button>}
+          {editError && <p role="alert">{editError}</p>}
+        </fieldset>
+      ) : (
+        <>
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+            {products.map(product => (
+              <button key={product.id} type="button" disabled={!!busy || quantities[product.id] >= 99}
+                onClick={() => {
+                  setSaleProducts(current => ({ ...current, [product.id]: product }));
+                  changeQuantity(product.id, 1);
+                }}
+                className="flex min-h-20 touch-manipulation flex-col justify-between gap-2 rounded-xl border bg-primary/10 p-3 text-left font-semibold hover:bg-primary/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50">
+                <span className="break-words">{product.name}</span>
+                <span className="text-sm tabular-nums">${product.price.toFixed(2)}</span>
+              </button>
+            ))}
+          </div>
+          {!products.length && <p>No products available.</p>}
+          {category !== null && categoryItems.hasNextPage && (
+            <Button type="button" variant="outline" className="mt-3" disabled={categoryItems.isFetchingNextPage}
+              onClick={() => void categoryItems.fetchNextPage()}>Load more products</Button>
+          )}
+        </>
+      )}
+    </section>
+    </div>
   </section>;
 }
