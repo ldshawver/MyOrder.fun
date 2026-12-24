@@ -791,7 +791,7 @@ export function decryptProductionPayPalSettings(ciphertext, rawKey) {
   }
 }
 
-export function assertProductionPayPalReadiness(records) {
+export function assertProductionPayPalConfiguration(records) {
   if (!Array.isArray(records) || records.length === 0)
     throw new Error("Production PayPal readiness has no configured tenant");
   const tenantIds = new Set();
@@ -801,8 +801,6 @@ export function assertProductionPayPalReadiness(records) {
     tenantIds.add(record.tenantId);
     if (record.paypalEnabled !== true)
       throw new Error("Production PayPal configuration is not enabled for its tenant");
-    if (record.connectionReady !== true)
-      throw new Error("Production PayPal requires a successful live connection test after its latest configuration change and within 24 hours");
     const config = record.config;
     const keys = config && typeof config === "object" && !Array.isArray(config)
       ? Object.keys(config).sort()
@@ -817,6 +815,70 @@ export function assertProductionPayPalReadiness(records) {
     }
   }
   return true;
+}
+
+export function assertProductionPayPalReadiness(records) {
+  assertProductionPayPalConfiguration(records);
+  if (records.some(record => record.connectionReady !== true))
+    throw new Error("Production PayPal requires a successful live connection test after its latest configuration change and within 24 hours");
+  return true;
+}
+
+/** Auth-only provider proof, equivalent to the administrator's Test Connection.
+ * Never exposes the access token, credentials, or untrusted provider response.
+ */
+export async function verifyLivePayPalToken(config, fetchImpl = fetch) {
+  try {
+    const auth = Buffer.from(`${config.clientId}:${config.clientSecret}`).toString("base64");
+    const response = await fetchImpl("https://api-m.paypal.com/v1/oauth2/token", {
+      method: "POST",
+      headers: { Authorization: `Basic ${auth}`, "Content-Type": "application/x-www-form-urlencoded" },
+      body: "grant_type=client_credentials",
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok || !response.body) throw new Error("invalid response");
+    const chunks = [];
+    let length = 0;
+    for await (const chunk of response.body) {
+      length += chunk.byteLength;
+      if (length > 65536) throw new Error("response too large");
+      chunks.push(chunk);
+    }
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (typeof body?.access_token !== "string" || !body.access_token.trim()
+      || (body.expires_in !== undefined && (!Number.isInteger(body.expires_in) || body.expires_in <= 0 || body.expires_in > 86400)))
+      throw new Error("invalid token");
+  } catch {
+    throw new Error("Production PayPal live connection test failed");
+  }
+}
+
+/** A fresh provider test can replace an expired UI test only for the exact
+ * unchanged tenant configuration. All other readiness gates remain strict.
+ */
+export async function verifyFreshProductionPayPalReadiness(records, reload, fetchImpl = fetch) {
+  assertProductionPayPalConfiguration(records);
+  const stale = records.filter(record => record.connectionReady !== true);
+  for (const record of stale) await verifyLivePayPalToken(record.config, fetchImpl);
+  if (stale.length) {
+    const current = await reload();
+    assertProductionPayPalConfiguration(current);
+    if (records.length !== current.length || records.some((record, index) => {
+      const next = current[index];
+      return record.tenantId !== next.tenantId || record.paypalEnabled !== next.paypalEnabled
+        || record.ciphertext !== next.ciphertext || record.configurationChangedAt !== next.configurationChangedAt
+        || JSON.stringify(record.config) !== JSON.stringify(next.config);
+    })) throw new Error("Production PayPal configuration changed during live connection test");
+    const testedIds = new Set(stale.map(record => record.tenantId));
+    assertProductionPayPalReadiness(current.map(record => ({
+      ...record,
+      connectionReady: record.connectionReady === true || testedIds.has(record.tenantId),
+    })));
+    return stale.map(record => record.tenantId);
+  }
+  assertProductionPayPalReadiness(records);
+  return [];
 }
 
 export function assertPublicCatalogSmokePayload(payload, expectedTotal) {
@@ -1326,7 +1388,7 @@ function stopAndVerifyWriters(compose, containerBaseline) {
     );
 }
 
-function verifyProductionPayPalReadiness(compose) {
+async function verifyProductionPayPalReadiness(compose) {
   const apiEnvironment = compose.config.services.api.environment;
   if (apiEnvironment.PAYMENT_MODE !== "disabled" || [
     apiEnvironment.PAYPAL_ENVIRONMENT,
@@ -1335,41 +1397,48 @@ function verifyProductionPayPalReadiness(compose) {
     apiEnvironment.PAYPAL_WEBHOOK_ID,
   ].some(value => String(value ?? "").trim() !== ""))
     throw new Error("Production PayPal deployment-secret configuration is not disabled");
-  const raw = query(
-    compose,
-    `SELECT COALESCE(jsonb_agg(jsonb_build_object(
-      'tenantId', settings.tenant_id,
-      'paypalEnabled', 'paypal' = ANY(COALESCE(settings.enabled_processors, '{}'::text[])),
-      'ciphertext', settings.merchant_processor_config::jsonb->>'paypalRuntimeCiphertext',
-      'connectionReady', EXISTS (
-        SELECT 1 FROM audit_logs tested
-        WHERE tested.tenant_id = settings.tenant_id
-          AND tested.action = 'settings.paypal.connection_tested'
-          AND tested.metadata->>'environment' = 'live'
-          AND tested.metadata->>'connected' = 'true'
-          AND tested.created_at >= NOW() - INTERVAL '24 hours'
-          AND tested.created_at >= (
-            SELECT MAX(changed.created_at) FROM audit_logs changed
-            WHERE changed.tenant_id = settings.tenant_id
-              AND changed.action = 'settings.paypal.configuration_changed'
-          )
-      )
-    ) ORDER BY settings.tenant_id), '[]'::jsonb)::text
-    FROM admin_settings settings
-    WHERE 'paypal' = ANY(COALESCE(settings.enabled_processors, '{}'::text[]))
-       OR (settings.merchant_processor_config IS NOT NULL
-         AND settings.merchant_processor_config::jsonb ? 'paypalRuntimeCiphertext')`,
-  );
-  let records;
-  try { records = JSON.parse(raw); }
-  catch { throw new Error("Production PayPal readiness query returned invalid evidence"); }
-  const readiness = records.map(record => ({
-    tenantId: record?.tenantId,
-    paypalEnabled: record?.paypalEnabled,
-    connectionReady: record?.connectionReady,
-    config: decryptProductionPayPalSettings(record?.ciphertext, apiEnvironment.SETTINGS_ENC_KEY),
-  }));
-  assertProductionPayPalReadiness(readiness);
+  const readReadiness = () => {
+    const raw = query(
+      compose,
+      `SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'tenantId', settings.tenant_id,
+        'paypalEnabled', 'paypal' = ANY(COALESCE(settings.enabled_processors, '{}'::text[])),
+        'ciphertext', settings.merchant_processor_config::jsonb->>'paypalRuntimeCiphertext',
+        'configurationChangedAt', (SELECT MAX(changed.created_at) FROM audit_logs changed WHERE changed.tenant_id = settings.tenant_id AND changed.action = 'settings.paypal.configuration_changed'),
+        'connectionReady', EXISTS (
+          SELECT 1 FROM audit_logs tested
+          WHERE tested.tenant_id = settings.tenant_id
+            AND tested.action = 'settings.paypal.connection_tested'
+            AND tested.metadata->>'environment' = 'live'
+            AND tested.metadata->>'connected' = 'true'
+            AND tested.created_at >= NOW() - INTERVAL '24 hours'
+            AND tested.created_at >= (
+              SELECT MAX(changed.created_at) FROM audit_logs changed
+              WHERE changed.tenant_id = settings.tenant_id
+                AND changed.action = 'settings.paypal.configuration_changed'
+            )
+        )
+      ) ORDER BY settings.tenant_id), '[]'::jsonb)::text
+      FROM admin_settings settings
+      WHERE 'paypal' = ANY(COALESCE(settings.enabled_processors, '{}'::text[]))
+         OR (settings.merchant_processor_config IS NOT NULL
+           AND settings.merchant_processor_config::jsonb ? 'paypalRuntimeCiphertext')`,
+    );
+    let records;
+    try { records = JSON.parse(raw); }
+    catch { throw new Error("Production PayPal readiness query returned invalid evidence"); }
+    return records.map(record => ({
+      tenantId: record?.tenantId,
+      ciphertext: record?.ciphertext,
+      configurationChangedAt: record?.configurationChangedAt,
+      paypalEnabled: record?.paypalEnabled,
+      connectionReady: record?.connectionReady,
+      config: decryptProductionPayPalSettings(record?.ciphertext, apiEnvironment.SETTINGS_ENC_KEY),
+    }));
+  };
+  const tested = await verifyFreshProductionPayPalReadiness(readReadiness(), readReadiness);
+  for (const tenantId of tested)
+    console.log(`Production PayPal live connection test passed tenant=${tenantId} source=guarded-release-controller`);
 }
 
 function printAssetPreservationFailure(check) {
@@ -2567,7 +2636,7 @@ async function main() {
     "verify-release-images": async () => verifyApprovedReleaseImages(),
     validate: async () => {
       compose = validateComposeRuntimeConfig(releaseRoot, envFile, overlayFile);
-      verifyProductionPayPalReadiness(compose);
+      await verifyProductionPayPalReadiness(compose);
       containerBaseline = verifyWriterSet(compose);
     },
     "validate-lineage": async () => {

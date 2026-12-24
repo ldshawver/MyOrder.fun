@@ -36,6 +36,7 @@ import {
   classifyMigrationLineage,
   assertKnownNonWriterService,
   assertProductionPayPalReadiness,
+  verifyFreshProductionPayPalReadiness,
   decryptProductionPayPalSettings,
   assertPublicCatalogSmokePayload,
   assertPlatformSmokeDocument,
@@ -1426,6 +1427,35 @@ test("production PayPal readiness accepts only audited, decryptable live tenant 
   assert.throws(() => assertProductionPayPalReadiness([{ ...ready[0], config: { ...config, environment: "sandbox" } }]), /live configuration/);
   assert.throws(() => assertProductionPayPalReadiness([{ ...ready[0], config: { ...config, extra: true } }]), /schema/);
   assert.throws(() => assertProductionPayPalReadiness([{ ...ready[0], config: { ...config, webhookId: "" } }]), /webhookId/);
+});
+
+test("expired PayPal UI evidence requires an actual bounded live OAuth test; never a charge", async () => {
+  const config = { version: 1, enabled: true, environment: "live", clientId: "live-client", clientSecret: "live-secret", webhookId: "live-webhook" };
+  const ready = { tenantId: 1, paypalEnabled: true, connectionReady: true, config, ciphertext: "fixture", configurationChangedAt: "2026-12-22" };
+  const stale = { ...ready, connectionReady: false };
+  const calls = [];
+  const provider = async (url, init) => {
+    calls.push({ url, init });
+    return new Response(JSON.stringify({ access_token: "synthetic-token", expires_in: 300 }));
+  };
+  assert.deepEqual(await verifyFreshProductionPayPalReadiness([ready], () => { throw Error("unexpected reload"); }, provider), []);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await verifyFreshProductionPayPalReadiness([stale], () => [stale], provider), [1]);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, "https://api-m.paypal.com/v1/oauth2/token");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[0].init.body, "grant_type=client_credentials");
+  assert.equal(calls[0].init.redirect, "error");
+  assert.equal(calls[0].init.headers.Authorization, "Basic " + Buffer.from("live-client:live-secret").toString("base64"));
+  assert.equal(stale.connectionReady, false);
+  await assert.rejects(verifyFreshProductionPayPalReadiness([stale], () => [stale], async () => new Response("sensitive", { status: 401 })), /^Error: Production PayPal live connection test failed$/);
+  await assert.rejects(verifyFreshProductionPayPalReadiness([stale], () => [stale], async () => { throw Error("sensitive"); }), /^Error: Production PayPal live connection test failed$/);
+  await assert.rejects(verifyFreshProductionPayPalReadiness([stale], () => [stale], async () => new Response("{}")), /connection test failed/);
+  await assert.rejects(verifyFreshProductionPayPalReadiness([stale], () => [stale], async () => new Response("x".repeat(65537))), /connection test failed/);
+  await assert.rejects(verifyFreshProductionPayPalReadiness([stale], () => [{ ...stale, configurationChangedAt: "2026-12-23" }], provider), /configuration changed/);
+  await assert.rejects(verifyFreshProductionPayPalReadiness([stale], () => [{ ...stale, ciphertext: "changed" }], provider), /configuration changed/);
+  await assert.rejects(verifyFreshProductionPayPalReadiness([{ ...stale, config: { ...config, environment: "sandbox" } }], () => [stale], () => { throw Error("must not call provider"); }), /live configuration/);
+  await assert.rejects(verifyFreshProductionPayPalReadiness([stale, { ...stale, tenantId: 2 }], () => [stale], provider), /configuration changed/);
 });
 
 test("approved P0 patch identity and rerun semantics are verified without changing the Drizzle ledger", () => {
