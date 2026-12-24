@@ -168,6 +168,22 @@ describe("combined production session gates", () => {
     expect(host.textContent).toContain("Private screen");
     expect(mocks.signOut).not.toHaveBeenCalled();
   });
+  it("retries the initial staff claim with a fresh credential before reading the profile", async () => {
+    let claims = 0;
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/staff-session/claim") {
+        claims += 1;
+        return new Response("{}", { status: claims === 1 ? 401 : 200 });
+      }
+      if (url === "/api/users/me") return new Response("{}", { status: 200 });
+      throw new Error("Unexpected request");
+    });
+    await renderBoth();
+    expect(fetchMock.mock.calls.map(c => c[0])).toEqual(["/api/staff-session/claim", "/api/staff-session/claim", "/api/users/me"]);
+    expect(mocks.auth.getToken).toHaveBeenCalledWith({ skipCache: true });
+    expect(host.textContent).toContain("Private screen");
+    expect(mocks.signOut).not.toHaveBeenCalled();
+  });
   it("retains authentication for an approved customer whose staff lock is not required", async () => {
     fetchMock.mockImplementation(async (url: string) => new Response(url === "/api/staff-session/claim"
       ? JSON.stringify({ required: false }) : "{}", { status: 200 }));
@@ -178,7 +194,7 @@ describe("combined production session gates", () => {
   it("does not expose private content or request a profile after a denied staff claim", async () => {
     fetchMock.mockResolvedValue(new Response("{}", { status: 401 }));
     await renderBoth();
-    expect(fetchMock.mock.calls.map(c => c[0])).toEqual(["/api/staff-session/claim"]);
+    expect(fetchMock.mock.calls.map(c => c[0])).toEqual(["/api/staff-session/claim", "/api/staff-session/claim"]);
     expect(host.textContent).not.toContain("Private screen");
     expect(mocks.signOut).toHaveBeenCalledTimes(1);
   });
