@@ -1,7 +1,9 @@
+import { z } from "zod/v4";
+import { isShiftOrderRoutable } from "../lib/orderRouting";
 import { speedOrderGuestClerkId } from "../lib/speedOrderGuest";
 import { Router, type IRouter } from "express";
-import { and, asc, eq, gt, ilike, inArray, or, sql } from "drizzle-orm";
-import { adminSettingsTable, catalogItemsTable, db, tenantsTable, usersTable } from "@workspace/db";
+import { and, asc, desc, eq, gt, ilike, inArray, or, sql } from "drizzle-orm";
+import { adminSettingsTable, auditLogsTable, catalogItemsTable, csrBoxesTable, db, inventoryLocationsTable, labTechShiftsTable, tenantsTable, usersTable } from "@workspace/db";
 import { requireAuth, loadDbUser, requireDbUser, requireApproved, writeAuditLog } from "../lib/auth";
 import { publicCatalogEligibility } from "../lib/catalogEligibility";
 import { logger } from "../lib/logger";
@@ -51,6 +53,78 @@ async function paidUnitRankings(tenantId: number): Promise<RankedSale[]> {
 }
 
 router.use("/speed-order", requireAuth, loadDbUser, requireDbUser, requireApproved, requireTenantContext);
+
+const NoSaleRequest = z.strictObject({ requestId: z.uuid() });
+const NO_SALE_CLAIM = "NO_SALE_DRAWER_CLAIMED";
+
+router.post("/speed-order/no-sale", requirePermission("speed_order.use"), async (req, res): Promise<void> => {
+  const parsed = NoSaleRequest.safeParse(req.body);
+  if (!parsed.success || !req.is("application/json") || !req.get("Authorization")?.startsWith("Bearer ")
+    || req.get("Sec-Fetch-Site") === "cross-site") {
+    res.status(400).json({ error: "Invalid No Sale request" });
+    return;
+  }
+
+  const actor = req.dbUser!;
+  const tenantId = req.authorizedTenantId!;
+  const { requestId } = parsed.data;
+  const { cashRegisterUsesDrawer, drawerPrinter, pulseRegisterDrawer } = await import("../lib/printService");
+  const result = await db.transaction(async tx => {
+    const shifts = await tx.select().from(labTechShiftsTable).where(and(
+      eq(labTechShiftsTable.tenantId, tenantId), eq(labTechShiftsTable.techId, actor.id),
+      eq(labTechShiftsTable.status, "active"),
+    )).orderBy(asc(labTechShiftsTable.id)).limit(2).for("update");
+    const [shift] = shifts;
+    if (shifts.length !== 1 || !shift?.boxAssignmentId || !isShiftOrderRoutable({ ...shift, expectedTenantId: tenantId })) {
+      return { error: "No Sale requires one active shift with an assigned register." } as const;
+    }
+
+    const [register] = await tx.select({ id: csrBoxesTable.id }).from(csrBoxesTable).where(and(
+      eq(csrBoxesTable.tenantId, tenantId), eq(csrBoxesTable.slug, shift.boxAssignmentId), eq(csrBoxesTable.isActive, true),
+    )).limit(1).for("update");
+    if (!register) return { error: "The assigned register is unavailable." } as const;
+
+    const [prior] = await tx.select({ id: auditLogsTable.id }).from(auditLogsTable).where(and(
+      eq(auditLogsTable.tenantId, tenantId), eq(auditLogsTable.action, NO_SALE_CLAIM),
+      or(
+        and(eq(auditLogsTable.actorId, actor.id), eq(auditLogsTable.resourceId, requestId)),
+        and(sql`${auditLogsTable.metadata}->>'registerId' = ${String(register.id)}`,
+          sql`${auditLogsTable.createdAt} > now() - interval '15 seconds'`),
+      ),
+    )).orderBy(desc(auditLogsTable.id)).limit(1);
+    if (prior) return { error: "A drawer request was already recorded. Check the drawer before trying again." } as const;
+
+    const locations = await tx.select({ id: inventoryLocationsTable.id }).from(inventoryLocationsTable).where(and(
+      eq(inventoryLocationsTable.tenantId, tenantId), eq(inventoryLocationsTable.csrBoxId, register.id),
+      eq(inventoryLocationsTable.isActive, true),
+    )).limit(2);
+    if (locations.length !== 1) return { error: "The register needs one active location with a drawer route." } as const;
+
+    const storage = (shift.setupJson as { cashStorage?: string } | null)?.cashStorage;
+    const [settings] = storage == null ? await tx.select({ locations: adminSettingsTable.shiftLocationOptions })
+      .from(adminSettingsTable).where(eq(adminSettingsTable.tenantId, tenantId)).limit(1) : [];
+    const enabled = storage == null ? cashRegisterUsesDrawer(settings?.locations, shift.boxAssignmentId) : storage === "drawer";
+    const printer = enabled ? await drawerPrinter(tenantId, locations[0]!.id, shift.id, { requireRegisterLocation: true }) : null;
+    if (!printer) return { error: "No enabled drawer is assigned to this register." } as const;
+
+    const [claim] = await tx.insert(auditLogsTable).values({
+      tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role,
+      action: NO_SALE_CLAIM, resourceType: "register_no_sale", resourceId: requestId,
+      metadata: { registerId: register.id, shiftId: shift.id, printerId: printer.id }, ipAddress: req.ip ?? null,
+    }).returning({ id: auditLogsTable.id });
+    if (!claim) throw new Error("No Sale drawer claim was not recorded");
+    return { printer, claimId: claim.id } as const;
+  });
+
+  if ("error" in result) { res.status(409).json({ error: result.error }); return; }
+  const sent = await pulseRegisterDrawer(result.printer, result.claimId).catch(() => false);
+  await writeAuditLog({
+    tenantId, actorId: actor.id, actorEmail: actor.email, actorRole: actor.role,
+    action: sent ? "NO_SALE_DRAWER_SENT" : "NO_SALE_DRAWER_UNCERTAIN", resourceType: "register_no_sale",
+    resourceId: requestId, metadata: { claimId: result.claimId }, ipAddress: req.ip,
+  });
+  res.status(sent ? 200 : 502).json(sent ? { sent: true } : { error: "Drawer result unknown. Check the drawer before trying again." });
+});
 
 router.get(["/speed-order/top-nine", "/speed-order/top-twelve"], requirePermission("speed_order.use"), async (req, res): Promise<void> => {
   const tenantId = req.authorizedTenantId!;

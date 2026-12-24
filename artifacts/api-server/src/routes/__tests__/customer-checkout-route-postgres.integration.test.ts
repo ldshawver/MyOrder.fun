@@ -422,6 +422,41 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect(allowed.status,allowed.text).toBe(201);
   });
 
+  it("opens the configured staff drawer once without creating an order or cash entry", async () => {
+    const { pool } = dbModule;
+    const printing = await import("../../lib/printService");
+    const route = vi.spyOn(printing, "drawerPrinter").mockResolvedValue({ id: 42 } as never);
+    const pulse = vi.spyOn(printing, "pulseRegisterDrawer").mockResolvedValue(true);
+    const [original] = (await pool.query("SELECT setup_json FROM lab_tech_shifts WHERE id=$1", [cashierShiftId])).rows;
+    const counts = () => pool.query(`
+      SELECT (SELECT COUNT(*) FROM orders WHERE tenant_id=$1) AS orders,
+        (SELECT COUNT(*) FROM cash_ledger_entries WHERE tenant_id=$1) AS cash,
+        (SELECT COUNT(*) FROM print_jobs WHERE tenant_id=$1) AS print
+    `, [tenantId]);
+    const path = "/api/speed-order/no-sale";
+    const requestId = crypto.randomUUID();
+    try {
+      const before = await counts();
+      const denied = await as("legacyCustomer").post(path).set("Authorization", "Bearer fixture").send({ requestId });
+      expect(denied.status).toBe(403);
+      expect(pulse).not.toHaveBeenCalled();
+      await pool.query("UPDATE lab_tech_shifts SET setup_json=$2 WHERE id=$1", [cashierShiftId, { ...original.setup_json, cashStorage: "drawer" }]);
+      const sent = await as("cashier").post(path).set("Authorization", "Bearer fixture").send({ requestId });
+      expect(sent.status, sent.text).toBe(200);
+      expect(route).toHaveBeenCalledWith(tenantId, expect.any(Number), cashierShiftId, { requireRegisterLocation: true });
+      const replay = await as("cashier").post(path).set("Authorization", "Bearer fixture").send({ requestId });
+      expect(replay.status, replay.text).toBe(409);
+      expect(pulse).toHaveBeenCalledTimes(1);
+      expect((await counts()).rows).toEqual(before.rows);
+      const audit = await pool.query("SELECT action FROM audit_logs WHERE tenant_id=$1 AND resource_id=$2 ORDER BY id", [tenantId, requestId]);
+      expect(audit.rows.map(row => row.action)).toEqual(["NO_SALE_DRAWER_CLAIMED", "NO_SALE_DRAWER_SENT"]);
+    } finally {
+      await pool.query("UPDATE lab_tech_shifts SET setup_json=$2 WHERE id=$1", [cashierShiftId, original.setup_json]);
+      route.mockRestore();
+      pulse.mockRestore();
+    }
+  });
+
   it("lets a fully valid customer without approval provenance or Clerk org claims complete checkout", async () => {
     const disclaimer = await as("legacyCustomer").get("/api/customer/disclaimer");
     expect(disclaimer.status, disclaimer.text).toBe(200);
