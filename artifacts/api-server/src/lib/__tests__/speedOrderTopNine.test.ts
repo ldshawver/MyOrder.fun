@@ -1,17 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { defaultHasPermission } from "../roles";
-import { acceptSpeedOrderPins, parseSpeedOrderPins, selectHybridTopNine, speedOrderSellableItem, type SpeedOrderCatalogItem } from "../speedOrderTopNine";
+import { acceptSpeedOrderPins, parseSpeedOrderPins, selectHybridSpeedOrder, speedOrderSellableItem, type SpeedOrderCatalogItem } from "../speedOrderTopNine";
 
-const catalog: SpeedOrderCatalogItem[] = Array.from({ length: 10 }, (_, index) => ({ id: index + 1, name: `Item ${index + 1}`, price: index + 1, imageUrl: null }));
+const catalog: SpeedOrderCatalogItem[] = Array.from({ length: 13 }, (_, index) => ({ id: index + 1, name: `Item ${index + 1}`, price: index + 1, imageUrl: null }));
 
-describe("Speed Order Top Nine", () => {
+describe("Speed Order ranking", () => {
   it("fills unpinned slots by paid 30-day units without duplicates", () => {
     const ranked = catalog.map((item, index) => ({ catalogItemId: item.id, units: 20 - index }));
-    const slots = selectHybridTopNine({ ranked, pins: [{ slot: 2, catalogItemId: 10 }], catalog });
+    const slots = selectHybridSpeedOrder({ ranked, pins: [{ slot: 2, catalogItemId: 10 }], catalog }, 9);
     expect(slots).toHaveLength(9);
     expect(slots[2]).toMatchObject({ source: "pin", catalogItemId: 10 });
     expect(new Set(slots.map(slot => slot.catalogItemId)).size).toBe(9);
     expect(slots.filter(slot => slot.source === "rank").map(slot => slot.catalogItemId)).not.toContain(10);
+  });
+
+  it("adds three editable positions without moving earlier pins", () => {
+    const ranked = catalog.map(item => ({ catalogItemId: item.id, units: 20 - item.id }));
+    const pins = [{ slot: 2, catalogItemId: 13 }, { slot: 11, catalogItemId: 12 }];
+    expect(acceptSpeedOrderPins({ pins })).toEqual({ ok: true, pins });
+    const slots = selectHybridSpeedOrder({ ranked, pins, catalog }, 12);
+    expect(slots).toHaveLength(12);
+    expect(slots[2]).toMatchObject({ source: "pin", catalogItemId: 13 });
+    expect(slots[11]).toMatchObject({ source: "pin", catalogItemId: 12 });
+    expect(new Set(slots.map(slot => slot.catalogItemId)).size).toBe(12);
+    expect(acceptSpeedOrderPins({ pins: [{ slot: 12, catalogItemId: 1 }] }).ok).toBe(false);
   });
 
   it("rejects duplicate and malformed manager pins", () => {
