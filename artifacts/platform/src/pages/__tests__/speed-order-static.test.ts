@@ -73,6 +73,12 @@ describe("Speed Order staff screen", () => {
     expect(page).toContain('lg:overflow-y-auto');
   });
 
+  it("requires an explicit No Sale confirmation and keeps it out of the sale flow", () => {
+    expect(page).toContain("Open cash drawer?");
+    expect(page).toContain('request<{ sent: true }>("/api/speed-order/no-sale"');
+    expect(page).toContain('disabled={!!busy || noSaleBusy || itemCount > 0}>No Sale');
+  });
+
   it("renders separate product buttons and cash register receipt controls", () => {
     expect(page).toContain('aria-label="Current order"');
     expect(page).toContain('aria-label="Product categories"');
