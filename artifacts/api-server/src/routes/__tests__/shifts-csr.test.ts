@@ -33,6 +33,7 @@ const thenableChain = (resolved: unknown[]): Record<string, unknown> => {
   obj.orderBy = () => thenableChain(resolved);
   obj.groupBy = () => thenableChain(resolved);
   obj.where = vi.fn(() => thenableChain(resolved));
+  obj.innerJoin = vi.fn(() => thenableChain(resolved));
   obj.from = vi.fn(() => thenableChain(resolved));
   return obj;
 };
@@ -96,6 +97,7 @@ vi.mock("@workspace/db", () => {
 vi.mock("drizzle-orm", () => ({
   eq: vi.fn((col, val) => ({ col, val })),
   and: vi.fn((...args) => args),
+  gt: vi.fn((col, val) => ({ col, val })),
   asc: vi.fn((c) => c),
   desc: vi.fn((c) => c),
   sql: vi.fn(),
@@ -196,7 +198,7 @@ describe("Shifts: CSR / sales_rep / lab_tech can operate", () => {
             { id: 3, type: "csr_box", csrBoxId: 2 }, { id: 6, type: "backstock" },
           ]);
           if (table === inventoryBalancesTable) return makeChain([
-            { locationId: 3, productId: 31, quantityOnHand: "5", inventoryKind: "sellable_catalog", isSellable: true },
+            { locationId: 3, productId: 31, quantityOnHand: "5", par: "8", inventoryKind: "sellable_catalog", isSellable: true },
             { locationId: 6, productId: 31, quantityOnHand: "10", inventoryKind: "sellable_catalog", isSellable: true },
           ]);
           if (table === inventoryReservationsTable) return makeChain([{ locationId: 6, itemId: 31, quantity: reserved }]);
