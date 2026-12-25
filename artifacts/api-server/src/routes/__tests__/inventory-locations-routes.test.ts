@@ -94,6 +94,7 @@ vi.mock("@workspace/db", () => {
 vi.mock("drizzle-orm", () => ({
   eq: vi.fn((col, val) => ({ col, val })),
   and: vi.fn((...args) => args),
+  gt: vi.fn((col, val) => ({ col, val })),
   asc: vi.fn(c => c),
   desc: vi.fn(c => c),
   sql: Object.assign(vi.fn(), { raw: vi.fn((value: string) => value) }),
@@ -429,7 +430,7 @@ describe("PATCH /api/admin/inventory-balances/:id", () => {
 // ─── GET /api/shifts/inventory-template?locationId= ───────────────────────────
 
 describe("GET /api/shifts/inventory-template?locationId=", () => {
-  it("returns quantities from inventory_balances when locationId is provided", async () => {
+  it("uses the selected location quantities and par, excluding products without a positive par", async () => {
     const templateRow = {
       id: 1, sectionName: "Alavont", itemName: "Widget A", rowType: "item",
       unitType: "#", startingQuantityDefault: "10", currentStock: "10",
@@ -437,24 +438,23 @@ describe("GET /api/shifts/inventory-template?locationId=", () => {
       menuPrice: "25.00", payoutPrice: "20.00", parLevel: "2", isActive: true,
       tenantId: 1, deductionQuantityPerSale: "1",
     };
+    const uncountedTemplate = { ...templateRow, id: 2, catalogItemId: 43, itemName: "No location par" };
     const csrBox = { id: 1, slug: "sales-box-1", label: "CSR Sales Box 1", isActive: true, displayOrder: 1, description: null, location: null };
-    const balance = { productId: 42, qty: "3.000" };
+    const balance = { productId: 42, quantity: "3.000", par: "8" };
     const catalogRow = { id: 42, name: "Premium Silicone Lube 2 oz", alavontName: "Premium Silicone Lube 2 oz", category: "Lubricants & Enhancers", alavontCategory: "Lubricants & Enhancers", sku: "LC-PSL-2OZ", price: "25.00", isAvailable: true, isWooManaged: true, isLocalAlavont: true, metadata: {} };
 
     let n = 0;
     (db.select as ReturnType<typeof vi.fn>).mockImplementation(() => {
       n++;
       if (n === 1) return makeChain([makeAdmin()]);  // user
-      if (n === 2) return makeChain([templateRow]);  // ensureClockInInventoryTemplate — existing templates
-      if (n === 3) return makeChain([catalogRow]);   // eligible local catalogue rows
-      if (n === 4) return makeChain([templateRow]);  // all templates for dedupe
-      if (n === 5) return makeChain([templateRow]);  // refreshed active template
+      if (n === 2) return makeChain([templateRow, uncountedTemplate]);  // ensureClockInInventoryTemplate — existing templates
+      if (n === 3) return makeChain([catalogRow, { ...catalogRow, id: 43 }]);   // eligible local catalogue rows
+      if (n === 4) return makeChain([templateRow, uncountedTemplate]);  // all templates for dedupe
+      if (n === 5) return makeChain([templateRow, uncountedTemplate]);  // refreshed active template
       if (n === 6) return makeChain([csrBox]);       // getActiveCsrBoxes
       if (n === 7) return makeChain([csrBox]);       // ensureInventoryLocations: boxes
-      // remaining: location existence checks (all empty = already seeded)
-      if (n <= 14) return makeChain([{ id: n }]);
-      if (n === 15) return makeChain([balance]);     // balanceMap query
-      return makeChain([]);
+      if (n <= 12) return makeChain([{ id: n }]);
+      return makeChain([balance]);
     });
 
     const res = await supertest(buildApp(shiftsRouter))
@@ -462,7 +462,7 @@ describe("GET /api/shifts/inventory-template?locationId=", () => {
 
     expect(res.status).toBe(200);
     expect(res.headers["content-type"]).toMatch(/application\/json/);
-    expect(Array.isArray(res.body.template)).toBe(true);
+    expect(res.body.template).toEqual([expect.objectContaining({ catalogItemId: 42, startingQuantityDefault: 3, parLevel: 8 })]);
   });
 
   it("falls back to startingQuantityDefault when no locationId", async () => {
