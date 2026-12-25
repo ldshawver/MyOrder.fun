@@ -44,6 +44,7 @@ import { formatMoneyCents, moneyNumber, requiredMoneyCents, requiredNonNegativeM
 import { calculateShiftEarnings, shiftSaleGrossAmount, type ShiftEarningOrder } from "../lib/shiftEarnings";
 import { applyAccountabilityOffsets, calculateShiftInventoryAccountability, inventoryExceptionMatches, isDeferrableInventoryBlocker, isUnavailableCountBlocker, CONTRACTOR_SHORTAGE_REMAINDER_POLICY, type ShiftInventoryAccountabilityInput } from "../lib/shiftInventoryAccountability";
 import { InventoryMovementError, postInventoryMovement, transferInventory } from "../lib/inventoryMovementLedger";
+import { loadLocationParBalances, loadShiftRestockPlan, type FinalizedDepositFigures } from "../lib/print/shiftDocuments";
 import { locallyManagedSellableCatalogWhere } from "../lib/localInventoryEligibility";
 import { shiftDeliveryMode, type ShiftDeliveryMode } from "../lib/shiftDeliveryMode";
 import { shiftOpeningQuantity } from "../lib/shiftOpeningQuantity";
@@ -741,7 +742,7 @@ router.use(async (_req, res, next) => {
   }
 });
 
-async function ensureClockInInventoryTemplate(tenantId: number): Promise<typeof inventoryTemplatesTable.$inferSelect[]> {
+async function ensureClockInInventoryTemplate(tenantId: number, includeUnavailable = false): Promise<typeof inventoryTemplatesTable.$inferSelect[]> {
   const allTemplateRows = await db
     .select()
     .from(inventoryTemplatesTable)
@@ -751,7 +752,7 @@ async function ensureClockInInventoryTemplate(tenantId: number): Promise<typeof 
   const catalogRows = await db
     .select()
     .from(catalogItemsTable)
-    .where(locallyManagedSellableCatalogWhere(tenantId))
+    .where(locallyManagedSellableCatalogWhere(tenantId, { includeUnavailable }))
     .orderBy(asc(catalogItemsTable.alavontCategory), asc(catalogItemsTable.name));
 
   if (catalogRows.length === 0) return allTemplateRows.filter(row => row.rowType !== "item");
@@ -1093,7 +1094,7 @@ router.get(
       res.status(403).json({ error: "Tenant assignment is required" });
       return;
     }
-    const rows = await ensureClockInInventoryTemplate(tenantId);
+    const rows = await ensureClockInInventoryTemplate(tenantId, Boolean(req.query.box || req.query.locationId));
     const catalogIds = rows
       .map((row) => row.catalogItemId)
       .filter((id): id is number => typeof id === "number");
@@ -1136,19 +1137,13 @@ router.get(
     const matchedBox = dbBoxes.find(box => box.slug === requestedBox) ?? null;
     const boxLocationId = matchedBox ? locationByBoxId.get(matchedBox.id) ?? null : null;
     const locationId = req.query.locationId ? parseInt(String(req.query.locationId), 10) : boxLocationId;
-    let balanceMap: Map<number, number> = new Map();
-    if (locationId && !isNaN(locationId)) {
-      const balances = await db
-        .select({ productId: inventoryBalancesTable.productId, qty: inventoryBalancesTable.quantityOnHand })
-        .from(inventoryBalancesTable)
-        .where(
-          and(
-            eq(inventoryBalancesTable.tenantId, tenantId),
-            eq(inventoryBalancesTable.locationId, locationId),
-          )
-        );
-      balanceMap = new Map(balances.map(b => [b.productId, parseFloat(String(b.qty ?? "0"))]));
-    }
+    const locationBalances = locationId && !isNaN(locationId)
+      ? await loadLocationParBalances(db, tenantId, locationId)
+      : [];
+    const balanceMap = new Map(locationBalances.map(balance => [balance.productId, balance]));
+    const locationRows = locationId || requestedBox
+      ? rows.filter(row => row.rowType !== "item" || (row.catalogItemId !== null && balanceMap.has(row.catalogItemId)))
+      : rows;
 
     // Load CSR settings (pickup instructions, shift locations, delivery options)
     const csrSettings = await getTenantCsrSettings(tenantId);
@@ -1159,8 +1154,9 @@ router.get(
       reconciliationLocations: boxLocations.filter(location => location.type === "backstock" || location.type === "storefront")
         .map(({ id, name }) => ({ id, name })),
       ...csrSettings,
-      template: rows.map(r => {
-        const balanceQty = r.catalogItemId != null ? balanceMap.get(r.catalogItemId) : undefined;
+      template: locationRows.map(r => {
+        const balance = r.catalogItemId != null ? balanceMap.get(r.catalogItemId) : undefined;
+        const balanceQty = balance ? Number(balance.quantity) : undefined;
         const startingQty = shiftOpeningQuantity({
           liveOnHand: r.catalogItemId != null && locationId ? (balanceQty ?? 0) : balanceQty,
           templateDefault: parseFloat(String(r.startingQuantityDefault ?? 0)),
@@ -1172,6 +1168,7 @@ router.get(
           rowType: r.rowType,
           unitType: r.unitType,
           startingQuantityDefault: startingQty,
+          parLevel: balance ? Number(balance.par) : null,
           catalogItemId: r.catalogItemId,
           alavontId: r.alavontId,
           displayOrder: r.displayOrder,
@@ -1436,20 +1433,8 @@ router.post(
       res.status(422).json({ error: "Confirm the opening cash and inventory counts before starting the shift" });
       return;
     }
-    const templateRows = inventorySnapshot?.length ? await ensureClockInInventoryTemplate(tenantId) : [];
-    const countedRows = templateRows.filter(row => row.rowType === "item" || row.rowType === "cash");
+    const openingTemplates = inventorySnapshot !== undefined ? await ensureClockInInventoryTemplate(tenantId, true) : [];
     const counts = new Map(inventorySnapshot?.map(row => [row.templateItemId, row.quantityStart]));
-    if (inventorySnapshot?.length && (counts.size !== inventorySnapshot.length || counts.size !== countedRows.length ||
-        countedRows.some(row => !counts.has(row.id)))) {
-      res.status(422).json({ error: "The opening inventory list changed. Reload it and confirm every count." });
-      return;
-    }
-    const catalogRows = countedRows.filter(row => row.rowType === "item" && row.catalogItemId != null);
-    const catalogIds = catalogRows.map(row => row.catalogItemId!);
-    if (new Set(catalogIds).size !== catalogIds.length) {
-      res.status(409).json({ error: "The opening inventory contains duplicate products. Ask a supervisor to review the inventory template." });
-      return;
-    }
 
     let inventoryOverride: {
       id: number;
@@ -1515,11 +1500,23 @@ router.post(
         },
       }).returning();
       let inventoryItemsInserted = 0;
-      if (templateRows.length) {
+      if (inventorySnapshot !== undefined) {
         const locations = await tx.select({ id: inventoryLocationsTable.id, type: inventoryLocationsTable.type, csrBoxId: inventoryLocationsTable.csrBoxId })
           .from(inventoryLocationsTable).where(and(eq(inventoryLocationsTable.tenantId, tenantId), eq(inventoryLocationsTable.isActive, true)));
         const box = locations.find(location => location.type === "csr_box" && location.csrBoxId === selectedBoxRow.id);
         if (!box) throw new InventoryMovementError(409, "The selected CSR box has no active inventory location");
+        const countableProductIds = new Set((await loadLocationParBalances(tx, tenantId, box.id)).map(row => row.productId));
+        const templateRows = openingTemplates.filter(row => row.rowType !== "item"
+          || (row.catalogItemId !== null && countableProductIds.has(row.catalogItemId)));
+        const countedRows = templateRows.filter(row => row.rowType === "item" || row.rowType === "cash");
+        if (counts.size !== inventorySnapshot.length || counts.size !== countedRows.length || countedRows.some(row => !counts.has(row.id))) {
+          throw new InventoryMovementError(422, "The opening inventory list changed. Reload it and confirm every count.");
+        }
+        const catalogRows = countedRows.filter(row => row.rowType === "item" && row.catalogItemId != null);
+        const catalogIds = catalogRows.map(row => row.catalogItemId!);
+        if (new Set(catalogIds).size !== catalogIds.length) {
+          throw new InventoryMovementError(409, "The opening inventory contains duplicate products. Ask a supervisor to review the inventory template.");
+        }
         const counterpart = locations.find(location => location.id === reconciliation.data &&
           (location.type === "backstock" || location.type === "storefront"));
         if (reconciliation.data !== undefined && !counterpart) {
@@ -1614,7 +1611,7 @@ router.post(
           quantityStart: String(counts.get(row.id) ?? 0),
           quantitySold: "0",
         }));
-        await tx.insert(shiftInventoryItemsTable).values(inserts);
+        if (inserts.length) await tx.insert(shiftInventoryItemsTable).values(inserts);
         inventoryItemsInserted = inserts.length;
       } else if (legacyInventory.length) {
         const inserts = legacyInventory.map(item => ({
@@ -2766,7 +2763,9 @@ router.post(
         { kind: "uber_provider_delivery", label: "Uber Direct provider fee (100%)", amount: earnings.uberProviderDelivery },
         { kind: "contractor_inventory_offset", label: "Inventory accountability offset", amount: formatMoneyCents(-(requiredNonNegativeMoneyCents(offsets.priorOffsetApplied, "priorOffsetApplied") + requiredNonNegativeMoneyCents(offsets.currentOffsetApplied, "currentOffsetApplied"))) },
       ];
+      const restockPlan = await loadShiftRestockPlan(tx, shift.tenantId, lockedShift.boxAssignmentId, snapshotItems);
       const checkout = {
+        restockPlan,
         shiftId, tenantId: shift.tenantId, csrUserId: lockedShift.techId,
         commissionBasis: earnings.commissionBasis, commissionPercent: tipPercent, commissionAmount: earnings.commissionAmount,
         commissionRefundAdjustment: formatMoneyCents(commissionRefundAdjustmentCents),
@@ -2882,12 +2881,12 @@ router.post(
     }
     if ("conflict" in outcome) { res.status(409).json({ error: outcome.conflict, details: outcome.details }); return; }
     if (!outcome.replayed) {
-      const checkout = outcome.checkout as { commissionBasis: string; commissionPercent: number; commissionAmount: string; paymentTotals: Record<string, unknown>; cashReconciliation: { openingBank: string; accountableCash: string; expectedCash: string; countedCash: string; variance: string } };
+      const checkout = outcome.checkout as Pick<FinalizedDepositFigures, "paymentTotals" | "restockPlan"> & { commissionBasis: string; commissionPercent: number; commissionAmount: string; cashReconciliation: Pick<FinalizedDepositFigures, "openingBank" | "accountableCash" | "expectedCash" | "countedCash" | "variance" | "depositAmount"> };
       await printShiftDocuments(
         { tenantId: outcome.shift?.tenantId ?? null, shiftId, operatorUserId: supervisor.id },
         { kind: "supervisor_checkout", figures: {
           eligibleSales: checkout.commissionBasis, commissionPercent: checkout.commissionPercent, commissionAmount: checkout.commissionAmount,
-          paymentTotals: checkout.paymentTotals, ...checkout.cashReconciliation,
+          paymentTotals: checkout.paymentTotals, restockPlan: checkout.restockPlan, ...checkout.cashReconciliation,
         } },
       );
     }
