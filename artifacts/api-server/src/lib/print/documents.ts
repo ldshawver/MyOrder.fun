@@ -69,6 +69,41 @@ export function buildClockSlip(data: ClockSlipData): ReceiptLine[] {
   ];
 }
 
+export interface ShiftRestockLine {
+  readonly catalogItemId: number;
+  readonly name: string;
+  readonly unit: string;
+  readonly par: number;
+  readonly counted: number | null;
+  readonly restock: number | null;
+}
+export interface ShiftRestockPlan {
+  readonly locationName: string | null;
+  readonly items: readonly ShiftRestockLine[];
+}
+
+export function buildDepositRestockLines(plan: ShiftRestockPlan): ReceiptLine[] {
+  const needed = plan.items.filter(item => item.restock === null || item.restock > 0);
+  return [
+    rule("dashed"),
+    left("RESTOCK TO PAR", true),
+    ...(plan.locationName ? [pair("Restock location", plan.locationName)] : []),
+    ...(!plan.locationName ? [left("Verify the shift's inventory location.")] :
+      needed.length === 0 ? [left(plan.items.length ? "All counted items are at or above par." : "No positive par levels configured.")] : [
+        left("Pull from backstock or storefront."),
+        ...needed.flatMap(item => [
+          left(item.name, true),
+          pair("Par", `${formatQuantity(item.par)} ${item.unit}`),
+          ...(item.restock === null ? [left("Physical count needed before restocking.")] : [
+            pair("Counted at close", `${formatQuantity(item.counted)} ${item.unit}`),
+            pair("Restock", `+${formatQuantity(item.restock)} ${item.unit}`, true),
+          ]),
+        ]),
+        left("Restocked by: __________________"),
+      ]),
+  ];
+}
+
 export interface DepositSlipData {
   readonly businessName: string;
   readonly locationName: string | null;
@@ -88,6 +123,8 @@ export interface DepositSlipData {
   readonly eligibleSalesCents?: number | null;
   readonly commissionPercent?: number | null;
   readonly commissionCents?: number | null;
+  readonly depositCents?: number;
+  readonly restockPlan?: ShiftRestockPlan;
   readonly paymentTotals: ReadonlyArray<{ readonly label: string; readonly cents: number }>;
 }
 
@@ -108,6 +145,7 @@ export function buildDepositSlip(data: DepositSlipData): ReceiptLine[] {
     pair("Expected cash", formatMoney(data.expectedCashCents), true),
     pair("Counted cash (reported)", data.countedCashCents === null ? "not entered" : formatMoney(data.countedCashCents)),
     pair("Variance", data.varianceCents === null ? "-" : formatMoney(data.varianceCents), true),
+    ...(data.depositCents === undefined ? [] : [pair("Deposit amount", formatMoney(data.depositCents), true)]),
     ...(data.eligibleSalesCents == null ? [] : [
       rule("dashed"),
       left("COMMISSION", true),
@@ -120,6 +158,7 @@ export function buildDepositSlip(data: DepositSlipData): ReceiptLine[] {
     left("Counted by: ____________________"),
     feed(1),
     left("Verified by: ___________________"),
+    ...(data.restockPlan ? buildDepositRestockLines(data.restockPlan) : []),
     feed(2),
   ];
 }
