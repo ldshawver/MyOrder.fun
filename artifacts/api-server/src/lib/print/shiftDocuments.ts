@@ -5,18 +5,23 @@
  * record (tenant-filtered) and routed by document type through the shift's
  * location (CSR box → inventory location). Nothing comes from the request.
  */
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, gt, inArray } from "drizzle-orm";
 import {
   db,
   labTechShiftsTable,
   usersTable,
   csrBoxesTable,
   inventoryLocationsTable,
+  inventoryBalancesTable,
+  catalogItemsTable,
   shiftInventoryItemsTable,
   inventoryTemplatesTable,
   type PrintPrinter,
 } from "@workspace/db";
 import { getTenantSettings } from "../../config/tenantConfig";
+import { locallyManagedSellableCatalogWhere } from "../localInventoryEligibility";
+import { sellableBalanceWhere } from "../inventoryHealth";
+import { quantityText, quantityUnits } from "../exactQuantity";
 import { logger } from "../logger";
 import { toCents } from "./receiptData";
 import {
@@ -25,6 +30,7 @@ import {
   buildShiftInventoryReport,
   buildShiftSalesReport,
   displayPersonName,
+  type ShiftRestockPlan,
   type ShiftInventoryRow,
   type ShiftReportContext,
   type ShiftSalesData,
@@ -93,6 +99,58 @@ export async function loadShiftDocumentContext(tenantId: number, shiftId: number
 }
 
 const num = (value: unknown): number | null => (value === null || value === undefined || value === "" ? null : Number(value));
+
+type InventoryReader = Pick<typeof db, "select">;
+
+export async function loadLocationParBalances(executor: InventoryReader, tenantId: number, locationId: number) {
+  return executor.select({
+    productId: inventoryBalancesTable.productId, par: inventoryBalancesTable.parLevel,
+    quantity: inventoryBalancesTable.quantityOnHand, name: catalogItemsTable.name,
+    displayName: catalogItemsTable.alavontName, unit: catalogItemsTable.stockUnit,
+    unitMeasurement: catalogItemsTable.unitMeasurement, section: catalogItemsTable.alavontCategory,
+  }).from(inventoryBalancesTable)
+    .innerJoin(catalogItemsTable, eq(catalogItemsTable.id, inventoryBalancesTable.productId))
+    .where(and(eq(inventoryBalancesTable.tenantId, tenantId), eq(inventoryBalancesTable.locationId, locationId),
+      gt(inventoryBalancesTable.parLevel, "0"), sellableBalanceWhere(),
+      locallyManagedSellableCatalogWhere(tenantId, { includeUnavailable: true })))
+    .orderBy(asc(catalogItemsTable.name), asc(catalogItemsTable.id));
+}
+
+export async function loadShiftRestockPlan(
+  executor: InventoryReader, tenantId: number, boxSlug: string | null,
+  snapshot: readonly Pick<typeof shiftInventoryItemsTable.$inferSelect,
+    "rowType" | "catalogItemId" | "locationId" | "quantityEndActual" | "unitType">[],
+): Promise<ShiftRestockPlan> {
+  const locations = boxSlug ? await executor.select({ id: inventoryLocationsTable.id, name: inventoryLocationsTable.name })
+    .from(inventoryLocationsTable).innerJoin(csrBoxesTable, eq(csrBoxesTable.id, inventoryLocationsTable.csrBoxId))
+    .where(and(eq(csrBoxesTable.tenantId, tenantId), eq(csrBoxesTable.slug, boxSlug),
+      eq(inventoryLocationsTable.tenantId, tenantId), eq(inventoryLocationsTable.type, "csr_box"),
+      eq(inventoryLocationsTable.isActive, true))).limit(2) : [];
+  const [location] = locations;
+  if (locations.length !== 1 || !location) return { locationName: null, items: [] };
+  const counts = new Map<number, typeof snapshot[number]>();
+  const duplicates = new Set<number>();
+  for (const row of snapshot) {
+    if (row.rowType !== "item" || row.catalogItemId === null
+      || (row.locationId !== null && row.locationId !== location.id)) continue;
+    if (counts.has(row.catalogItemId)) duplicates.add(row.catalogItemId);
+    counts.set(row.catalogItemId, row);
+  }
+  const balances = await loadLocationParBalances(executor, tenantId, location.id);
+  return { locationName: location.name, items: balances.map(balance => {
+    const row = counts.get(balance.productId);
+    const actual = row?.quantityEndActual;
+    const counted = !duplicates.has(balance.productId) && actual != null && Number(actual) >= 0 && Number.isFinite(Number(actual))
+      ? quantityUnits(actual) : null;
+    const par = quantityUnits(balance.par);
+    return {
+      catalogItemId: balance.productId, name: balance.displayName?.trim() || balance.name,
+      unit: row?.unitType || balance.unit || balance.unitMeasurement || "each",
+      par: Number(balance.par), counted: counted === null ? null : Number(quantityText(counted)),
+      restock: counted === null ? null : Number(quantityText(par > counted ? par - counted : 0n)),
+    };
+  }) };
+}
 
 /** The shift's recorded inventory rows with PAR from their templates. */
 export async function loadShiftInventoryRows(shiftId: number): Promise<ShiftInventoryRow[]> {
@@ -213,6 +271,8 @@ export interface FinalizedDepositFigures {
   readonly countedCash: string;
   readonly variance: string;
   readonly paymentTotals: Record<string, unknown>;
+  readonly depositAmount?: string;
+  readonly restockPlan?: ShiftRestockPlan;
 }
 
 /** The supervisor-finalized deposit slip never recalculates commission or cash. */
@@ -231,6 +291,7 @@ export async function printFinalizedDepositSlip(ctx: ShiftDocumentContext, figur
       expectedCashCents: toCents(figures.expectedCash), countedCashCents: toCents(figures.countedCash), varianceCents: toCents(figures.variance),
       eligibleSalesCents: toCents(figures.eligibleSales), commissionPercent: figures.commissionPercent,
       commissionCents: toCents(figures.commissionAmount), paymentTotals,
+      depositCents: figures.depositAmount === undefined ? undefined : toCents(figures.depositAmount), restockPlan: figures.restockPlan,
     }) },
   }], { suffix: ":final", legacyFallback });
 }
