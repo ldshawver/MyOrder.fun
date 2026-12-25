@@ -1,9 +1,9 @@
 import { Router, type IRouter } from "express";
-import { and, desc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lt, or, sql, type SQL } from "drizzle-orm";
 import { auditLogsTable, catalogItemsTable, cashLedgerEntriesTable, db, labTechShiftsTable, orderItemsTable, ordersTable, orderTaxSnapshotsTable, paymentAttemptsTable, tenantSettingsTable, usersTable } from "@workspace/db";
 import { requireAuth, loadDbUser, requireDbUser, requireApproved, requireRole } from "../lib/auth";
 import { requireTenantContext } from "../lib/tenantContext";
-import { buildSalesTaxReportFromRows } from "../lib/salesTaxReport";
+import { buildSalesTaxReportFromRows, cashTaxMethods, digitalTaxMethods, type TaxTenderScope } from "../lib/salesTaxReport";
 import {
   emptyHours,
   emptyWeekdays,
@@ -153,6 +153,34 @@ function reportRange(filters: ReportFilters, timeZone: string) {
   return { from, to, comparisonFrom, comparisonTo, days };
 }
 
+type DateRange = { from: string; to: string };
+
+function dateConditions(column: typeof ordersTable.createdAt | typeof auditLogsTable.createdAt | typeof labTechShiftsTable.clockedInAt | typeof cashLedgerEntriesTable.createdAt, range: DateRange, timeZone: string) {
+  if (range.from > range.to) return sql`false`;
+  if (range.from === "1970-01-01" && range.to === "9999-12-31") return undefined;
+  return and(
+    range.from === "1970-01-01" ? undefined : gte(column, localMidnightUtc(range.from, timeZone)),
+    range.to === "9999-12-31" ? undefined : lt(column, localMidnightUtc(addCalendarDays(range.to, 1), timeZone)),
+  );
+}
+
+async function loadReportSettings(tenantId: number) {
+  const [settings] = await db.select({ timezone: tenantSettingsTable.timezone, currency: tenantSettingsTable.defaultCurrency })
+    .from(tenantSettingsTable).where(eq(tenantSettingsTable.tenantId, tenantId)).limit(1);
+  return { timeZone: settings?.timezone || "America/Los_Angeles", currency: settings?.currency || "USD" };
+}
+
+async function loadSalesExceptions(tenantId: number, range: DateRange, timeZone: string, csrId?: number) {
+  return requireCompleteReportRows(await db.select({
+    id: auditLogsTable.id, createdAt: auditLogsTable.createdAt, action: auditLogsTable.action,
+    resourceType: auditLogsTable.resourceType, resourceId: auditLogsTable.resourceId, actorId: auditLogsTable.actorId,
+  }).from(auditLogsTable).where(and(
+    eq(auditLogsTable.tenantId, tenantId), dateConditions(auditLogsTable.createdAt, range, timeZone),
+    sql`${auditLogsTable.action} ~* '(void|refund|comp|discount)'`,
+    csrId ? eq(auditLogsTable.actorId, csrId) : undefined,
+  )).orderBy(desc(auditLogsTable.createdAt), desc(auditLogsTable.id)).limit(REPORT_MAX_ROWS + 1), "Sales exceptions in the selected period");
+}
+
 type ReportOrder = Pick<typeof ordersTable.$inferSelect, "id" | "tenantId" | "createdAt" | "assignedCsrUserId" | "paymentMethod" | "paymentStatus" | "total" | "subtotal" | "grossSubtotal" | "discountTotal" | "tax">;
 type ReportItem = { orderId: number; catalogItemId: number; catalogItemName: string; quantity: number; totalPrice: unknown; createdAt: Date };
 
@@ -279,29 +307,38 @@ async function loadStockRows(tenantId: number): Promise<StockLocationRow[]> {
 
 async function buildReport(tenantId: number, query: Record<string, unknown>) {
   const filters = parseFilters(query);
-  const [settings, orders, shifts, users, paymentAttempts, catalog, audits, cashEntries] = await Promise.all([
-    db.select({ timezone: tenantSettingsTable.timezone, currency: tenantSettingsTable.defaultCurrency }).from(tenantSettingsTable).where(eq(tenantSettingsTable.tenantId, tenantId)).limit(1),
-    db.select({ id: ordersTable.id, tenantId: ordersTable.tenantId, createdAt: ordersTable.createdAt, assignedCsrUserId: ordersTable.assignedCsrUserId, paymentMethod: ordersTable.paymentMethod, paymentStatus: ordersTable.paymentStatus, total: ordersTable.total, subtotal: ordersTable.subtotal, grossSubtotal: ordersTable.grossSubtotal, discountTotal: ordersTable.discountTotal, tax: ordersTable.tax }).from(ordersTable).where(eq(ordersTable.tenantId, tenantId)).orderBy(desc(ordersTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
-    db.select({ id: labTechShiftsTable.id, tenantId: labTechShiftsTable.tenantId, createdAt: labTechShiftsTable.createdAt, techId: labTechShiftsTable.techId, status: labTechShiftsTable.status, clockedInAt: labTechShiftsTable.clockedInAt, clockedOutAt: labTechShiftsTable.clockedOutAt, summary: labTechShiftsTable.summary, differenceAmount: labTechShiftsTable.differenceAmount, depositAmount: labTechShiftsTable.depositAmount }).from(labTechShiftsTable).where(eq(labTechShiftsTable.tenantId, tenantId)).orderBy(desc(labTechShiftsTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
-    db.select({ id: usersTable.id, tenantId: usersTable.tenantId, firstName: usersTable.firstName, lastName: usersTable.lastName, email: usersTable.email }).from(usersTable).where(eq(usersTable.tenantId, tenantId)).limit(REPORT_MAX_ROWS + 1),
-    db.select({ orderId: paymentAttemptsTable.orderId, fundingSource: paymentAttemptsTable.fundingSource, createdAt: paymentAttemptsTable.createdAt }).from(paymentAttemptsTable).where(and(eq(paymentAttemptsTable.tenantId, tenantId), eq(paymentAttemptsTable.state, "captured"))).orderBy(desc(paymentAttemptsTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
-    db.select({ id: catalogItemsTable.id, name: catalogItemsTable.name, category: catalogItemsTable.category, costBasis: catalogItemsTable.costBasis }).from(catalogItemsTable).where(eq(catalogItemsTable.tenantId, tenantId)).limit(REPORT_MAX_ROWS + 1),
-    db.select({ id: auditLogsTable.id, createdAt: auditLogsTable.createdAt, action: auditLogsTable.action, resourceType: auditLogsTable.resourceType, resourceId: auditLogsTable.resourceId, actorId: auditLogsTable.actorId }).from(auditLogsTable).where(eq(auditLogsTable.tenantId, tenantId)).orderBy(desc(auditLogsTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
-    db.select({ id: cashLedgerEntriesTable.id, orderId: cashLedgerEntriesTable.orderId, shiftId: cashLedgerEntriesTable.shiftId, amount: cashLedgerEntriesTable.amount, amountTendered: cashLedgerEntriesTable.amountTendered, changeGiven: cashLedgerEntriesTable.changeGiven, entryType: cashLedgerEntriesTable.entryType, createdAt: cashLedgerEntriesTable.createdAt }).from(cashLedgerEntriesTable).where(eq(cashLedgerEntriesTable.tenantId, tenantId)).orderBy(desc(cashLedgerEntriesTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
-  ]);
-  const timeZone = settings[0]?.timezone || "America/Los_Angeles";
-  const currency = settings[0]?.currency || "USD";
+  const { timeZone, currency } = await loadReportSettings(tenantId);
   const range = reportRange(filters, timeZone);
+  const comparisonRange = { from: range.comparisonFrom, to: range.comparisonTo };
+  const windowFor = (column: Parameters<typeof dateConditions>[0]): SQL | undefined => {
+    const selected = dateConditions(column, range, timeZone);
+    return selected ? or(selected, dateConditions(column, comparisonRange, timeZone)) : undefined;
+  };
+  const needsCatalog = !query.report || query.report === "sales" || query.report === "pmix";
+  const [orders, shifts, catalog, audits, cashEntries] = await Promise.all([
+    db.select({ id: ordersTable.id, tenantId: ordersTable.tenantId, createdAt: ordersTable.createdAt, assignedCsrUserId: ordersTable.assignedCsrUserId, paymentMethod: ordersTable.paymentMethod, paymentStatus: ordersTable.paymentStatus, total: ordersTable.total, subtotal: ordersTable.subtotal, grossSubtotal: ordersTable.grossSubtotal, discountTotal: ordersTable.discountTotal, tax: ordersTable.tax }).from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), windowFor(ordersTable.createdAt), filters.csrId ? eq(ordersTable.assignedCsrUserId, filters.csrId) : undefined)).orderBy(desc(ordersTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
+    db.select({ id: labTechShiftsTable.id, tenantId: labTechShiftsTable.tenantId, createdAt: labTechShiftsTable.createdAt, techId: labTechShiftsTable.techId, status: labTechShiftsTable.status, clockedInAt: labTechShiftsTable.clockedInAt, clockedOutAt: labTechShiftsTable.clockedOutAt, summary: labTechShiftsTable.summary, differenceAmount: labTechShiftsTable.differenceAmount, depositAmount: labTechShiftsTable.depositAmount }).from(labTechShiftsTable).where(and(eq(labTechShiftsTable.tenantId, tenantId), windowFor(labTechShiftsTable.clockedInAt))).orderBy(desc(labTechShiftsTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
+    needsCatalog ? db.select({ id: catalogItemsTable.id, name: catalogItemsTable.name, category: catalogItemsTable.category, costBasis: catalogItemsTable.costBasis }).from(catalogItemsTable).where(eq(catalogItemsTable.tenantId, tenantId)).limit(REPORT_MAX_ROWS + 1) : Promise.resolve([]),
+    !query.report ? loadSalesExceptions(tenantId, range, timeZone, filters.csrId) : Promise.resolve([]),
+    db.select({ id: cashLedgerEntriesTable.id, orderId: cashLedgerEntriesTable.orderId, shiftId: cashLedgerEntriesTable.shiftId, amount: cashLedgerEntriesTable.amount, amountTendered: cashLedgerEntriesTable.amountTendered, changeGiven: cashLedgerEntriesTable.changeGiven, entryType: cashLedgerEntriesTable.entryType, createdAt: cashLedgerEntriesTable.createdAt }).from(cashLedgerEntriesTable).where(and(eq(cashLedgerEntriesTable.tenantId, tenantId), windowFor(cashLedgerEntriesTable.createdAt))).orderBy(desc(cashLedgerEntriesTable.createdAt)).limit(REPORT_MAX_ROWS + 1),
+  ]);
+  const actorIds = [...new Set([
+    ...orders.flatMap(order => order.assignedCsrUserId == null ? [] : [order.assignedCsrUserId]),
+    ...shifts.map(shift => shift.techId), ...audits.map(audit => audit.actorId),
+  ])];
+  const orderIds = orders.map(order => order.id);
+  const [users, paymentAttempts] = await Promise.all([
+    actorIds.length ? db.select({ id: usersTable.id, tenantId: usersTable.tenantId, firstName: usersTable.firstName, lastName: usersTable.lastName, email: usersTable.email }).from(usersTable).where(and(eq(usersTable.tenantId, tenantId), inArray(usersTable.id, actorIds))).limit(REPORT_MAX_ROWS + 1) : Promise.resolve([]),
+    orderIds.length ? db.select({ orderId: paymentAttemptsTable.orderId, fundingSource: paymentAttemptsTable.fundingSource, createdAt: paymentAttemptsTable.createdAt }).from(paymentAttemptsTable).where(and(eq(paymentAttemptsTable.tenantId, tenantId), eq(paymentAttemptsTable.state, "captured"), inArray(paymentAttemptsTable.orderId, orderIds))).orderBy(desc(paymentAttemptsTable.createdAt)).limit(REPORT_MAX_ROWS + 1) : Promise.resolve([]),
+  ]);
   requireCompleteReportRows(orders, "Orders");
   requireCompleteReportRows(shifts, "Shifts");
   requireCompleteReportRows(users, "Users");
   requireCompleteReportRows(paymentAttempts, "Payment attempts");
   requireCompleteReportRows(catalog, "Catalog items");
-  requireCompleteReportRows(audits, "Audit log entries");
   requireCompleteReportRows(cashEntries, "Cash ledger entries");
   // Order items have no tenant column. Resolve their IDs only through orders
   // already selected in the authenticated tenant scope.
-  const orderIds = orders.map((order) => order.id);
   const items = orderIds.length
     ? requireCompleteReportRows(await db.select({ orderId: orderItemsTable.orderId, catalogItemId: orderItemsTable.catalogItemId, catalogItemName: orderItemsTable.catalogItemName, quantity: orderItemsTable.quantity, totalPrice: orderItemsTable.totalPrice, createdAt: orderItemsTable.createdAt }).from(orderItemsTable).where(inArray(orderItemsTable.orderId, orderIds)).orderBy(desc(orderItemsTable.createdAt)).limit(REPORT_MAX_ROWS + 1), "Order items")
     : [];
@@ -395,7 +432,7 @@ async function buildReport(tenantId: number, query: Record<string, unknown>) {
   const csrIds = new Set<number>();
   for (const order of orders) if (order.assignedCsrUserId != null) csrIds.add(order.assignedCsrUserId);
   for (const shift of shifts) if (shift.techId != null) csrIds.add(shift.techId);
-  const stock = (await loadStockRows(tenantId)).filter((row) => {
+  const stock = ((!query.report || query.report === "suggested") ? await loadStockRows(tenantId) : []).filter((row) => {
     if (!filters.product) return true;
     return `${row.productName} ${row.optionLabel}`.toLowerCase().includes(filters.product);
   });
@@ -486,13 +523,44 @@ async function buildReport(tenantId: number, query: Record<string, unknown>) {
   };
 }
 
+async function exceptionsReport(tenantId: number, query: Record<string, unknown>) {
+  const { timeZone, currency } = await loadReportSettings(tenantId);
+  const filters = parseFilters(query);
+  const range = reportRange(filters, timeZone);
+  const audits = await loadSalesExceptions(tenantId, range, timeZone, filters.csrId);
+  const actorIds = [...new Set(audits.map(row => row.actorId))];
+  const users = actorIds.length ? await db.select({
+    id: usersTable.id, firstName: usersTable.firstName, lastName: usersTable.lastName,
+  }).from(usersTable).where(and(eq(usersTable.tenantId, tenantId), inArray(usersTable.id, actorIds))) : [];
+  const indexed = new Map(users.map(user => [user.id, user]));
+  return {
+    reporting: { timeZone, currency, range: { from: range.from, to: range.to } },
+    exceptions: audits.map(row => ({
+      id: row.id, occurredAt: row.createdAt, action: row.action,
+      resourceType: row.resourceType ?? "record", resourceId: row.resourceId ?? "",
+      employee: personName(indexed.get(row.actorId), row.actorId),
+    })),
+  };
+}
+
 router.get("/admin/reports/summary", ...authChain, async (req, res): Promise<void> => {
-  try { res.json(await buildReport(req.authorizedTenantId!, req.query)); }
+  try { res.json(await (req.query.report === "exceptions" ? exceptionsReport(req.authorizedTenantId!, req.query) : buildReport(req.authorizedTenantId!, req.query))); }
   catch (error) { res.status((error as { status?: number }).status ?? 500).json({ error: (error as Error).message }); }
 });
 
 router.get("/admin/reports/export.csv", ...authChain, async (req, res): Promise<void> => {
   try {
+  if (req.query.report === "exceptions") {
+    const report = await exceptionsReport(req.authorizedTenantId!, req.query);
+    const lines = [
+      ["occurred_at", "action", "resource_type", "resource_id", "employee"],
+      ...report.exceptions.map(row => [row.occurredAt.toISOString(), row.action, row.resourceType, row.resourceId, row.employee]),
+    ];
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", "attachment; filename=\"sales-exceptions.csv\"");
+    res.send(`${lines.map(line => line.map(csvEscape).join(",")).join("\n")}\n`);
+    return;
+  }
   const report = await buildReport(req.authorizedTenantId!, req.query);
   const lines = [
     ["section", "name", "count", "revenue", "cost", "profit", "detail"].map(csvEscape).join(","),
@@ -520,19 +588,33 @@ router.get("/admin/reports/export.csv", ...authChain, async (req, res): Promise<
 });
 
 export async function salesTaxReport(tenantId: number, query: Record<string, unknown>) {
-  const [settings] = await db.select({ timezone: tenantSettingsTable.timezone }).from(tenantSettingsTable).where(eq(tenantSettingsTable.tenantId, tenantId)).limit(1);
+  const { timeZone, currency } = await loadReportSettings(tenantId);
   const filters = parseFilters(query);
-  const timeZone = settings?.timezone || "America/Los_Angeles";
   const range = reportRange(filters, timeZone);
+  const tenderScope = query.tenderScope ?? "all";
+  if (tenderScope !== "all" && tenderScope !== "cash" && tenderScope !== "digital") {
+    throw Object.assign(new Error("Choose all, cash, or digital sales."), { status: 400 });
+  }
   const locationId = typeof query.locationId === "string" && query.locationId ? Number(query.locationId) : null;
-  const startsAt = range.from === "1970-01-01" ? undefined : localMidnightUtc(range.from, timeZone);
-  const endsBefore = range.to === "9999-12-31" ? undefined : localMidnightUtc(addCalendarDays(range.to, 1), timeZone);
-  const rows = requireCompleteReportRows(await db.select({ order: ordersTable, tax: orderTaxSnapshotsTable }).from(ordersTable).innerJoin(orderTaxSnapshotsTable, and(eq(orderTaxSnapshotsTable.tenantId, ordersTable.tenantId), eq(orderTaxSnapshotsTable.orderId, ordersTable.id))).where(and(
-    eq(ordersTable.tenantId, tenantId),
-    startsAt ? gte(ordersTable.createdAt, startsAt) : undefined,
-    endsBefore ? lt(ordersTable.createdAt, endsBefore) : undefined,
-    locationId ? eq(orderTaxSnapshotsTable.locationId, locationId) : undefined,
-  )).limit(REPORT_MAX_ROWS + 1), "Sales-tax report rows");
+  if (locationId !== null && (!Number.isSafeInteger(locationId) || locationId < 1)) {
+    throw Object.assign(new Error("Invalid report location."), { status: 400 });
+  }
+  const methods = tenderScope === "cash" ? cashTaxMethods : tenderScope === "digital" ? digitalTaxMethods : null;
+  const rows = requireCompleteReportRows(await db.select({ order: ordersTable, tax: orderTaxSnapshotsTable })
+    .from(ordersTable).leftJoin(orderTaxSnapshotsTable, and(
+      eq(orderTaxSnapshotsTable.tenantId, ordersTable.tenantId), eq(orderTaxSnapshotsTable.orderId, ordersTable.id),
+    )).where(and(
+      eq(ordersTable.tenantId, tenantId), dateConditions(ordersTable.createdAt, range, timeZone),
+      inArray(ordersTable.paymentStatus, ["paid", "refunded", "partially_refunded"]),
+      methods ? inArray(sql<string>`lower(${ordersTable.paymentMethod})`, methods) : undefined,
+      filters.paymentMethod ? eq(ordersTable.paymentMethod, filters.paymentMethod) : undefined,
+      filters.csrId ? eq(ordersTable.assignedCsrUserId, filters.csrId) : undefined,
+      locationId ? eq(orderTaxSnapshotsTable.locationId, locationId) : undefined,
+      filters.product ? sql`EXISTS (
+        SELECT 1 FROM order_items oi WHERE oi.order_id=${ordersTable.id}
+          AND strpos(lower(oi.catalog_item_name), ${filters.product}) > 0
+      )` : undefined,
+    )).orderBy(desc(ordersTable.createdAt), desc(ordersTable.id)).limit(REPORT_MAX_ROWS + 1), "Sales-tax report rows");
   // Tax snapshots preserve original collected tax. Refund tax is an append-only
   // sum of completed return records rather than a mutation of that snapshot.
   const selectedOrderIds = rows.map(({ order }) => order.id);
@@ -542,22 +624,39 @@ export async function salesTaxReport(tenantId: number, query: Record<string, unk
     ${locationId ? sql`AND EXISTS (SELECT 1 FROM order_tax_snapshots ots WHERE ots.tenant_id=rt.tenant_id AND ots.order_id=rt.order_id AND ots.location_id=${locationId})` : sql``}
     GROUP BY rt.order_id`) : { rows: [] };
   const refundedTaxByOrder = new Map((refundRows.rows as Array<{ order_id: number; refunded: string }>).map(row => [Number(row.order_id), Number(row.refunded)]));
-  return buildSalesTaxReportFromRows(rows.filter(({ order }) => ["paid", "refunded", "partially_refunded"].includes(order.paymentStatus)).map(({ order, tax }) => ({
-    id: order.id, total: money(order.total), grossSales: money(tax.grossSales), discounts: money(tax.discountAmount), taxableSales: money(tax.taxableSubtotal), nonTaxableSales: money(tax.nonTaxableSubtotal),
-    taxCalculated: money(tax.taxCalculated), taxCollected: money(tax.taxCollected), taxRefunded: refundedTaxByOrder.get(order.id) ?? 0, jurisdiction: tax.jurisdiction ?? "UNSPECIFIED", taxRate: money(tax.taxRate),
-    paymentMethod: order.paymentMethod ?? "unknown", customerCreditApplied: money(order.customerCreditApplied), voided: Boolean(order.voidedAt), refundAmount: order.paymentStatus === "refunded" ? money(order.total) : 0,
-  })));
+  return {
+    reporting: { timeZone, currency, range: { from: range.from, to: range.to } },
+    ...buildSalesTaxReportFromRows(rows.map(({ order, tax }) => ({
+      id: order.id, total: money(order.total), merchandiseSubtotal: money(order.subtotal), snapshotMissing: !tax,
+      grossSales: money(tax?.grossSales ?? order.grossSubtotal ?? order.subtotal), discounts: money(tax?.discountAmount ?? order.discountTotal),
+      taxableSales: money(tax?.taxableSubtotal ?? order.taxableSubtotal), nonTaxableSales: money(tax?.nonTaxableSubtotal ?? order.nonTaxableSubtotal),
+      taxCalculated: money(tax?.taxCalculated ?? order.tax), taxCollected: money(tax?.taxCollected ?? order.tax),
+      taxRefunded: refundedTaxByOrder.get(order.id) ?? 0, jurisdiction: tax?.jurisdiction ?? "UNSPECIFIED", taxRate: money(tax?.taxRate),
+      paymentMethod: order.paymentMethod ?? "unknown", customerCreditApplied: money(order.customerCreditApplied),
+      voided: Boolean(order.voidedAt), refundAmount: order.paymentStatus === "refunded" ? money(order.total) : 0,
+    })), tenderScope satisfies TaxTenderScope),
+  };
 }
 
 router.get("/admin/reports/sales-tax", ...authChain, async (req, res): Promise<void> => {
-  try { res.json(await salesTaxReport(req.dbUser!.tenantId!, req.query)); }
+  try { res.json(await salesTaxReport(req.authorizedTenantId!, req.query)); }
   catch (error) { res.status((error as { status?: number }).status ?? 500).json({ error: (error as Error).message }); }
 });
 
 router.get("/admin/reports/sales-tax.csv", ...authChain, async (req, res): Promise<void> => {
   try {
-    const report = await salesTaxReport(req.dbUser!.tenantId!, req.query);
-    const lines = [["order_id", "payment_method", "total", "tax_calculated", "tax_collected", "tax_refunded"].join(","), ...report.transactions.map(row => [row.orderId, row.paymentMethod, row.total.toFixed(2), row.taxCalculated.toFixed(2), row.taxCollected.toFixed(2), row.taxRefunded.toFixed(2)].map(csvEscape).join(","))];
+    const report = await salesTaxReport(req.authorizedTenantId!, req.query);
+    const { from, to } = report.reporting.range;
+    const lines = [
+      ["period_from", "period_to", "timezone", "tender_scope"],
+      [from, to, report.reporting.timeZone, report.tenderScope],
+      [],
+      ["tender", "orders", "sales_before_tax", "payments_recorded", "tax_collected", "tax_refunded", "tax_payable"],
+      ...report.tenderSummaries.map(row => [row.kind, row.orders, row.salesBeforeTax.toFixed(2), row.paymentsRecorded.toFixed(2), row.taxCollected.toFixed(2), row.taxRefunded.toFixed(2), row.taxPayable.toFixed(2)]),
+      [],
+      ["order_id", "payment_method", "total", "tax_calculated", "tax_collected", "tax_refunded"],
+      ...report.transactions.map(row => [row.orderId, row.paymentMethod, row.total.toFixed(2), row.taxCalculated.toFixed(2), row.taxCollected.toFixed(2), row.taxRefunded.toFixed(2)]),
+    ].map(line => line.map(csvEscape).join(","));
     res.setHeader("Content-Type", "text/csv; charset=utf-8"); res.setHeader("Content-Disposition", "attachment; filename=\"sales-tax-detail.csv\""); res.send(`${lines.join("\n")}\n`);
   } catch (error) { res.status((error as { status?: number }).status ?? 500).json({ error: (error as Error).message }); }
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useAuth } from "@clerk/react";
 import { Area, Bar, BarChart, CartesianGrid, ComposedChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { Button } from "@/components/ui/button";
@@ -7,7 +7,11 @@ import { exportInventoryLocationCsv, renderInventoryLocationReport, type Invento
 import { Input } from "@/components/ui/input";
 
 type SalesRow = { date: string; orders: number; revenue: number };
+type TaxTenderScope = "all" | "cash" | "digital";
+type ReportPeriod = { timeZone: string; range: { from: string; to: string } };
 type SalesTaxReport = {
+  reporting: ReportPeriod; tenderScope: TaxTenderScope; missingTaxSnapshots: number;
+  tenderSummaries: Array<{ kind: "cash" | "digital" | "other"; orders: number; salesBeforeTax: number; paymentsRecorded: number; taxCollected: number; taxRefunded: number; taxPayable: number }>;
   grossSales: number; discounts: number; taxableSales: number; nontaxableSales: number;
   salesTaxCalculated: number; salesTaxCollected: number; salesTaxRefunded: number; netSalesTaxLiability: number;
   discrepancy: number; reconciled: boolean;
@@ -68,6 +72,40 @@ function peak<T extends { orders: number }>(rows: T[]): T | undefined {
   return rows.reduce<T | undefined>((best, row) => (!best || row.orders > best.orders ? row : best), undefined);
 }
 
+function reportPeriodLabel(reporting: ReportPeriod) {
+  const { from, to } = reporting.range;
+  if (from === "1970-01-01" && to === "9999-12-31") return `All recorded dates · ${reporting.timeZone}`;
+  return `${from} to ${to} · ${reporting.timeZone}`;
+}
+
+function printLetterReport(sheet: HTMLElement, title: string) {
+  const preview = window.open("", "_blank");
+  if (!preview) throw new Error("Allow pop-ups to open the report print preview.");
+  preview.opener = null;
+  preview.document.title = title;
+  const styles = preview.document.createElement("style");
+  styles.textContent = `
+    @page { size: Letter portrait; margin: 0.45in; }
+    body { color: #111; background: white; font: 11pt/1.4 Arial, sans-serif; margin: 0; }
+    h2, h3, h4 { break-after: avoid; margin: 0.6em 0 0.25em; }
+    p { margin: 0.25em 0; }
+    table { width: 100%; border-collapse: collapse; margin: 0.6em 0; }
+    thead { display: table-header-group; }
+    th, td { padding: 4px 6px; text-align: left; vertical-align: top; border-bottom: 1px solid #aaa; overflow-wrap: anywhere; }
+    tr { break-inside: avoid; }
+    svg { max-width: 100%; }
+    .recharts-wrapper { break-inside: avoid; max-width: 100%; }
+    .recharts-wrapper text { fill: #222; }
+    a { color: #111; }
+  `;
+  preview.document.head.append(styles);
+  const copy = preview.document.importNode(sheet, true);
+  copy.querySelectorAll("button, input, select, .recharts-tooltip-wrapper").forEach(node => node.remove());
+  preview.document.body.append(copy);
+  preview.focus();
+  preview.requestAnimationFrame(() => { if (!preview.closed) preview.print(); });
+}
+
 export default function AdminReports() {
   const { getToken } = useAuth();
   const [data, setData] = useState<ReportsSummary | null>(null);
@@ -82,7 +120,10 @@ export default function AdminReports() {
   const [paymentMethod, setPaymentMethod] = useState("all");
   const [product, setProduct] = useState("");
   const [comparison, setComparison] = useState("previous_period");
-  const [period, setPeriod] = useState("custom");
+  const [period, setPeriod] = useState("day");
+  const [tenderScope, setTenderScope] = useState<TaxTenderScope>("all");
+  const [loadedKey, setLoadedKey] = useState("");
+  const requestVersion = useRef(0);
   const [reprintingOrderId, setReprintingOrderId] = useState<number | null>(null);
   const [reprintMessage, setReprintMessage] = useState<string | null>(null);
 
@@ -91,32 +132,40 @@ export default function AdminReports() {
     if (dateFrom) params.set("dateFrom", dateFrom);
     if (dateTo) params.set("dateTo", dateTo);
     if (csrId) params.set("csrId", csrId);
-    if (paymentMethod !== "all") params.set("paymentMethod", paymentMethod);
-    if (product.trim()) params.set("product", product.trim());
+    params.set("report", report);
+    if (report === "sales-tax") params.set("tenderScope", tenderScope);
+    else if (report !== "exceptions" && paymentMethod !== "all") params.set("paymentMethod", paymentMethod);
+    if (report !== "exceptions" && product.trim()) params.set("product", product.trim());
     params.set("comparison", comparison);
     if (period !== "custom") params.set("period", period);
     const q = params.toString();
     return q ? `?${q}` : "";
-  }, [comparison, csrId, dateFrom, dateTo, paymentMethod, period, product]);
+  }, [comparison, csrId, dateFrom, dateTo, paymentMethod, period, product, report, tenderScope]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const version = ++requestVersion.current;
+    const query = buildQuery();
+    const path = report === "sales-tax" ? "/api/admin/reports/sales-tax" : "/api/admin/reports/summary";
     setLoading(true);
     setError(null);
-    const token = await getToken();
-    const res = await fetch(`/api/admin/reports/summary${buildQuery()}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error ?? "Failed to load reports");
-    setData(body);
-    setLoading(false);
-  }, [buildQuery, getToken]);
-
-  const loadSalesTax = useCallback(async () => {
-    const token = await getToken();
-    const res = await fetch(`/api/admin/reports/sales-tax${buildQuery()}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error ?? "Failed to load sales tax report");
-    setSalesTax(body as SalesTaxReport);
-  }, [buildQuery, getToken]);
+    try {
+      const token = await getToken();
+      const res = await fetch(`${path}${query}`, { signal, headers: token ? { Authorization: `Bearer ${token}` } : {} });
+      const body = await res.json().catch(() => ({}));
+      if (signal?.aborted || version !== requestVersion.current) return;
+      if (!res.ok) throw new Error(body.error ?? "Failed to load report");
+      if (report === "sales-tax") setSalesTax(body as SalesTaxReport);
+      else setData(body as ReportsSummary);
+      setLoadedKey(query);
+    } catch (error) {
+      if (!signal?.aborted && version === requestVersion.current) {
+        setError(error instanceof Error ? error.message : "Could not load report");
+        setLoadedKey("");
+      }
+    } finally {
+      if (!signal?.aborted && version === requestVersion.current) setLoading(false);
+    }
+  }, [buildQuery, getToken, report]);
 
   async function exportCsv() {
     const token = await getToken();
@@ -150,22 +199,24 @@ export default function AdminReports() {
 
   useEffect(() => {
     if (report === "inventory") return;
-    setLoading(true); setError(null);
-    const request = report === "sales-tax" ? loadSalesTax() : load();
-    void request.catch(err => setError(err.message)).finally(() => setLoading(false));
-  }, [load, loadSalesTax, report]);
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load, report]);
 
   const title = REPORTS.find((item) => item.id === report)?.label ?? "Report";
-  const range = data ? `${data.reporting.range.from} to ${data.reporting.range.to} · ${data.reporting.timeZone}` : [dateFrom, dateTo].filter(Boolean).join(" to ") || "Today";
+  const range = data ? reportPeriodLabel(data.reporting) : "";
+  const reportReady = !loading && !error && loadedKey === buildQuery();
+
+  function handlePrint() {
+    const sheet = document.getElementById("report-sheet");
+    if (!sheet || !reportReady) return;
+    try { printLetterReport(sheet, title); }
+    catch (error) { setReprintMessage(error instanceof Error ? error.message : "Unable to open print preview."); }
+  }
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
-      <style>{`@media print {
-        body * { visibility: hidden; }
-        #report-sheet, #report-sheet * { visibility: visible; color: #111 !important; }
-        #report-sheet { position: absolute; left: 0; top: 0; width: 100%; background: white !important; }
-        #report-sheet svg * { color: inherit !important; }
-      }`}</style>
       <div className="border-b border-border/50 pb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-3xl font-bold tracking-tight">Reports</h1>
@@ -189,13 +240,14 @@ export default function AdminReports() {
             </label>
           )}
           {report !== "inventory" && <>
-          <Button onClick={() => window.print()} className="rounded-sm">Print</Button>
-          <Button variant="outline" onClick={() => exportCsv().catch(err => setError(err.message))} className="rounded-sm">Export CSV</Button>
-          <Button variant="outline" onClick={() => (report === "sales-tax" ? loadSalesTax() : load()).catch(err => setError(err.message))} className="rounded-sm">Refresh</Button>
+          <Button onClick={handlePrint} disabled={!reportReady} className="rounded-sm">Print (US Letter)</Button>
+          <Button variant="outline" disabled={!reportReady} onClick={() => exportCsv().catch(err => setReprintMessage(err.message))} className="rounded-sm">Export CSV</Button>
+          <Button variant="outline" onClick={() => void load()} className="rounded-sm">Refresh</Button>
           </>}
         </div>
       </div>
 
+      {reprintMessage && report !== "receipts" && <p role="status" className="text-sm">{reprintMessage}</p>}
       {report === "inventory" ? <InventoryOnHandReport /> : <>
       <Card className="rounded-sm border-border/50">
         <CardContent className="pt-4 grid grid-cols-1 md:grid-cols-6 gap-3 items-end">
@@ -229,7 +281,15 @@ export default function AdminReports() {
               {(data?.csrOptions ?? []).map((csr) => <option key={csr.id} value={csr.id}>{csr.name}</option>)}
             </select>
           </div>
-          <div>
+          {report === "sales-tax" ? <div>
+            <label className="block text-xs font-medium" htmlFor="sales-tax-tender">Payment group</label>
+            <select id="sales-tax-tender" className="h-9 w-full rounded-sm border border-input bg-background px-3 text-sm"
+              value={tenderScope} onChange={event => setTenderScope(event.target.value as TaxTenderScope)}>
+              <option value="all">Cash and digital (all tenders)</option>
+              <option value="digital">Digital only</option>
+              <option value="cash">Cash only</option>
+            </select>
+          </div> : report !== "exceptions" && <div>
             <div className="text-[10px] uppercase tracking-widest text-muted-foreground mb-1">Payment</div>
             <select aria-label="Payment method" className="h-9 w-full rounded-sm bg-background border border-input px-3 text-sm" value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
               <option value="all">All methods</option>
@@ -238,27 +298,27 @@ export default function AdminReports() {
               <option value="paypal_card">PayPal-processed card</option>
               <option value="customer_credit">Customer Credit</option>
             </select>
-          </div>
-          <div>
+          </div>}
+          {report !== "exceptions" && <div>
             <div className="text-[10px] uppercase tracking-widest text-muted-foreground mb-1">Product</div>
             <Input value={product} onChange={(e) => setProduct(e.target.value)} placeholder="Name contains" className="rounded-sm" />
-          </div>
-          <Button onClick={() => (report === "sales-tax" ? loadSalesTax() : load()).catch(err => setError(err.message))} className="rounded-sm">Apply Filters</Button>
+          </div>}
+          <Button onClick={() => void load()} className="rounded-sm">Apply Filters</Button>
         </CardContent>
       </Card>
 
-      {loading ? <div className="text-sm text-muted-foreground animate-pulse">Loading reports...</div> : error ? (
+      {loading || (!reportReady && !error) ? <div className="text-sm text-muted-foreground animate-pulse">Loading reports...</div> : error ? (
         <div className="text-sm text-destructive">{error}</div>
       ) : report === "sales-tax" && salesTax ? (
         <div id="report-sheet" className="space-y-4">
-          <div><h2 className="text-xl font-semibold">Sales &amp; Use Tax Return</h2><p className="text-xs text-muted-foreground">{[dateFrom, dateTo].filter(Boolean).join(" to ") || "All recorded tax snapshots"}. Draft working paper only—does not file a return or move funds.</p></div>
+          <div><h2 className="text-xl font-semibold">Sales &amp; Use Tax Return</h2><p className="text-xs text-muted-foreground">{reportPeriodLabel(salesTax.reporting)} · {salesTax.tenderScope === "all" ? "All tenders" : salesTax.tenderScope === "cash" ? "Cash only" : "Digital only"}.</p></div>
           <SalesTaxReturnReport data={salesTax} />
         </div>
       ) : data && (
         <div id="report-sheet" className="space-y-4">
           <div>
             <h2 className="text-xl font-semibold">{title}{report === "sales" ? ` · ${salesView === "time" ? "time period" : salesView === "product" ? "product" : "CSR"}` : ""}</h2>
-            <p className="text-xs text-muted-foreground">{range}. Sales times are Pacific. Inventory and suggested order use current stock. Sales use the latest 500 orders.</p>
+            <p className="text-xs text-muted-foreground">{range}.</p>
           </div>
           <ReportView report={report} salesView={salesView} data={data} onReprint={reprintReceipt} reprintingOrderId={reprintingOrderId} reprintMessage={reprintMessage} />
         </div>
@@ -600,14 +660,25 @@ function ExceptionsReport({ data }: { data: ReportsSummary }) {
 
 function SalesTaxReturnReport({ data }: { data: SalesTaxReport }) {
   return <div className="space-y-4">
+    <h3 className="text-lg font-semibold">Sales and tax by payment group</h3>
+    <Table headers={["Payment", "Orders", "Sales before tax", "Total paid", "Tax collected", "Tax refunded", "Tax payable"]}
+      rows={data.tenderSummaries.map(row => [
+        row.kind === "digital" ? "Digital" : row.kind === "cash" ? "Cash" : "Other / store credit",
+        qty(row.orders), money(row.salesBeforeTax), money(row.paymentsRecorded),
+        money(row.taxCollected), money(row.taxRefunded), money(row.taxPayable),
+      ])} />
+    <p className="text-sm text-muted-foreground">Sales are grouped by order date in the time zone shown. Cash and digital amounts exclude store credit used on split orders. Tax payable reflects recorded tax less refunds linked to the selected sales.</p>
+    {data.missingTaxSnapshots > 0 && <p role="status" className="text-sm text-amber-700">
+      {data.missingTaxSnapshots} orders lack a detailed tax snapshot. These totals use the tax recorded on those orders. Review them before filing.
+    </p>}
     <Numbers items={[["Tax collected", money(data.salesTaxCollected)], ["Refund adjustments", money(data.salesTaxRefunded)], ["Sales tax payable", money(data.netSalesTaxLiability)], ["Reconciled", data.reconciled ? "Yes" : `No · ${money(data.discrepancy)}`]]} />
-    <Card className="rounded-sm border-border/50"><CardHeader><CardTitle className="text-sm">CDTFA-401-EZ working paper</CardTitle></CardHeader><CardContent className="space-y-2 text-sm"><p className="text-muted-foreground">Prepared from recorded sales-tax snapshots. Review eligibility, seller account details, use-tax purchases, exemptions, and local schedules with the official return before filing.</p><Table headers={["401-EZ line", "Description", "Amount / status"]} rows={[
+    {data.tenderScope === "all" && <Card className="rounded-sm border-border/50"><CardHeader><CardTitle className="text-sm">CDTFA-401-EZ working paper</CardTitle></CardHeader><CardContent className="space-y-2 text-sm"><p className="text-muted-foreground">Prepared from recorded sales-tax snapshots. Review eligibility, seller account details, use-tax purchases, exemptions, and local schedules with the official return before filing.</p><Table headers={["401-EZ line", "Description", "Amount / status"]} rows={[
       ["1", "Total gross sales", money(data.grossSales)],
       ["2", "Purchases subject to use tax", "Not recorded in sales ledger — complete from purchase records"],
       ["3", "Total sales and use-tax base", `${money(data.grossSales)} plus any line 2 amount`],
       ["4–10", "Deductions / exemptions", `Discounts ${money(data.discounts)}; nontaxable sales ${money(data.nontaxableSales)} — classify per return instructions`],
       ["Tax payable", "Recorded tax collected less refunds", money(data.netSalesTaxLiability)],
-    ]} /><a className="text-sm underline" href="https://cdtfa.ca.gov/formspubs/cdtfa401ez.pdf" target="_blank" rel="noreferrer">Open the current CDTFA-401-EZ form</a></CardContent></Card>
+    ]} /><a className="text-sm underline" href="https://cdtfa.ca.gov/formspubs/cdtfa401ez.pdf" target="_blank" rel="noreferrer">Open the current CDTFA-401-EZ form</a></CardContent></Card>}
     <Card className="rounded-sm border-border/50"><CardHeader><CardTitle className="text-sm">Quarterly tax reserve</CardTitle></CardHeader><CardContent className="text-sm text-muted-foreground">Sales Tax Payable is the amount to reconcile before any reserve transfer. This application does not initiate, schedule, or confirm a PayPal savings transfer. Record a verified external transfer separately after accounting review.</CardContent></Card>
     <Table headers={["Jurisdiction", "Rate", "Taxable sales", "Tax collected", "Refunded", "Payable"]} rows={data.jurisdictions.map((row) => [row.jurisdiction, `${(row.taxRate * 100).toFixed(3)}%`, money(row.taxableAmount), money(row.taxCollected), money(row.taxRefunded), money(row.taxCollected - row.taxRefunded)])} />
     <Table headers={["Order", "Tender", "Sale", "Tax calculated", "Tax collected", "Tax refunded"]} rows={data.transactions.map((row) => [`#${row.orderId}`, row.paymentMethod, money(row.total), money(row.taxCalculated), money(row.taxCollected), money(row.taxRefunded)])} />
