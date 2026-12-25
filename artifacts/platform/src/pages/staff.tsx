@@ -59,6 +59,7 @@ type TemplateRow = {
   rowType: string;
   unitType: string;
   startingQuantityDefault: number;
+  parLevel?: number | null;
   catalogItemId: number | null;
   displayOrder: number;
 };
@@ -624,7 +625,9 @@ function ClockInPanel({ onClockIn, getToken }: {
                 <div key={row.id} className="flex items-center gap-3 px-6 py-2.5">
                   <div className="min-w-0 flex-1">
                     <div className="break-words text-sm font-medium">{row.itemName}</div>
-                    <div className="text-xs text-muted-foreground">On hand: {row.startingQuantityDefault ?? 0} {row.unitType}</div>
+                    <div className="text-xs text-muted-foreground">On hand: {row.startingQuantityDefault ?? 0} {row.unitType}
+                      {row.parLevel != null && <> · Par: {row.parLevel} {row.unitType}</>}
+                    </div>
                   </div>
                   <Input type="number" min="0" max="9999999.999" step="0.001" inputMode="decimal"
                     aria-label={`Opening count for ${row.itemName}`}
