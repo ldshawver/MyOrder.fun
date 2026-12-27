@@ -1,3 +1,4 @@
+import { ZappyLoginCampaign } from "@/components/zappy-login-campaign";
 import { RegisterOrderAttention } from "@/components/speed-order-navigation";
 import { RegisterModeProvider, type RegisterActivationRef } from "@/components/register-mode";
 import { SessionActivityGuard } from "@/components/session-activity-guard";
@@ -539,6 +540,7 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
   return (
     <>
       {disclaimer && <NdaModal userEmail={user.email} text={disclaimer.text} version={disclaimer.version} accepting={disclaimerAccepting} error={disclaimerError} onAccept={acceptDisclaimer} />}
+      {!disclaimer && !disclaimerError && sessionId && user.tenantId && <ZappyLoginCampaign key={`${sessionId}:${user.id}:${user.tenantId}`} scope={`${sessionId}:${user.id}:${user.tenantId}`} />}
       <SessionWatermark email={user.email} />
       <RegisterOrderAttention key={attentionScope} scope={attentionScope}>
       <RegisterModeProvider user={user} sessionId={sessionId} clerkUserId={clerkUser?.id} orgId={orgId} getToken={getToken} activation={registerActivation}>
@@ -586,6 +588,8 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
             <Route path="/admin/settings/holiday-decorations">{() => protect(<HolidaySettings />)}</Route>}
           {["global_admin", "admin", "supervisor"].includes(appRole) &&
             <Route path="/admin/settings/store-closures">{() => protect(<StorefrontClosures />)}</Route>}
+          {["global_admin", "admin", "supervisor"].includes(appRole) &&
+            <Route path="/admin/concierge-settings">{() => <AdminConciergeSettings role={appRole} tenantId={user.tenantId} />}</Route>}
           {["global_admin", "admin"].includes(appRole) && (
             <>
               <Route path="/admin/users">{() => protect(<AdminUsers />)}</Route>
@@ -598,7 +602,6 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
               <Route path="/admin/receipts">{() => protect(<AdminReceipts />)}</Route>
               <Route path="/admin/closeouts" component={AdminCloseouts} />
               <Route path="/admin/feedback" component={AdminFeedback} />
-              <Route path="/admin/concierge-settings" component={AdminConciergeSettings} />
               <Route path="/admin/credits" component={AdminCredits} />
               <Route path="/admin/reports">{() => protect(<AdminReports />)}</Route>
               <Route path="/admin/web-editor" component={AdminWebEditor} />

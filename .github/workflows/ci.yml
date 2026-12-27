@@ -104,7 +104,7 @@ jobs:
           MYORDER_CHECKOUT_DATABASE_URL: postgres://myorder_ci@localhost:5432/myorder_p0_owner_approval_checkout_ci
           MYORDER_REQUIRE_SHARED_STOCK_POSTGRES: "1"
           DB_SSL: "false"
-        run: pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/customer-checkout-route-postgres.integration.test.ts src/routes/__tests__/order-corrections-postgres.integration.test.ts src/routes/__tests__/customer-amounts-owed-postgres.integration.test.ts src/routes/__tests__/payment-review-postgres.integration.test.ts src/routes/__tests__/order-payment-evidence-postgres.integration.test.ts src/routes/__tests__/shared-stock-closeout-postgres.integration.test.ts src/routes/__tests__/zappy-support-postgres.integration.test.ts --no-file-parallelism
+        run: pnpm --filter @workspace/api-server exec vitest run src/routes/__tests__/customer-checkout-route-postgres.integration.test.ts src/routes/__tests__/order-corrections-postgres.integration.test.ts src/routes/__tests__/customer-amounts-owed-postgres.integration.test.ts src/routes/__tests__/payment-review-postgres.integration.test.ts src/routes/__tests__/order-payment-evidence-postgres.integration.test.ts src/routes/__tests__/shared-stock-closeout-postgres.integration.test.ts src/routes/__tests__/zappy-support-postgres.integration.test.ts src/routes/__tests__/zappy-campaigns-postgres.integration.test.ts --no-file-parallelism
       - name: Run durable CSR claim alert tests with mocked providers
         env:
           DATABASE_URL: postgres://myorder_ci@localhost:5432/myorder_p0_owner_approval_checkout_ci
@@ -140,6 +140,7 @@ jobs:
             await client.query('DROP TABLE digital_checkout_attempts');
             // Rewind chat tables created by the current-schema fixture, child first.
             await client.query('DROP TABLE support_messages, support_threads');
+            await client.query('DROP TABLE zappy_campaign_impressions, zappy_campaign_recipients, zappy_campaigns');
             // Rewind notification schema to the already-verified predecessor;
             // remove only synthetic new channel jobs in this CI database.
             await client.query("DELETE FROM order_notification_jobs WHERE notification_type IN ('csr_claim_push','csr_claim_sms')");
@@ -180,6 +181,7 @@ jobs:
             await client.query('DROP TABLE digital_checkout_attempts');
             // Rewind chat tables created by the current-schema fixture, child first.
             await client.query('DROP TABLE support_messages, support_threads');
+            await client.query('DROP TABLE zappy_campaign_impressions, zappy_campaign_recipients, zappy_campaigns');
             // Rewind notification schema to the already-verified predecessor;
             // remove only synthetic new channel jobs in this CI database.
             await client.query("DELETE FROM order_notification_jobs WHERE notification_type IN ('csr_claim_push','csr_claim_sms')");

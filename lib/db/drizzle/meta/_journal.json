@@ -512,6 +512,13 @@
       "when": 1799467200000,
       "tag": "0098_csr_claim_alerts",
       "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1799470800000,
+      "tag": "0099_zappy_scheduled_campaigns",
+      "breakpoints": true
     }
   ]
 }
