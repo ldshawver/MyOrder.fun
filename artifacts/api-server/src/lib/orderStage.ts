@@ -35,7 +35,6 @@ export function customerVisibleNote(value: unknown): string | null {
 /** Customer-safe snapshot for the live order hourglass. Never includes email. */
 export function orderStageView(input: {
   preparerFirstName?: string | null;
-  preparerLastName?: string | null;
   pickupNote?: unknown;
   notes?: string | null;
   acceptedAt?: Date | string | null;
@@ -47,10 +46,10 @@ export function orderStageView(input: {
   deliveryLabel?: string | null;
   departedAt?: Date | string | null;
 }): OrderStageView {
-  const preparerName = `${input.preparerFirstName ?? ""} ${input.preparerLastName ?? ""}`.trim() || null;
+  const preparerName = input.deliveryMethod === "pickup" ? input.preparerFirstName?.trim() || null : null;
   return {
     preparerName,
-    pickupInstructions: customerVisibleNote(input.pickupNote),
+    pickupInstructions: input.deliveryMethod === "pickup" ? customerVisibleNote(input.pickupNote) : null,
     specialNotes: customerVisibleNote(input.notes),
     acceptedAt: iso(input.acceptedAt),
     estimatedReadyAt: iso(input.estimatedReadyAt),
