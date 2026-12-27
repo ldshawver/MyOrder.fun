@@ -23,7 +23,7 @@ export function ZappyPresentationDialog({ campaign, onDismiss, onAcknowledge }: 
     catch {setError("Could not record your acknowledgment. Retry or choose Not now.");}
     finally {setBusy(false);}
   }
-  return <Dialog open onOpenChange={open=>{if(!open&&!busy)onDismiss();}}>
+  return <Dialog open onOpenChange={open=>{if(!open)onDismiss();}}>
     <DialogContent className="max-h-[92dvh] w-[calc(100%-2rem)] overflow-y-auto rounded-2xl text-center motion-reduce:animate-none">
       <p className="text-xs font-semibold uppercase tracking-widest text-muted-foreground">{announcement?"Zappy announcement":"Meet Zappy"}</p>
       {/* The existing looping GIF is 27 MB. Animate the existing small
@@ -35,7 +35,7 @@ export function ZappyPresentationDialog({ campaign, onDismiss, onAcknowledge }: 
       <DialogDescription className="whitespace-pre-wrap break-words text-base">{step.body}</DialogDescription>
       {!announcement && <p aria-live="polite" className="text-xs text-muted-foreground">Step {position+1} of {campaign.steps.length}</p>}
       {announcement ? <div className="flex flex-wrap justify-center gap-2">
-        <Button variant="outline" disabled={busy} onClick={onDismiss}>Not now</Button>
+        <Button variant="outline" onClick={onDismiss}>Not now</Button>
         <Button disabled={busy} onClick={()=>void acknowledge()}>{busy?"Saving…":"Acknowledge"}</Button>
       </div> : <div className="flex flex-wrap justify-center gap-2">
         <Button variant="outline" onClick={onDismiss}>Skip</Button>
@@ -53,12 +53,13 @@ export function ZappyLoginCampaign({ scope }: { scope:string }) {
   const { getToken }=useAuth();
   const [campaign,setCampaign]=useState<ZappyPresentation|null>(null);
   const alive=useRef(true);
+  const displayedId=useRef<string|null>(null);
   const running=useRef(false);
   const started=useRef(false);
   const request=useCallback(async(path:string)=>{
     const token=await getToken();
     if(!token)throw Error("Not signed in");
-    const response=await fetch(path,{method:"POST",cache:"no-store",headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},body:"{}"});
+    const response=await fetch(path,{method:"POST",cache:"no-store",signal:AbortSignal.timeout(8000),headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},body:"{}"});
     if(!response.ok)throw Error("Campaign unavailable");
     return response.json();
   },[getToken]);
@@ -67,7 +68,7 @@ export function ZappyLoginCampaign({ scope }: { scope:string }) {
     running.current=true;
     try {
       const data=await request("/api/zappy-campaigns/next");
-      if(alive.current)setCampaign(data.campaign?.steps?.length?data.campaign:null);
+      if(alive.current){const shown=data.campaign?.steps?.length?data.campaign:null;displayedId.current=shown?.id??null;setCampaign(shown);}
     } catch { /* optional presentation must never block login or ordering */ }
     finally {running.current=false;}
   },[request,scope]);
@@ -76,11 +77,12 @@ export function ZappyLoginCampaign({ scope }: { scope:string }) {
     if(!started.current){started.current=true;void next();}
     return()=>{alive.current=false;};
   },[next]);
-  function dismiss(){setCampaign(null);void next();}
+  function dismiss(){displayedId.current=null;setCampaign(null);void next();}
   async function acknowledge(){
     if(!campaign)return;
-    await request(`/api/zappy-campaigns/${encodeURIComponent(campaign.id)}/acknowledge`);
-    dismiss();
+    const id=campaign.id;
+    await request(`/api/zappy-campaigns/${encodeURIComponent(id)}/acknowledge`);
+    if(displayedId.current===id)dismiss();
   }
   return campaign?<ZappyPresentationDialog key={campaign.id} campaign={campaign} onDismiss={dismiss} onAcknowledge={acknowledge}/>:null;
 }
