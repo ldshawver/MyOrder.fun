@@ -2,13 +2,16 @@ import { createHash, createHmac, randomUUID } from "node:crypto";
 import pg from "pg";
 import { sql, type SQL } from "drizzle-orm";
 import { logger } from "./logger";
+import { clerkClient } from "@clerk/express";
 import { defaultHasPermission } from "./roles";
+import { sendPwaPushToUser, type PwaPushPayload } from "./pwaPushSender";
 
 const { Pool } = pg;
 const DEVICE_ALIAS = "MyOrder.fun";
 const MAX_ATTEMPTS = 5;
 const POLL_MS = 2_000;
 const IO_TIMEOUT_MS = 8_000;
+const CLAIM_ALERT_DELAY_SECONDS = 120;
 
 type SqlExecutor = { execute: (query: SQL) => Promise<unknown> };
 export async function enqueueOrderCreated(tx: SqlExecutor, tenantId: number, orderId: number, createdAt: Date, scheduledPickupAt?: Date): Promise<void> {
@@ -18,8 +21,24 @@ export async function enqueueOrderCreated(tx: SqlExecutor, tenantId: number, ord
   if (!event) return;
   const lightDueAt = new Date(Math.max(createdAt.getTime(), (scheduledPickupAt?.getTime() ?? 0) - 30 * 60_000));
   await tx.execute(sql`INSERT INTO order_notification_jobs (tenant_id,event_id,order_id,notification_type,next_attempt_at)
-    SELECT ${tenantId},${event.id},${orderId},kind,
-      CASE WHEN kind='tuya_on' THEN ${lightDueAt.toISOString()}::timestamptz ELSE now() END FROM (VALUES ('tuya_on'),('staff_sms')) AS kinds(kind)
+    VALUES (${tenantId},${event.id},${orderId},'tuya_on',${lightDueAt.toISOString()}::timestamptz)
+    ON CONFLICT DO NOTHING`);
+  // Capture the original routed shift/recipient; a later reassignment or shift
+  // must never inherit a stale alert. No backfill of pre-release events.
+  await tx.execute(sql`INSERT INTO order_notification_jobs
+    (tenant_id,event_id,order_id,notification_type,state,next_attempt_at,recipient_user_id,recipient_shift_id)
+    SELECT o.tenant_id,${event.id},o.id,kind,'claim_queued',
+      CASE WHEN kind='csr_claim_sms' THEN now()+(${CLAIM_ALERT_DELAY_SECONDS} * interval '1 second') ELSE now() END,
+      o.assigned_csr_user_id,o.assigned_shift_id
+    FROM orders o JOIN lab_tech_shifts s ON s.tenant_id=o.tenant_id AND s.id=o.assigned_shift_id AND s.tech_id=o.assigned_csr_user_id
+    JOIN users u ON u.tenant_id=o.tenant_id AND u.id=o.assigned_csr_user_id
+    CROSS JOIN (VALUES ('csr_claim_push'),('csr_claim_sms')) AS kinds(kind)
+    WHERE o.tenant_id=${tenantId} AND o.id=${orderId} AND o.routed_to='csr_shift'
+      AND o.accepted_at IS NULL AND o.fulfillment_status='submitted'
+      AND o.status IN ('pending','submitted','confirmed')
+      AND (o.payment_status='paid' OR (o.payment_status='unpaid' AND o.payment_method='cash' AND COALESCE(o.selected_payment_method,'cash')='cash'))
+      AND s.status='active' AND s.clocked_out_at IS NULL AND s.box_assignment_id IN ('sales-box-1','sales-box-2')
+      AND u.is_active=true AND u.status='approved'
     ON CONFLICT DO NOTHING`);
   // A future order must not extend the deadline of a currently lit alert.
   if (lightDueAt > createdAt) return;
@@ -31,10 +50,15 @@ export async function enqueueOrderCreated(tx: SqlExecutor, tenantId: number, ord
       generation=order_light_alerts.generation+1,updated_at=now()`);
 }
 
-type Job = { id: string; tenant_id: number; order_id: number; event_id: string; notification_type: "tuya_on" | "staff_sms"; attempts: number };
-type Recipient = { id: number; tenant_id: number | null; role: string; status: string | null; is_active: boolean | null; contact_phone: string | null; notification_preferences: unknown };
+type Job = { id: string; tenant_id: number; order_id: number; event_id: string; notification_type: "tuya_on" | "staff_sms" | "csr_claim_push" | "csr_claim_sms"; attempts: number; recipient_user_id: number | null; recipient_shift_id: number | null };
+type Recipient = { id: number; clerk_id: string; tenant_id: number | null; role: string; status: string | null; is_active: boolean | null; contact_phone: string | null; notification_preferences: unknown };
 type Config = { light_enabled: boolean; sms_enabled: boolean; alert_duration_seconds: number; general_assignee_user_id: number | null; general_fallback_user_id: number | null };
-export type NotificationProviders = { light: (on: boolean) => Promise<void>; sms: (phone: string, body: string) => Promise<string> };
+export type NotificationProviders = {
+  light: (on: boolean) => Promise<void>;
+  sms: (phone: string, body: string) => Promise<string>;
+  verifySmsContact?: (clerkId: string, phone: string) => Promise<boolean>;
+  push?: (input: { tenantId: number; userId: number; payload: PwaPushPayload }) => Promise<{ attempted: number; sent: number; failed: number; skipped: boolean }>;
+};
 
 export class NotificationFailure extends Error {
   constructor(readonly classification: "configuration" | "permanent" | "transient" | "uncertain") { super(classification); }
@@ -42,12 +66,27 @@ export class NotificationFailure extends Error {
 
 export const maskPhone = (value: string) => `***-***-${value.replace(/\D/g, "").slice(-4)}`;
 const retryDelay = (attempt: number) => Math.min(300_000, 1_000 * 2 ** Math.min(attempt, 8));
-const eligible = (user: Recipient | undefined | null, tenantId: number, role: "csr" | "general") =>
-  !!user && user.tenant_id === tenantId && user.is_active !== false && user.status === "approved" &&
-  (role === "csr" ? defaultHasPermission(user.role, "queue.claim") : ["admin", "supervisor"].includes(user.role)) &&
+const eligible = (user: Recipient, tenantId: number) =>
+  user.tenant_id === tenantId && user.is_active === true && user.status === "approved" &&
+  defaultHasPermission(user.role, "queue.claim") &&
   typeof user.contact_phone === "string" && /^\+[1-9]\d{7,14}$/.test(user.contact_phone) &&
-  !(user.notification_preferences && typeof user.notification_preferences === "object" &&
-    (user.notification_preferences as Record<string, unknown>).smsTexts === false);
+  !!user.notification_preferences && typeof user.notification_preferences === "object" &&
+  (user.notification_preferences as Record<string, unknown>).smsTexts === true;
+
+// A profile contact number is self-editable. Require matching verified
+// Clerk ownership before sending a staff SMS, never use unverified contacts.
+export async function verifyClerkSmsContact(clerkId: string, phone: string): Promise<boolean> {
+  if (!clerkId.startsWith("user_")) return false;
+  let timeout: NodeJS.Timeout | undefined;
+  try {
+    const user = await Promise.race([
+      clerkClient.users.getUser(clerkId),
+      new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), 5_000); timeout.unref(); }),
+    ]);
+    return user?.id === clerkId && user.phoneNumbers.some(number => number.phoneNumber === phone && number.verification?.status === "verified");
+  } catch { return false; }
+  finally { if (timeout) clearTimeout(timeout); }
+}
 
 // The only device identity used by this client is the server-managed ID; IPs
 // and customer-supplied values never enter this path.
@@ -108,32 +147,12 @@ export async function sendStaffSms(phone: string, body: string): Promise<string>
   return data.sid;
 }
 
-export async function chooseStaffRecipient(pool: pg.Pool, tenantId: number, orderId: number, config: Config): Promise<Recipient | null> {
-  const order = await pool.query<{ assigned_csr_user_id: number | null; assigned_shift_id: number | null; routed_to: string | null }>(
-    "SELECT assigned_csr_user_id,assigned_shift_id,routed_to FROM orders WHERE tenant_id=$1 AND id=$2", [tenantId, orderId]);
-  const row = order.rows[0];
-  if (!row) return null;
-  if (row.routed_to === "csr_shift" && row.assigned_csr_user_id && row.assigned_shift_id) {
-    const result = await pool.query<Recipient>(`SELECT u.id,u.tenant_id,u.role,u.status,u.is_active,u.contact_phone,u.notification_preferences
-      FROM users u JOIN lab_tech_shifts s ON s.tech_id=u.id AND s.tenant_id=u.tenant_id
-      WHERE u.tenant_id=$1 AND u.id=$2 AND s.id=$3 AND s.status='active' AND s.clocked_out_at IS NULL
-        AND s.box_assignment_id IN ('sales-box-1','sales-box-2')`,
-      [tenantId, row.assigned_csr_user_id, row.assigned_shift_id]);
-    if (eligible(result.rows[0], tenantId, "csr")) return result.rows[0]!;
-  }
-  for (const userId of [config.general_assignee_user_id, config.general_fallback_user_id]) {
-    if (!userId) continue;
-    const result = await pool.query<Recipient>("SELECT id,tenant_id,role,status,is_active,contact_phone,notification_preferences FROM users WHERE tenant_id=$1 AND id=$2", [tenantId, userId]);
-    if (eligible(result.rows[0], tenantId, "general")) return result.rows[0]!;
-  }
-  return null;
-}
-
-async function finishJob(pool: pg.Pool, job: Job, state: string, failureClass?: string, recipient?: Recipient, providerReference?: string) {
-  await pool.query(`UPDATE order_notification_jobs SET state=$2,failure_class=$3,recipient_user_id=$4,masked_destination=$5,provider_reference=$6,
-    completed_at=CASE WHEN $2='queued' THEN NULL ELSE now() END, next_attempt_at=CASE WHEN $2='queued' THEN now()+($7::integer * interval '1 millisecond') ELSE next_attempt_at END,
+async function finishJob(pool: pg.Pool | pg.PoolClient, job: Job, state: string, failureClass?: string, recipient?: Recipient, providerReference?: string) {
+  const persistedState = state === "queued" && job.notification_type.startsWith("csr_claim_") ? "claim_queued" : state;
+  await pool.query(`UPDATE order_notification_jobs SET state=$2,failure_class=$3,recipient_user_id=COALESCE($4,recipient_user_id),masked_destination=$5,provider_reference=$6,
+    completed_at=CASE WHEN $2 IN ('queued','claim_queued') THEN NULL ELSE now() END, next_attempt_at=CASE WHEN $2 IN ('queued','claim_queued') THEN now()+($7::integer * interval '1 millisecond') ELSE next_attempt_at END,
     lease_until=NULL,updated_at=now() WHERE id=$1`,
-    [job.id, state, failureClass ?? null, recipient?.id ?? null, recipient?.contact_phone ? maskPhone(recipient.contact_phone) : null,
+    [job.id, persistedState, failureClass ?? null, recipient?.id ?? null, recipient?.contact_phone ? maskPhone(recipient.contact_phone) : null,
       providerReference ?? null, retryDelay(job.attempts)]);
 }
 
@@ -170,24 +189,73 @@ async function processLight(pool: pg.Pool, job: Job, providers: NotificationProv
   } finally { client.release(); }
 }
 
-async function processSms(pool: pg.Pool, job: Job, providers: NotificationProviders) {
-  const config = await pool.query<Config>("SELECT * FROM order_notification_settings WHERE tenant_id=$1", [job.tenant_id]);
-  if (!config.rows[0]?.sms_enabled) { await finishJob(pool, job, "skipped", "disabled"); return; }
-  const recipient = await chooseStaffRecipient(pool, job.tenant_id, job.order_id, config.rows[0]);
-  if (!recipient?.contact_phone) { await finishJob(pool, job, "skipped", "no_eligible_recipient"); return; }
-  const queue = (await pool.query<{ routed_to: string | null }>("SELECT routed_to FROM orders WHERE tenant_id=$1 AND id=$2", [job.tenant_id, job.order_id])).rows[0]?.routed_to;
-  const queueLabel = queue === "csr_shift" && recipient.role === "csr" ? "your queue" : "General Queue";
-  const text = `New MyOrder.fun order #${job.order_id} is waiting in ${queueLabel}. Open MyOrder to review and claim it.`;
+async function processClaimAlert(pool: pg.Pool, job: Job, providers: NotificationProviders) {
+  const client = await pool.connect();
+  let dispatchStarted = false;
   try {
-    const reference = await providers.sms(recipient.contact_phone, text);
-    await finishJob(pool, job, "succeeded", undefined, recipient, reference);
-  } catch (error) {
-    const kind = error instanceof NotificationFailure ? error.classification : "uncertain";
-    // A timeout may follow a successful provider acceptance. Never re-send
-    // an ambiguous create request without a provider-backed idempotency key.
-    const state = kind === "transient" && job.attempts < MAX_ATTEMPTS ? "queued" : kind === "uncertain" ? "uncertain" : "failed";
-    await finishJob(pool, job, state, kind, recipient);
-  }
+    await client.query("BEGIN");
+    // Claim/close/reassignment update this same order row. Holding its lock
+    // (and shared shift/account locks) through a bounded provider call gives
+    // claim and dispatch a definite order, rather than a stale read race.
+    const result = await client.query<Recipient>(`SELECT u.id,u.clerk_id,u.tenant_id,u.role,u.status,u.is_active,u.contact_phone,u.notification_preferences
+      FROM orders o JOIN lab_tech_shifts s ON s.tenant_id=o.tenant_id AND s.id=o.assigned_shift_id AND s.tech_id=o.assigned_csr_user_id
+      JOIN users u ON u.tenant_id=o.tenant_id AND u.id=o.assigned_csr_user_id
+      WHERE o.tenant_id=$1 AND o.id=$2 AND o.routed_to='csr_shift'
+        AND o.assigned_csr_user_id=$3 AND o.assigned_shift_id=$4
+        AND o.accepted_at IS NULL AND o.fulfillment_status='submitted'
+        AND o.status IN ('pending','submitted','confirmed')
+        AND (o.payment_status='paid' OR (o.payment_status='unpaid' AND o.payment_method='cash' AND COALESCE(o.selected_payment_method,'cash')='cash'))
+        AND s.status='active' AND s.clocked_out_at IS NULL AND s.box_assignment_id IN ('sales-box-1','sales-box-2')
+        AND u.is_active=true AND u.status='approved'
+      FOR UPDATE OF o FOR SHARE OF s,u`,
+      [job.tenant_id, job.order_id, job.recipient_user_id, job.recipient_shift_id]);
+    const recipient = result.rows[0];
+    if (!recipient || !defaultHasPermission(recipient.role, "queue.claim")) {
+      await finishJob(client, job, "skipped", "no_active_unclaimed_assignment");
+    } else if (job.notification_type === "csr_claim_push") {
+      const prefs = recipient.notification_preferences as Record<string, unknown> | null;
+      if (prefs?.inAppAlerts === false || !providers.push) {
+        await finishJob(client, job, "skipped", prefs?.inAppAlerts === false ? "opted_out" : "configuration");
+      } else {
+        dispatchStarted = true;
+        const result = await providers.push({ tenantId: job.tenant_id, userId: recipient.id, payload: {
+          type: "order", title: "New MyOrder.fun order", body: "An order is waiting. Open Orders to review and claim it.",
+          url: "/orders", tag: `claim-order-${job.order_id}`,
+        } });
+        // A partial send or lost response is never retried: some devices may
+        // have received it already. SMS remains the independent escalation.
+        await finishJob(client, job, result.sent > 0 ? "succeeded" : result.failed > 0 ? "uncertain" : "skipped",
+          result.failed > 0 ? "push_delivery_uncertain" : result.skipped ? "configuration" : result.sent === 0 ? "no_subscription" : undefined);
+      }
+    } else {
+      const config = await client.query<Config>("SELECT * FROM order_notification_settings WHERE tenant_id=$1 FOR SHARE", [job.tenant_id]);
+      if (!config.rows[0]?.sms_enabled || process.env.SMS_ENABLED !== "true") {
+        await finishJob(client, job, "skipped", "disabled");
+      } else if (!eligible(recipient, job.tenant_id) || !recipient.contact_phone) {
+        await finishJob(client, job, "skipped", "no_eligible_recipient");
+      } else if (!providers.verifySmsContact || !await providers.verifySmsContact(recipient.clerk_id, recipient.contact_phone)) {
+        await finishJob(client, job, "skipped", "phone_not_verified");
+      } else {
+        dispatchStarted = true;
+        const text = `New MyOrder.fun order #${job.order_id} is still waiting. Open Orders to review and claim it.`;
+        try {
+          const reference = await providers.sms(recipient.contact_phone, text);
+          await finishJob(client, job, "succeeded", undefined, recipient, reference);
+        } catch (error) {
+          const kind = error instanceof NotificationFailure ? error.classification : "uncertain";
+          const state = kind === "transient" && job.attempts < MAX_ATTEMPTS ? "queued" : kind === "uncertain" ? "uncertain" : "failed";
+          await finishJob(client, job, state, kind, recipient);
+        }
+      }
+    }
+    await client.query("COMMIT");
+  } catch {
+    await client.query("ROLLBACK");
+    // Even if committing the result fails, never replay a potentially sent
+    // alert. Before provider dispatch, normal database failures may retry.
+    await finishJob(client, job, dispatchStarted ? "uncertain" : job.attempts < MAX_ATTEMPTS ? "queued" : "failed",
+      dispatchStarted ? "dispatch_result_uncertain" : "database_error");
+  } finally { client.release(); }
 }
 
 export async function processDueLightOff(pool: pg.Pool, providers: NotificationProviders): Promise<boolean> {
@@ -217,14 +285,19 @@ export async function processDueLightOff(pool: pg.Pool, providers: NotificationP
 
 export async function processOneNotificationJob(pool: pg.Pool, providers: NotificationProviders, tenantFilter: number | null = null): Promise<boolean> {
   // Expired SMS leases are uncertain: sending again could duplicate an SMS.
-  await pool.query("UPDATE order_notification_jobs SET state='uncertain',failure_class='worker_restart_after_dispatch',lease_until=NULL,updated_at=now() WHERE state='processing' AND notification_type='staff_sms' AND lease_until<now()");
-  const result = await pool.query<Job>(`UPDATE order_notification_jobs SET state='processing',attempts=attempts+1,lease_until=now()+interval '30 seconds',updated_at=now()
-    WHERE id=(SELECT id FROM order_notification_jobs WHERE (state='queued' OR (state='processing' AND notification_type='tuya_on' AND lease_until<now()))
+  await pool.query("UPDATE order_notification_jobs SET state='uncertain',failure_class='worker_restart_after_dispatch',lease_until=NULL,completed_at=now(),updated_at=now() WHERE ((state='processing' AND notification_type='staff_sms') OR state='claim_processing') AND lease_until<now()");
+  const result = await pool.query<Job>(`UPDATE order_notification_jobs SET state=CASE WHEN notification_type IN ('csr_claim_push','csr_claim_sms') THEN 'claim_processing' ELSE 'processing' END,attempts=attempts+1,lease_until=now()+interval '30 seconds',updated_at=now()
+    WHERE id=(SELECT id FROM order_notification_jobs WHERE (state IN ('queued','claim_queued') OR (state='processing' AND notification_type='tuya_on' AND lease_until<now()))
       AND ($1::integer IS NULL OR tenant_id=$1) AND next_attempt_at<=now()
+      AND (notification_type<>'csr_claim_sms' OR EXISTS (
+        SELECT 1 FROM order_notification_jobs p WHERE p.tenant_id=order_notification_jobs.tenant_id
+          AND p.order_id=order_notification_jobs.order_id AND p.notification_type='csr_claim_push'
+          AND p.state IN ('succeeded','skipped','failed','uncertain')
+          AND p.completed_at+(${CLAIM_ALERT_DELAY_SECONDS} * interval '1 second')<=now()))
       AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.id=order_notification_jobs.order_id AND o.tenant_id=order_notification_jobs.tenant_id
         AND order_notification_jobs.notification_type='tuya_on' AND o.delivery_method='pickup'
         AND o.pickup_schedule_snapshot->>'mode'='scheduled' AND o.pickup_at>now()+interval '30 minutes')
-      ORDER BY next_attempt_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`, [tenantFilter]);
+      ORDER BY CASE WHEN notification_type='csr_claim_push' THEN 0 ELSE 1 END,next_attempt_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`, [tenantFilter]);
   const job = result.rows[0];
   if (!job) return false;
   try {
@@ -234,7 +307,11 @@ export async function processOneNotificationJob(pool: pg.Pool, providers: Notifi
         AND status IN ('cancelled','refunded','archived','voided','completed')`, [job.order_id, job.tenant_id]);
       if (rowCount) await finishJob(pool, job, "skipped", "order_closed");
       else await processLight(pool, job, providers);
-    } else await processSms(pool, job, providers);
+    } else if (job.notification_type === "staff_sms") {
+      // Superseded legacy jobs must never send immediately or to off-shift
+      // fallback recipients when the new worker begins after deployment.
+      await finishJob(pool, job, "skipped", "legacy_sms_superseded");
+    } else await processClaimAlert(pool, job, providers);
   } catch {
     await finishJob(pool, job, "failed", "worker_error");
   }
@@ -244,7 +321,7 @@ export async function processOneNotificationJob(pool: pg.Pool, providers: Notifi
 }
 
 let timer: NodeJS.Timeout | null = null;
-export function startOrderNotificationWorker(providers: NotificationProviders = { light: sendTuyaSwitch, sms: sendStaffSms }) {
+export function startOrderNotificationWorker(providers: NotificationProviders = { light: sendTuyaSwitch, sms: sendStaffSms, push: sendPwaPushToUser, verifySmsContact: verifyClerkSmsContact }) {
   if (process.env.ORDER_NOTIFICATION_WORKER_ENABLED !== "1" || timer) return;
   const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 2, ...(process.env.DB_SSL === "false" ? { ssl: false } : {}) });
   let running = false;

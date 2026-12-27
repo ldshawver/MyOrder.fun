@@ -39,6 +39,16 @@ describe("PWA push repair implementation", () => {
     expect(smsRoute).toContain("sendPwaPushToTenant");
   });
 
+  it("CSR self-readiness shows safe setup booleans and targets browser push without tenant-wide order notifications", () => {
+    expect(route).toContain('router.get("/pwa/push/claim-alert-readiness"');
+    expect(route).toContain('defaultHasPermission(actor.role, "queue.claim")');
+    expect(route).toContain('verifyClerkSmsContact(actor.clerkId, actor.contactPhone!)');
+    expect(account).toContain('Check CSR alert readiness');
+    expect(account).toContain('Turn on SMS Texts');
+    expect(pushSender).toContain('subscriptions.filter(approvedBrowserEndpoint)');
+    expect(pushSender).toContain('AND user_id=${input.userId}');
+  });
+
   it("push event displays audible and renotify notification options", () => {
     expect(sw).toContain('self.addEventListener("push"');
     expect(sw).toContain('self.registration.showNotification');

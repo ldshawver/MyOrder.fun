@@ -29,38 +29,38 @@ export const FROZEN_RELEASE = Object.freeze({
   tree: "62b17c618a039694e9208f32b0c5ec61f733d644",
 });
 export const APPROVED_RELEASE = Object.freeze({
-  sha: "6f42732506271e623c4022b3bd77fd902bef98f7",
-  tree: "fcfb81ec063cf77c350289a5146bcf02fdc82a8e",
+  sha: "e1a5d538fe30241470bec4e2f3b6cf79233a7f07",
+  tree: "c2e1a1ac145676a04a022c88d4ccd4fe0e9b01d7",
   // Production's containerd-backed Docker image store reports the immutable
   // manifest digest as image.Id. Keep registry manifests and their referenced
   // image-config digests separate so neither identity can stand in for the other.
   manifests: Object.freeze({
-    api: "sha256:fbe858aa5ca3d5d3fcca3966d8b3554ff9605472dd8e18dd9c55cb7cb65d2d84",
-    platform: "sha256:058eaff081fb0a82e991cba93bde2889a0ababfea0bf9c4daeeab52f457834bb",
-    migrate: "sha256:991154a594389bd1a17f3959ce443769e11c8d566eba50da0b80f3a8f8dca9b0",
+    api: "sha256:06cab9dadc9b0dda9ccf6da24d3aba30a6e08ceecb5650d48f53f5f60f063f6f",
+    platform: "sha256:4d49e96243fcef0a7511a652571836ae3e5fcfbfb825571756ca610ec75179ff",
+    migrate: "sha256:f35fb348aabbeb49633c92c00d9fe7e07b923f6d272ea2dbb6197dc581478e3b",
   }),
   configs: Object.freeze({
-    api: "sha256:d239f0c7d98589c6fa06609cda44293e4bbb480ffe386f68efe55c23deab8a78",
-    platform: "sha256:3a95311d279f7ec0a5e089dc5662d36b4efc52310dec350c7da3b651e418c351",
-    migrate: "sha256:6e933d15f802799b95036e440d1d7a1c856502f054cee18a785398e1d2bf9194",
+    api: "sha256:882dca02dede2958d5436e0b302480571b23653a4666e238c42ca59b83b0916e",
+    platform: "sha256:3bdbf1027b0bc68b34b9df796ed372dd70007dc98bb537611ed8b5fa275dce38",
+    migrate: "sha256:32bc27eae92e0705ceccfd11e25f05f025925bf72b694d557b212677204c960e",
   }),
   revisions: Object.freeze({
-    api: "6f42732506271e623c4022b3bd77fd902bef98f7",
-    platform: "6f42732506271e623c4022b3bd77fd902bef98f7",
-    migrate: "6f42732506271e623c4022b3bd77fd902bef98f7",
+    api: "e1a5d538fe30241470bec4e2f3b6cf79233a7f07",
+    platform: "e1a5d538fe30241470bec4e2f3b6cf79233a7f07",
+    migrate: "e1a5d538fe30241470bec4e2f3b6cf79233a7f07",
   }),
   references: Object.freeze({
-    api: "ghcr.io/ldshawver/myorder-api@sha256:fbe858aa5ca3d5d3fcca3966d8b3554ff9605472dd8e18dd9c55cb7cb65d2d84",
-    platform: "ghcr.io/ldshawver/myorder-platform@sha256:058eaff081fb0a82e991cba93bde2889a0ababfea0bf9c4daeeab52f457834bb",
-    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:991154a594389bd1a17f3959ce443769e11c8d566eba50da0b80f3a8f8dca9b0",
+    api: "ghcr.io/ldshawver/myorder-api@sha256:06cab9dadc9b0dda9ccf6da24d3aba30a6e08ceecb5650d48f53f5f60f063f6f",
+    platform: "ghcr.io/ldshawver/myorder-platform@sha256:4d49e96243fcef0a7511a652571836ae3e5fcfbfb825571756ca610ec75179ff",
+    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:f35fb348aabbeb49633c92c00d9fe7e07b923f6d272ea2dbb6197dc581478e3b",
   }),
 });
 const APPROVED_PREDECESSOR = Object.freeze({
-  // Last successful guarded production deployment (run 52147016175).
+  // Last successful guarded production deployment (run 52142554591).
   // Preflight rechecks the actual runtime. This rollback target is application-only.
-  sha: "e1a5d538fe30241470bec4e2f3b6cf79233a7f07",
-  api: "sha256:06cab9dadc9b0dda9ccf6da24d3aba30a6e08ceecb5650d48f53f5f60f063f6f",
-  platform: "sha256:4d49e96243fcef0a7511a652571836ae3e5fcfbfb825571756ca610ec75179ff",
+  sha: "ad3d340fa06d713e7479bcb6a6aa05d09dde5819",
+  api: "sha256:a8a899ceb4e108f11648432ff0d1f5960138f47e7226d77dd1d441b52ccde179",
+  platform: "sha256:d5e35244c97f34f9ce1bc31081dfbc17f2eaf334faca2f249596c9daf583d694",
 });
 export const PRODUCTION_BASELINE = Object.freeze({
   // Verified from the live Compose containers before preparing this release.
@@ -639,18 +639,29 @@ export function assertProductionConfig(config, expected) {
   if (!["0", "1"].includes(api.ORDER_NOTIFICATION_WORKER_ENABLED))
     throw new Error("Production order notification worker setting is invalid");
   if (api.ORDER_NOTIFICATION_WORKER_ENABLED === "1") {
-    if (!/^\d+$/.test(String(api.TUYA_TENANT_ID ?? "")) || Number(api.TUYA_TENANT_ID) <= 0)
-      throw new Error("Production order light tenant is invalid");
-    for (const name of ["TUYA_CLIENT_ID", "TUYA_CLIENT_SECRET", "TUYA_API_BASE_URL", "TUYA_DEVICE_ID"]) {
-      if (typeof api[name] !== "string" || api[name].trim() === "")
-        throw new Error(`Required production order light setting is missing: ${name}`);
+    const lightKeys = ["TUYA_TENANT_ID", "TUYA_CLIENT_ID", "TUYA_CLIENT_SECRET", "TUYA_API_BASE_URL", "TUYA_DEVICE_ID"];
+    const hasLight = lightKeys.some(name => typeof api[name] === "string" && api[name].trim() !== "");
+    const hasPush = api.PUSH_ENABLED === "true";
+    const hasSms = api.SMS_ENABLED === "true";
+    if (!hasLight && !hasPush && !hasSms) throw new Error("Production order notification worker needs at least one configured channel");
+    if (hasPush && (!api.VAPID_PUBLIC_KEY || !api.VAPID_PRIVATE_KEY))
+      throw new Error("Production CSR push configuration is incomplete");
+    if (hasSms && (!api.TWILIO_ACCOUNT_SID || !api.TWILIO_AUTH_TOKEN || !api.TWILIO_PHONE_NUMBER))
+      throw new Error("Production CSR SMS configuration is incomplete");
+    if (hasLight) {
+      if (!/^\d+$/.test(String(api.TUYA_TENANT_ID ?? "")) || Number(api.TUYA_TENANT_ID) <= 0)
+        throw new Error("Production order light tenant is invalid");
+      for (const name of lightKeys.slice(1)) {
+        if (typeof api[name] !== "string" || api[name].trim() === "")
+          throw new Error(`Required production order light setting is missing: ${name}`);
+      }
+      let tuyaUrl;
+      try { tuyaUrl = new URL(api.TUYA_API_BASE_URL); }
+      catch { throw new Error("Production order light API URL is invalid"); }
+      if (tuyaUrl.protocol !== "https:" || tuyaUrl.pathname !== "/" || tuyaUrl.search || tuyaUrl.hash ||
+          !["openapi.tuyaus.com", "openapi.tuyaeu.com", "openapi.tuyain.com", "openapi.tuyacn.com", "openapi-ueaz.tuyaus.com", "openapi-weaz.tuyaeu.com"].includes(tuyaUrl.hostname))
+        throw new Error("Production order light API URL is not approved");
     }
-    let tuyaUrl;
-    try { tuyaUrl = new URL(api.TUYA_API_BASE_URL); }
-    catch { throw new Error("Production order light API URL is invalid"); }
-    if (tuyaUrl.protocol !== "https:" || tuyaUrl.pathname !== "/" || tuyaUrl.search || tuyaUrl.hash ||
-        !["openapi.tuyaus.com", "openapi.tuyaeu.com", "openapi.tuyain.com", "openapi.tuyacn.com", "openapi-ueaz.tuyaus.com", "openapi-weaz.tuyaeu.com"].includes(tuyaUrl.hostname))
-      throw new Error("Production order light API URL is not approved");
   }
   if (
     typeof db.POSTGRES_PASSWORD !== "string" ||
