@@ -16,6 +16,7 @@ import {
 import {
   buildClockSlip,
   buildDepositSlip,
+  buildDepositRestockLines,
   buildExpoTicket,
   buildShiftInventoryReport,
   buildShiftSalesReport,
@@ -216,5 +217,20 @@ describe("full-page documents", () => {
     expect(pdfSafeText("A\x1b@B‮C… 中")).toBe("A @B C... ?");
     const doc: ReportDocument = { title: "T\x1b", businessName: "B", generatedAt: ctx.generatedAt, timezone: "UTC", sections: [{ columns: [{ key: "a", label: "A" }], rows: [{ a: "x\x00y\u{1F600}" }] }] };
     await expect(renderReportPdf(doc)).resolves.toBeInstanceOf(Uint8Array);
+  });
+});
+
+describe("supervisor deposit restock section", () => {
+  it("shows shortages and missing counts while skipping items already at par", () => {
+    const text = plain(buildDepositRestockLines({ locationName: "Box 2", items: [
+      { catalogItemId: 1, name: "Needs four", unit: "each", par: 10, counted: 6, restock: 4 },
+      { catalogItemId: 2, name: "Already stocked", unit: "each", par: 2, counted: 2, restock: 0 },
+      { catalogItemId: 3, name: "Uncounted item", unit: "g", par: 5, counted: null, restock: null },
+    ] }));
+    expect(text).toContain("Box 2");
+    expect(text).toContain("Needs four");
+    expect(text).toContain("+4 each");
+    expect(text).toContain("Physical count needed");
+    expect(text).not.toContain("Already stocked");
   });
 });

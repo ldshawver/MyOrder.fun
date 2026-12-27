@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { holidaySettingsBody, resolveHoliday, type HolidayPreferences } from "../holidayDecorations";
+import { holidaySettingsBody, newYearDisplayYears, resolveHoliday, type HolidayPreferences } from "../holidayDecorations";
 
 const automatic: HolidayPreferences = { automatic: true, animated: true, disabled: [], manual: null };
 const at = (day: string, settings = automatic) => resolveHoliday(settings, "UTC", new Date(day + "T12:00:00Z"));
@@ -23,6 +23,16 @@ describe("holiday decoration calendar", () => {
     expect(resolveHoliday(automatic, "America/Los_Angeles", new Date("2026-07-05T06:59:59Z"))).toBe("independence");
     expect(resolveHoliday(automatic, "America/Los_Angeles", new Date("2026-07-05T07:00:00Z"))).toBeNull();
     expect(resolveHoliday(automatic, "Pacific/Auckland", new Date("2026-11-27T07:59:59Z"))).toBe("christmas");
+  });
+
+  it("computes each recurring New Year at tenant-local midnight without hardcoded years", () => {
+    expect(newYearDisplayYears("America/Los_Angeles", new Date("2027-01-01T07:59:59Z"))).toEqual({ current: 2026, upcoming: 2027 });
+    expect(newYearDisplayYears("America/Los_Angeles", new Date("2027-01-01T08:00:00Z"))).toEqual({ current: 2026, upcoming: 2027 });
+    expect(newYearDisplayYears("America/Los_Angeles", new Date("2027-12-27T12:00:00Z"))).toEqual({ current: 2027, upcoming: 2028 });
+    expect(newYearDisplayYears("America/Los_Angeles", new Date("2029-12-31T23:59:59Z"))).toEqual({ current: 2029, upcoming: 2030 });
+    expect(newYearDisplayYears("Pacific/Auckland", new Date("2030-01-01T12:00:00Z"))).toEqual({ current: 2030, upcoming: 2031 });
+    expect(at("2027-12-26")).toBe("newyear");
+    expect(at("2028-01-01")).toBe("newyear");
   });
 
   it("applies tenant preferences without modifying other tenants' schedules", () => {

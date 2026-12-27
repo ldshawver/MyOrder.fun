@@ -830,8 +830,9 @@ export async function enqueueOrderPrintJobs(order: {
     // Customer receipts use the configured safe-name mode. Staff tickets must
     // always show the Alavont product identity needed for fulfillment.
     const ticketData = await loadReceiptData(tenantId, order.id, "alavont_only");
-    const expoFallback = routeContext.locationId && routeContext.shiftId
-      ? () => resolveExpoPrinter({ tenantId, locationId: routeContext.locationId!, shiftId: routeContext.shiftId! })
+    const { locationId, shiftId } = documentBase;
+    const expoFallback = locationId != null && shiftId != null
+      ? () => resolveExpoPrinter({ tenantId, locationId, shiftId })
       : undefined;
     // Order placement produces only the affected workflow's Expo ticket. Work
     // tickets remain available as an explicit document type, but are not a
@@ -851,6 +852,7 @@ export async function enqueueOrderPrintJobs(order: {
         recordNoRoute: false,
       });
       if (result.status === "queued") pendingDispatches.push(() => dispatchJob(result.job, result.printer));
+      else if (result.status === "no-route") pLog.warn({ event: "expo_no_route", tenantId, orderId: order.id, reason: result.reason }, "expo ticket not printed: no route");
     }
   }
   if (pendingDispatches.length > 0) {

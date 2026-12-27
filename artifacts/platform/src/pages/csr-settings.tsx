@@ -1,6 +1,7 @@
+import { BackToSpeedOrder, useSpeedOrderEntry } from "@/components/speed-order-navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuth } from "@clerk/react";
-import { useParams } from "wouter";
+import { Link, useParams } from "wouter";
 import { useGetCurrentUser } from "@workspace/api-client-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -28,6 +29,7 @@ function makeId(prefix: string) {
 }
 
 export default function CsrSettings() {
+  const speedOrderEntry = useSpeedOrderEntry();
   const { section } = useParams<{ section?: string }>();
   const activeSection = sections.some(s => s.key === section) ? section as SectionKey : "pickup";
   const { getToken } = useAuth();
@@ -141,22 +143,26 @@ export default function CsrSettings() {
   return (
     <div className="space-y-6 max-w-5xl mx-auto">
       <div className="border-b border-border/50 pb-5">
-        <h1 className="text-3xl font-bold tracking-tight">CSR Settings</h1>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="text-3xl font-bold tracking-tight">CSR Settings</h1>
+          <BackToSpeedOrder />
+        </div>
         <p className="text-sm text-muted-foreground mt-1">Shift locations, customer pickup instructions, delivery options, and Raspberry Pi Wi-Fi setup.</p>
       </div>
 
       <div className="flex flex-wrap gap-2">
         {sections.map(({ key, label, icon: Icon }) => (
-          <a
+          <Link
             key={key}
             href={`/csr-settings/${key}`}
+            state={speedOrderEntry}
             className={`inline-flex items-center gap-2 rounded-sm border px-3 py-2 text-xs font-semibold transition-colors ${
               activeSection === key ? "border-primary/40 bg-primary/10 text-primary" : "border-border/50 text-muted-foreground hover:text-foreground"
             }`}
           >
             <Icon size={14} />
             {label}
-          </a>
+          </Link>
         ))}
       </div>
 

@@ -14,6 +14,7 @@ import { logger } from "../lib/logger";
 import { z } from "zod/v4";
 import { clerkClient } from "@clerk/express";
 import { syncUserToClerk, syncProfileToClerk } from "../lib/clerkSync";
+import { deliveryContactPhone } from "../lib/deliveryContactPhone";
 import { ensureProvisioningSchema, normalizeEmail, fetchAndProvisionClerkUser } from "../lib/userProvisioning";
 import { normalizeNotificationPreferences, notificationPreferencesSchema } from "../lib/notificationPrefs";
 import { assertTemporaryProfileImage, finalizeProfileImage } from "../lib/profileImageStore";
@@ -456,8 +457,9 @@ router.get("/users", requireRole("global_admin", "admin", "supervisor"), async (
 // PATCH /api/users/me/phone — user updates their own contact phone number
 router.patch("/users/me/phone", async (req, res): Promise<void> => {
   const user = req.dbUser!;
-  const { contactPhone } = req.body as { contactPhone?: string };
-  const phone = contactPhone?.trim() || null;
+  const parsed = z.object({ contactPhone: z.string().max(64) }).strict().safeParse(req.body);
+  const phone = parsed.success ? deliveryContactPhone(parsed.data.contactPhone) : null;
+  if (!phone) { res.status(422).json({ error: "DELIVERY_CONTACT_PHONE_INVALID", message: "Enter a valid contact phone number (10 US digits or +country code)." }); return; }
   const [updated] = await db
     .update(usersTable)
     .set({ contactPhone: phone })

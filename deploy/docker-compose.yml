@@ -93,6 +93,12 @@ services:
       TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID}
       TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN}
       TWILIO_PHONE_NUMBER: ${TWILIO_PHONE_NUMBER}
+      # Explicit server-side browser push credentials; empty values skip push.
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      VAPID_SUBJECT: ${VAPID_SUBJECT:-mailto:support@myorder.fun}
+      PUSH_ENABLED: ${PUSH_ENABLED:-false}
+      SMS_ENABLED: ${SMS_ENABLED:-false}
       # Tenant-scoped new-order light alerts remain off unless an operator
       # supplies every server-side Tuya value and explicitly starts the worker.
       ORDER_NOTIFICATION_WORKER_ENABLED: ${ORDER_NOTIFICATION_WORKER_ENABLED:-0}

@@ -4,11 +4,10 @@ import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { useAiConciergeChat, AiChatMessage, type CatalogItem } from "@workspace/api-client-react";
 import { useAuth } from "@clerk/react";
 import { Input } from "@/components/ui/input";
-import { Send, ImageOff, ChevronRight, ChevronLeft, FlaskConical, ShoppingCart, Package, X, RotateCcw, Plus, Trash2 } from "lucide-react";
+import { Send, ImageOff, ChevronRight, FlaskConical, ShoppingCart, Package, Plus, Trash2 } from "lucide-react";
 import { Link } from "wouter";
 import { useCart } from "@/contexts/CartContext";
 
-const INTRO_KEY = "hasSeenConciergeIntro_v2";
 const ZAPPY_HERO_IMAGE = "/assets/media/happy-animated.gif";
 const ZAPPY_AVATAR_IMAGE = "/zappy-new.png";
 
@@ -187,152 +186,6 @@ function SendFlash({ show }: { show: boolean }) {
   );
 }
 
-// ─── Welcome Modal ────────────────────────────────────────────────────────────
-type IntroStep = { emoji: string; title: string; body: string; cta: string };
-
-const DEFAULT_STEPS: IntroStep[] = [
-  {
-    emoji: "⚡",
-    title: "Hey! I'm Zappy",
-    body: "Your personal shopping buddy for your tenant catalogue. No judgment, no awkwardness — just help finding what you need.",
-    cta: "Let's go!",
-  },
-  {
-    emoji: "🛍️",
-    title: "Explore the Menu",
-    body: "Browse hundreds of products by category or just tell me what you're into. Search it, ask me, or I'll recommend something that fits. We'll find it together.",
-    cta: "Got it, nice!",
-  },
-  {
-    emoji: "🛒",
-    title: "Order Like a Pro",
-    body: "Take a quick look at your cart before checking out. Double-check the details — quantities, product names, the works. Once it's in, it's in. No stress though, I got you.",
-    cta: "Sounds good!",
-  },
-  {
-    emoji: "📱",
-    title: "Track It & Chill",
-    body: "After checkout, updates come straight here — no calls needed. Sit back, relax. When your order's ready, you'll know. I'll be here if you need anything else.",
-    cta: "I'm ready ⚡",
-  },
-];
-
-function WelcomeModal({ onClose, steps }: { onClose: () => void; steps: IntroStep[] }) {
-  const [step, setStep] = useState(0);
-  const shouldReduceMotion = useReducedMotion();
-  const isLast = step === steps.length - 1;
-  const current = steps[step];
-
-  function finish() { localStorage.setItem(INTRO_KEY, "true"); onClose(); }
-
-  return (
-    <motion.div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: "rgba(5,10,22,0.88)", backdropFilter: "blur(12px)" }}
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-    >
-      <motion.div
-        className="relative w-full max-w-sm rounded-3xl overflow-hidden"
-        style={{
-          background: "linear-gradient(160deg, hsl(220 42% 12%), hsl(230 40% 9%))",
-          border: "1px solid rgba(59,130,246,0.3)",
-          boxShadow: "0 0 80px rgba(59,130,246,0.2), 0 40px 80px rgba(0,0,0,0.7)",
-        }}
-        initial={shouldReduceMotion ? {} : { scale: 0.7, opacity: 0, y: 40 }}
-        animate={{ scale: 1, opacity: 1, y: 0 }}
-        transition={{ type: "spring", stiffness: 320, damping: 24 }}
-      >
-        {/* Top glow bar */}
-        <motion.div
-          className="h-1 w-full"
-          style={{ background: `linear-gradient(90deg, transparent, ${MOOD_GLOWS.speaking.a}, transparent)` }}
-          animate={{ opacity: [0.6, 1, 0.6] }}
-          transition={{ duration: 1.4, repeat: Infinity }}
-        />
-
-        <div className="p-7">
-          {/* Close */}
-          <button
-            onClick={finish}
-            className="absolute top-4 right-4 w-8 h-8 rounded-xl flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-white/10 transition-all"
-          >
-            <X size={14} />
-          </button>
-
-          {/* Zappy bouncing excitedly */}
-          <motion.div
-            className="flex justify-center mb-5"
-            animate={shouldReduceMotion ? {} : { y: [0, -8, 0] }}
-            transition={{ duration: 0.6, repeat: Infinity, ease: "easeInOut" }}
-          >
-            <ZappyHero size={88} mood="speaking" />
-          </motion.div>
-
-          {/* Step content */}
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={step}
-              className="text-center"
-              initial={shouldReduceMotion ? {} : { opacity: 0, scale: 0.92, y: 12 }}
-              animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={shouldReduceMotion ? {} : { opacity: 0, scale: 1.04, y: -12 }}
-              transition={{ duration: 0.22, type: "spring", stiffness: 350 }}
-            >
-              <div className="text-3xl mb-3">{current.emoji}</div>
-              <h2 className="text-xl font-extrabold mb-3 tracking-tight">{current.title}</h2>
-              <p className="text-sm text-muted-foreground leading-relaxed">{current.body}</p>
-            </motion.div>
-          </AnimatePresence>
-
-          {/* Progress dots */}
-          <div className="flex justify-center gap-2 mt-6 mb-5">
-            {steps.map((_, i) => (
-              <motion.button
-                key={i}
-                onClick={() => setStep(i)}
-                whileHover={{ scale: 1.4 }}
-                whileTap={{ scale: 0.8 }}
-              >
-                <motion.div
-                  className="rounded-full"
-                  animate={{ width: i === step ? 24 : 8, background: i === step ? "#60A5FA" : "rgba(96,165,250,0.22)" }}
-                  style={{ height: 8 }}
-                  transition={{ duration: 0.25 }}
-                />
-              </motion.button>
-            ))}
-          </div>
-
-          {/* Buttons */}
-          <div className="flex gap-2.5">
-            {step > 0 && (
-              <motion.button
-                onClick={() => setStep(s => s - 1)}
-                className="flex-1 h-12 rounded-2xl text-sm font-bold border border-border/40 text-muted-foreground hover:text-foreground hover:border-border/70 flex items-center justify-center gap-1.5 transition-all"
-                whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }}
-              >
-                <ChevronLeft size={13} /> Back
-              </motion.button>
-            )}
-            <motion.button
-              onClick={() => isLast ? finish() : setStep(s => s + 1)}
-              className="flex-1 h-12 rounded-2xl font-extrabold text-sm text-white flex items-center justify-center gap-2"
-              style={{ background: "linear-gradient(135deg, #3B82F6, #8B5CF6)", boxShadow: "0 4px 24px rgba(139,92,246,0.4)" }}
-              whileHover={{ scale: 1.04, boxShadow: "0 6px 32px rgba(139,92,246,0.6)" }}
-              whileTap={{ scale: 0.96 }}
-            >
-              {current.cta}
-              {!isLast && <ChevronRight size={14} />}
-            </motion.button>
-          </div>
-        </div>
-      </motion.div>
-    </motion.div>
-  );
-}
-
 // ─── Quick action tiles ───────────────────────────────────────────────────────
 const ACTIONS = [
   { icon: <FlaskConical size={16} />, label: "Browse Menu", sub: "Explore products", href: "/catalog", color: "from-blue-600/20 to-blue-700/10", border: "border-blue-500/30" },
@@ -362,20 +215,14 @@ export default function AiConcierge() {
     { role: "assistant", content: INITIAL_MSG },
   ]);
   const [suggestedItems, setSuggestedItems] = useState<CatalogItem[]>([]);
-  const [showIntro, setShowIntro] = useState(() => { try { return !localStorage.getItem(INTRO_KEY); } catch { return false; } });
   const [sendFlash, setSendFlash] = useState(false);
   const [zappyMood, setZappyMood] = useState<ZappyMood>("idle");
-  const [introSteps, setIntroSteps] = useState<IntroStep[]>(DEFAULT_STEPS);
   const [promotedItems, setPromotedItems] = useState<CatalogItem[]>([]);
   const [cartActionFeedback, setCartActionFeedback] = useState<string | null>(null);
 
   useEffect(() => {
     getToken().then(token => {
       const h = { Authorization: `Bearer ${token}` };
-      fetch("/api/concierge/intro-steps", { headers: h })
-        .then(r => r.ok ? r.json() : null)
-        .then(data => { if (Array.isArray(data) && data.length > 0) setIntroSteps(data); })
-        .catch(() => {});
       fetch("/api/concierge/promoted", { headers: h })
         .then(r => r.ok ? r.json() : [])
         .then(data => { if (Array.isArray(data)) setPromotedItems(data as CatalogItem[]); })
@@ -450,9 +297,6 @@ export default function AiConcierge() {
       <div className="relative z-10 mb-3 flex justify-end"><CustomerSupportChat context={{ subject: "general" }} /></div>
       <BackgroundField />
       <SendFlash show={sendFlash} />
-      <AnimatePresence>
-        {showIntro && <WelcomeModal onClose={() => setShowIntro(false)} steps={introSteps} />}
-      </AnimatePresence>
 
       {/* Cart action feedback toast */}
       <AnimatePresence>
@@ -494,14 +338,6 @@ export default function AiConcierge() {
             </div>
             <div className="text-sm text-muted-foreground mt-0.5 font-medium">Your order concierge · asks no questions, finds anything</div>
           </div>
-          <motion.button
-            onClick={() => setShowIntro(true)}
-            className="shrink-0 h-9 px-3 rounded-xl text-xs font-bold border border-border/40 text-muted-foreground hidden sm:flex items-center gap-1.5"
-            whileHover={{ scale: 1.05, borderColor: "rgba(96,165,250,0.4)" }}
-            whileTap={{ scale: 0.95 }}
-          >
-            <RotateCcw size={10} /> Intro
-          </motion.button>
         </motion.div>
 
         {/* ── Content grid ───────────────────────────────────────────────── */}

@@ -1,14 +1,16 @@
+import { StaffSupportInbox } from "@/components/zappy-support-chat";
+import { BackToSpeedOrder, useOrderAttention, useSpeedOrderEntry } from "@/components/speed-order-navigation";
 import { SupervisorOrderEditor } from "@/components/SupervisorOrderEditor";
 import { OrderCardDetails } from "@/components/OrderCardDetails";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@clerk/react";
-import { getGetOrderQueryKey, useGetOrder, useListOrders, useGetCurrentUser, type Order } from "@workspace/api-client-react";
+import { useGetCurrentUser, type Order } from "@workspace/api-client-react";
 import { Link } from "wouter";
 import { canAccessStaffRoute } from "@/lib/routingPolicy";
-import { Plus, Package, Clock, ShieldAlert, ShoppingCart } from "lucide-react";
+import { Plus, Package, Clock, ShieldAlert } from "lucide-react";
 import AnimatedHourglass from "@/components/AnimatedHourglass";
-import { CustomerOrderStage } from "@/components/CustomerOrderStage";
+import { CustomerOrders } from "@/components/CustomerOrders";
 import { SupervisorDelayedOrders } from "@/components/SupervisorDelayedOrders";
 import { normalizeNotificationRole } from "@/hooks/usePushNotifications";
 import { OrderCourier } from "@/components/OrderCourier";
@@ -19,7 +21,6 @@ type StaffOrder = Order & { fulfillmentStatus?: string | null; fulfillmentGroups
 const canPrepare = (order: StaffOrder) => order.status !== "closed_for_payment_review" && (order.paymentStatus === "paid" ||
   (order.paymentStatus === "unpaid" && (order.selectedPaymentMethod ?? order.paymentMethod) === "cash"));
 
-const CLOSED_ORDER_STATES = new Set(["completed", "cancelled", "canceled", "refunded", "voided", "archived", "delivered", "closed_for_payment_review"]);
 
 function CashCloseout({ order, getToken, onClosed }: {
   order: Order; getToken: () => Promise<string | null>; onClosed: () => Promise<void>;
@@ -104,11 +105,9 @@ function PaymentBadge({ status }: { status: string }) {
 export default function Orders() {
   const { getToken } = useAuth();
   const queryClient = useQueryClient();
-  const { data, isLoading } = useListOrders(
-    { limit: 50 },
-    { query: { queryKey: ["listOrders"] } }
-  );
-  const { data: user } = useGetCurrentUser({ query: { queryKey: ["getCurrentUser"] } });
+  const speedOrderEntry = useSpeedOrderEntry();
+  const { unreadIds } = useOrderAttention();
+  const { data: user, isLoading } = useGetCurrentUser({ query: { queryKey: ["getCurrentUser"] } });
   const userRole = normalizeNotificationRole(user?.role);
   const isCustomer = userRole === "user";
   const isSupervisor = ["global_admin", "admin", "supervisor"].includes(userRole);
@@ -138,18 +137,9 @@ export default function Orders() {
     }
   }, [getToken, isCustomer, isSupervisor, reviewMode, reviewCursor]);
 
-  useEffect(() => { void refreshStaffOrders(); }, [refreshStaffOrders]);
+  useEffect(() => { void refreshStaffOrders(); }, [refreshStaffOrders, unreadIds]);
 
-  // The API enforces tenant and ownership scoping; customers see only their own persisted orders.
-  const visibleOrders = useMemo(() => isCustomer ? (data?.orders ?? []) : staffOrders, [data?.orders, isCustomer, staffOrders]);
-  const liveOrderId = useMemo(() => {
-    const live = visibleOrders.filter(order => !CLOSED_ORDER_STATES.has(order.status.toLowerCase()));
-    return live.sort((a, b) => b.id - a.id)[0]?.id ?? 0;
-  }, [visibleOrders]);
-  const { data: liveOrder, isLoading: isLiveLoading } = useGetOrder(
-    liveOrderId,
-    { query: { enabled: isCustomer && liveOrderId > 0, queryKey: getGetOrderQueryKey(liveOrderId) } },
-  );
+  const visibleOrders = staffOrders;
 
   const hasPendingOrders = visibleOrders.some(o =>
     o.status === "pending" || o.status === "processing"
@@ -200,31 +190,9 @@ export default function Orders() {
   }, [actioningOrderId, getToken, isSupervisor, queryClient, refreshStaffOrders]);
 
   if (isCustomer) {
-    return (
-      <div className="space-y-6">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-bold tracking-tight" data-testid="text-title">Order Status</h1>
-          <p className="text-muted-foreground text-sm mt-1">The order being prepared right now.</p>
-        </div>
-        {isLoading || (liveOrderId > 0 && isLiveLoading) ? (
-          <div className="flex flex-col items-center justify-center py-24 gap-6">
-            <AnimatedHourglass size={160} message="Loading your order..." />
-          </div>
-        ) : liveOrder ? (
-          <CustomerOrderStage order={liveOrder} />
-        ) : (
-          <div className="glass-card rounded-2xl flex flex-col items-center justify-center py-20 text-center px-6" data-testid="text-empty-state">
-            <div className="w-14 h-14 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center mb-4">
-              <ShoppingCart size={24} className="text-primary" />
-            </div>
-            <h3 className="font-semibold text-base mb-2">No order is being prepared</h3>
-            <p className="text-sm text-muted-foreground max-w-xs mb-6">When you place an order, the hourglass and preparation updates show up here.</p>
-            <Link href="/cart" className="inline-flex items-center gap-2 text-sm font-semibold bg-primary text-primary-foreground px-5 py-2.5 rounded-xl hover:opacity-90 transition-all">
-              <ShoppingCart size={15} />
-              My Cart
-            </Link>
-          </div>
-        )}
+    return user ? <CustomerOrders key={user.id} user={user} /> : (
+      <div className="flex flex-col items-center justify-center py-24 gap-6">
+        <AnimatedHourglass size={160} message="Loading your account..." />
       </div>
     );
   }
@@ -250,15 +218,7 @@ export default function Orders() {
             <button type="button" className="rounded border px-3 py-2 text-sm" disabled={staffLoading || !reviewNextCursor} onClick={() => setReviewCursor(reviewNextCursor)}>Older review closures</button>
           </>}
 
-          {canAccessStaffRoute(user?.role) && (
-            <Link
-              href="/staff/speed-order"
-              className="inline-flex items-center rounded-xl border border-border px-5 py-3 text-sm font-semibold hover:bg-muted"
-              data-testid="link-speed-order"
-            >
-              Speed Order
-            </Link>
-          )}
+          {canAccessStaffRoute(user?.role) && <BackToSpeedOrder />}
           <Link
             href="/catalog"
             className="shrink-0 inline-flex items-center gap-2 text-sm font-semibold bg-primary text-primary-foreground px-5 py-3 rounded-xl hover:opacity-90 transition-all shadow-lg shadow-primary/20"
@@ -270,6 +230,7 @@ export default function Orders() {
           </div>
       </div>
 
+      {canAccessStaffRoute(user?.role) && <StaffSupportInbox />}
       {isSupervisor && <SupervisorDelayedOrders />}
 
       {staffError && <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive" role="alert">{staffError}</div>}
@@ -334,7 +295,7 @@ export default function Orders() {
                 className="glass-card card-hover-glow rounded-2xl p-4 min-w-0 group"
                 data-testid={`row-order-${order.id}`}
               >
-                <Link href={`/orders/${order.id}`} className="block">
+                <Link href={`/orders/${order.id}`} state={speedOrderEntry} className="block">
                   <div className="flex items-start justify-between gap-3 mb-3">
                   <div>
                     <div className="text-sm font-bold font-mono text-primary group-hover:underline" data-testid={`link-order-${order.id}`}>#{order.id}</div>
@@ -347,6 +308,7 @@ export default function Orders() {
                 <div className="flex items-end justify-between gap-3">
                   <div className="text-sm font-medium text-foreground/80 truncate min-w-0">{order.customerName || "—"}</div>
                   <div className="flex flex-wrap justify-end gap-2 shrink-0">
+                    {unreadIds.includes(order.id) && <span className="rounded-full bg-cyan-200 px-2 text-xs font-bold text-slate-900">New</span>}
                     <StatusBadge status={order.status} />
                     <PaymentBadge status={order.paymentStatus} />
                   </div>

@@ -67,7 +67,7 @@ describe("Speed Order staff screen", () => {
 
   it("uses the viewport as a dedicated register and offers browser full screen", () => {
     expect(layout).toContain('location === "/staff/speed-order"');
-    expect(layout).toContain('aria-label="Speed Order register"');
+    expect(layout).toContain('speedScreen ? "Speed Order register"');
     expect(page).toContain("document.documentElement.requestFullscreen()");
     expect(page).toContain('document.addEventListener("fullscreenchange", update)');
     expect(page).toContain('lg:overflow-y-auto');

@@ -10,6 +10,9 @@ import { useEffect, useState } from "react";
 import { useAuth, useClerk, useUser } from "@clerk/react";
 import { repairPushNotifications } from "@/lib/pwaPushRepair";
 
+type ClaimReadiness = { shiftActive:boolean; pushOptIn:boolean; pushSubscribed:boolean; pushProviderConfigured:boolean;
+  smsOptIn:boolean; phoneVerified:boolean; smsTenantEnabled:boolean; smsProviderConfigured:boolean };
+const staffRoles = ["csr","supervisor","admin","global_admin"];
 type InAppAlertMode = "silent" | "sound" | "vibrate" | "sound_vibrate";
 type NotificationPreferences = {
   inAppAlerts: boolean;
@@ -52,6 +55,9 @@ export default function Account() {
   const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFERENCES);
   const [saving, setSaving] = useState(false);
   const [repairingPush, setRepairingPush] = useState(false);
+  const [claimReadiness, setClaimReadiness] = useState<ClaimReadiness | null>(null);
+  const [claimReadinessMessage, setClaimReadinessMessage] = useState("");
+  const [checkingClaimReadiness, setCheckingClaimReadiness] = useState(false);
   const [pushRepairMsg, setPushRepairMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [msg, setMsg] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
@@ -63,6 +69,8 @@ export default function Account() {
       setAvatarUrl(user.avatarUrl ?? "");
       setProfileImageUploadId(null);
       const prefs = normalizeNotificationPreferences(user.notificationPreferences);
+      // Staff SMS is explicit opt-in; don't display a legacy inferred "On".
+      if (staffRoles.includes(user.role) && (user.notificationPreferences as Partial<NotificationPreferences> | null)?.smsTexts !== true) prefs.smsTexts = false;
       setNotificationPreferences(prefs);
       localStorage.setItem("notification_preferences", JSON.stringify(prefs));
     }
@@ -160,6 +168,7 @@ export default function Account() {
 
   async function saveNotificationPreferences(next: NotificationPreferences) {
     setNotificationPreferences(next);
+    setClaimReadiness(null);
     localStorage.setItem("notification_preferences", JSON.stringify(next));
     setMsg(null);
     try {
@@ -188,6 +197,19 @@ export default function Account() {
     } finally {
       setRepairingPush(false);
     }
+  }
+
+  async function checkClaimReadiness() {
+    setCheckingClaimReadiness(true);
+    setClaimReadiness(null);
+    setClaimReadinessMessage("");
+    try {
+      const token = await getToken();
+      const response = await fetch(`${import.meta.env.BASE_URL}api/pwa/push/claim-alert-readiness`, { headers: { Authorization: `Bearer ${token}` } });
+      if (!response.ok) throw new Error("Could not check CSR alert readiness.");
+      setClaimReadiness(await response.json());
+    } catch (error) { setClaimReadinessMessage(error instanceof Error ? error.message : "Could not check CSR alert readiness."); }
+    finally { setCheckingClaimReadiness(false); }
   }
 
   const initials = `${(user.firstName ?? "").charAt(0)}${(user.lastName ?? "").charAt(0)}`.toUpperCase() || (user.email ?? "U").charAt(0).toUpperCase();
@@ -398,6 +420,22 @@ export default function Account() {
                   </div>
                 )}
               </div>
+
+              {staffRoles.includes(user.role) && <div className="rounded-sm border border-border/50 bg-muted/10 p-4 space-y-3">
+                <div className="text-xs font-medium">CSR order alert readiness</div>
+                <Button type="button" variant="outline" onClick={checkClaimReadiness} disabled={checkingClaimReadiness}>{checkingClaimReadiness ? "Checking…" : "Check CSR alert readiness"}</Button>
+                {claimReadinessMessage && <p role="status" className="text-xs text-destructive">{claimReadinessMessage}</p>}
+                {claimReadiness && <ul className="text-xs space-y-1" role="status">
+                  <li>Shift: {claimReadiness.shiftActive ? "Active" : "Not active — no claim alerts"}</li>
+                  <li>Push provider: {claimReadiness.pushProviderConfigured ? "Ready" : "Ask the administrator to configure push"}</li>
+                  <li>Push preference: {claimReadiness.pushOptIn ? "On" : "Turn on In-App Alerts"}</li>
+                  <li>Push subscription: {claimReadiness.pushSubscribed ? "Registered" : "Run Repair Push Notifications on your device"}</li>
+                  <li>SMS provider: {claimReadiness.smsProviderConfigured ? "Ready" : "Ask the administrator to configure SMS"}</li>
+                  <li>Tenant SMS: {claimReadiness.smsTenantEnabled ? "Enabled" : "Ask the administrator to enable SMS escalation"}</li>
+                  <li>SMS preference: {claimReadiness.smsOptIn ? "On" : "Turn on SMS Texts"}</li>
+                  <li>Phone: {claimReadiness.phoneVerified ? "Verified match" : "Enable SMS Texts and save a contact phone matching a verified phone in Manage Sign-in Security"}</li>
+                </ul>}
+              </div>}
 
               <div className="space-y-2">
                 <div className="text-[10px] font-mono font-medium text-muted-foreground uppercase tracking-widest">In-App Alert Mode</div>

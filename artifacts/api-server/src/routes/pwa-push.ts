@@ -5,6 +5,8 @@ import { db } from "@workspace/db";
 import { requireAuth, loadDbUser, requireDbUser, requireApproved } from "../lib/auth";
 import { logger } from "../lib/logger";
 import { pushEndpointHash } from "../lib/pwaPushSender";
+import { defaultHasPermission } from "../lib/roles";
+import { verifyClerkSmsContact } from "../lib/orderNotifications";
 
 const router: IRouter = Router();
 export const SERVICE_WORKER_VERSION = "20260708-push-subscription-repair-v3";
@@ -116,6 +118,31 @@ router.get("/pwa/push/debug", async (req, res): Promise<void> => {
       },
     });
   }
+});
+
+// Self-only readiness; never return phone, key, shift, or endpoint identifiers.
+router.get("/pwa/push/claim-alert-readiness", async (req, res): Promise<void> => {
+  const actor = req.dbUser!;
+  res.set("Cache-Control", "no-store");
+  if (!actor.tenantId || !defaultHasPermission(actor.role, "queue.claim")) {
+    res.status(403).json({ error: "Staff order-claim permission is required" }); return;
+  }
+  const prefs = actor.notificationPreferences as Record<string, unknown> | null;
+  const worker = process.env.ORDER_NOTIFICATION_WORKER_ENABLED === "1";
+  const config = rowsFrom<{sms_enabled:boolean}>(await db.execute(sql`SELECT sms_enabled FROM order_notification_settings WHERE tenant_id=${actor.tenantId}`))[0];
+  const shift = rowsFrom<{active:boolean}>(await db.execute(sql`SELECT EXISTS (
+    SELECT 1 FROM lab_tech_shifts WHERE tenant_id=${actor.tenantId} AND tech_id=${actor.id}
+      AND status='active' AND clocked_out_at IS NULL AND box_assignment_id IN ('sales-box-1','sales-box-2')) AS active`))[0];
+  await ensurePushSubscriptionsTable();
+  const push = rowsFrom<{active:boolean}>(await db.execute(sql`SELECT EXISTS (
+    SELECT 1 FROM pwa_push_subscriptions WHERE tenant_id=${actor.tenantId} AND user_id=${actor.id} AND is_active=true) AS active`))[0];
+  const validPhone = typeof actor.contactPhone === "string" && /^\+[1-9]\d{7,14}$/.test(actor.contactPhone);
+  const smsOptIn = prefs?.smsTexts === true;
+  const phoneVerified = validPhone && smsOptIn && await verifyClerkSmsContact(actor.clerkId, actor.contactPhone!);
+  res.json({ shiftActive: shift?.active === true, pushOptIn: prefs?.inAppAlerts !== false, pushSubscribed: push?.active === true,
+    pushProviderConfigured: worker && process.env.PUSH_ENABLED === "true" && !!(process.env.VAPID_PUBLIC_KEY || process.env.VITE_VAPID_PUBLIC_KEY) && !!process.env.VAPID_PRIVATE_KEY,
+    smsOptIn, phoneVerified, smsTenantEnabled: config?.sms_enabled === true,
+    smsProviderConfigured: worker && process.env.SMS_ENABLED === "true" && !!process.env.TWILIO_ACCOUNT_SID && !!process.env.TWILIO_AUTH_TOKEN && !!process.env.TWILIO_PHONE_NUMBER });
 });
 
 router.get("/pwa/push/vapid-public-key", (_req, res): void => {

@@ -26,8 +26,6 @@ type CsrDeliveryStatus = {
   hasActiveShift: boolean;
   csrDeliveryAvailable: boolean;
   deliveryMode?: "personal" | "uber" | null;
-  shiftId?: number;
-  pickupNote?: string | null;
 };
 type DeliveryQuote = {
   provider: "uber_direct";
@@ -147,6 +145,7 @@ export default function NewOrder() {
   const [fulfillment, setFulfillment] = useState<"pickup" | "delivery">("pickup");
   const [deliveryMethod, setDeliveryMethod] = useState<DeliveryMethod>("pickup");
   const [deliveryQuote, setDeliveryQuote] = useState<DeliveryQuote | null>(null);
+  const [deliveryPhoneEdit, setDeliveryPhoneEdit] = useState<{ owner: string; value: string } | null>(null);
   const [deliveryQuoteError, setDeliveryQuoteError] = useState<string | null>(null);
   const [isQuotingDelivery, setIsQuotingDelivery] = useState(false);
   const [notes, setNotes] = useState("");
@@ -172,7 +171,7 @@ export default function NewOrder() {
   const prevCartRef = useRef("");
   const preloaded = useRef(false);
   const digitalPreparationKey = useRef<string | null>(null);
-  const { getToken } = useAuth();
+  const { getToken, userId } = useAuth();
   const queryClient = useQueryClient();
   const [orderSubmitError, setOrderSubmitError] = useState<string | null>(null);
   const { data: activeClosure } = useStorefrontClosure();
@@ -182,6 +181,8 @@ export default function NewOrder() {
   const [pickupAvailabilityError, setPickupAvailabilityError] = useState<string | null>(null);
 
   const { data: user } = useGetCurrentUser({ query: { queryKey: ["getCurrentUser"] } });
+  const ownedProfilePhone = userId && user?.clerkId === userId ? user.contactPhone ?? "" : "";
+  const currentPhoneEdit = deliveryPhoneEdit && deliveryPhoneEdit.owner === userId ? deliveryPhoneEdit.value : null;
   const { notifyOrderPlaced } = usePushNotifications({
     role: normalizeNotificationRole(user?.role),
   });
@@ -229,7 +230,7 @@ export default function NewOrder() {
   useEffect(() => {
     setDeliveryQuote(null);
     setDeliveryQuoteError(null);
-  }, [cart, shippingAddress, deliveryMethod, pickupChoice, pickupLocationId]);
+  }, [cart, shippingAddress, deliveryMethod, pickupChoice, pickupLocationId, deliveryPhoneEdit, userId]);
 
   useEffect(() => {
     getToken()
@@ -389,9 +390,30 @@ export default function NewOrder() {
       setDeliveryQuoteError("Choose a pickup time before getting a delivery price.");
       return;
     }
+    if (!userId || user?.clerkId !== userId) {
+      setDeliveryQuoteError("Your account details are still loading. Please try again.");
+      return;
+    }
+    const contactPhone = (currentPhoneEdit ?? ownedProfilePhone).trim();
+    if (!contactPhone) {
+      setDeliveryQuoteError("Enter a phone number for your courier to contact you.");
+      return;
+    }
     setIsQuotingDelivery(true);
+    setDeliveryQuote(null);
     setDeliveryQuoteError(null);
     try {
+      // The quote and dispatch both use the signed-in account's saved contact.
+      if (currentPhoneEdit !== null && contactPhone !== ownedProfilePhone) {
+        const token = await getToken();
+        const response = await fetch("/api/users/me/phone", {
+          method: "PATCH", headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ contactPhone }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result?.message ?? "Could not save your delivery phone. Check it and try again.");
+        queryClient.setQueryData(["getCurrentUser"], current => current && typeof current === "object" && "clerkId" in current && current.clerkId === userId ? { ...current, contactPhone: result.contactPhone } : current);
+      }
       const preview = conversionPreview ?? await requestConversionPreview();
       if (!conversionPreview) applyConversionPreview(preview);
       const token = await getToken();
@@ -568,7 +590,6 @@ export default function NewOrder() {
   const displayedTotal = checkoutQuote?.finalAmountDue ?? (conversionPreview?.pricingSnapshot.total ?? subtotal) + deliveryFee + tipAmount;
   const requiresDeliveryAddress = deliveryMethod === "manual_delivery" || deliveryMethod === "uber_direct" || deliveryMethod === "csr_delivery";
   const lastItemPromptRequired = promotedItems.length > 0 && cart.length > 0 && !reviewedLastItemPrompt;
-  const customerPickupNote = (csrStatus?.pickupNote ?? "").split(/\n+/).map(line => line.trim()).filter(line => line && !/general\s*que/i.test(line)).join("\n");
   const scheduledPickupSelected = !!selectedPickupLocation && pickupChoice !== "immediate" && selectedPickupLocation.slots.some(slot => slot.at === pickupChoice);
   const pickupWaitingForBusinessHours = (deliveryMethod === "pickup" || deliveryMethod === "uber_direct" || deliveryMethod === "csr_delivery") && !!selectedPickupLocation?.configured && !selectedPickupLocation.immediateAvailable;
   const deliveryReady = !deliveryBlocked && (
@@ -839,9 +860,6 @@ export default function NewOrder() {
                     <div className="rounded-sm border border-primary/30 bg-primary/5 p-3 text-xs space-y-1">
                       <div className="font-semibold text-primary">Delivery</div>
                       <div className="text-muted-foreground">{shiftDeliveryMode === "personal" ? "The specialist on this shift brings the order to you." : "A courier brings the order to you. The specialist on this shift chose courier delivery."}</div>
-                      {customerPickupNote && shiftDeliveryMode === "personal" && (
-                        <div className="text-muted-foreground italic mt-1">{customerPickupNote}</div>
-                      )}
                     </div>
                   )}
 
@@ -866,6 +884,18 @@ export default function NewOrder() {
                   )}
                   {(deliveryMethod === "uber_direct" || deliveryMethod === "csr_delivery") && (
                     <div className="space-y-2">
+                      <label htmlFor="delivery-phone" className="text-sm font-medium">Delivery contact phone</label>
+                      <Input
+                        id="delivery-phone" type="tel" inputMode="tel" autoComplete="tel"
+                        placeholder="(916) 555-0123"
+                        value={currentPhoneEdit ?? ownedProfilePhone}
+                        onChange={event => userId && setDeliveryPhoneEdit({ owner: userId, value: event.target.value })}
+                        disabled={isQuotingDelivery || !userId || user?.clerkId !== userId}
+                        aria-describedby="delivery-phone-help"
+                        data-testid="input-delivery-phone"
+                        className="rounded-sm bg-background"
+                      />
+                      <p id="delivery-phone-help" className="text-xs text-muted-foreground">Enter 10 US digits or +country code. Your courier uses this phone to reach you. Getting the price saves any changes to your profile.</p>
                       <Button
                         type="button"
                         variant="outline"
@@ -889,7 +919,7 @@ export default function NewOrder() {
                         </div>
                       )}
                       {deliveryQuoteError && (
-                        <div className="text-xs text-destructive" data-testid="text-uber-quote-error">{deliveryQuoteError}</div>
+                        <div role="alert" className="text-xs text-destructive" data-testid="text-uber-quote-error">{deliveryQuoteError}</div>
                       )}
                     </div>
                   )}

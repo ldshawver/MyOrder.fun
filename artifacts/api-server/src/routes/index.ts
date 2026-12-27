@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import webhooksRouter from "./webhooks";
 import supportChatRouter from "./support-chat";
+import zappyCampaignsRouter from "./zappy-campaigns";
 import usersRouter from "./users";
 import onboardingRouter from "./onboarding";
 import tenantsRouter from "./tenants";
@@ -57,6 +58,8 @@ router.use(publicCatalogRouter);
 router.use(printBridgeDiscoveryRouter);
 router.use(onboardingRouter);
 router.use(supportChatRouter);
+// Scoped before legacy path-less approval gates; only approved self-service recipients can claim.
+router.use(zappyCampaignsRouter);
 router.use(usersRouter);
 // Own feedback and store credit must run before the path-less provenance
 // gates on catalogue, settings, and shifts. Those gates were answering 403

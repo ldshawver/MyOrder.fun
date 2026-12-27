@@ -1,3 +1,6 @@
+import { ZappyLoginCampaign } from "@/components/zappy-login-campaign";
+import { RegisterOrderAttention } from "@/components/speed-order-navigation";
+import { RegisterModeProvider, type RegisterActivationRef } from "@/components/register-mode";
 import { SessionActivityGuard } from "@/components/session-activity-guard";
 import { StaffSessionGuard } from "@/components/staff-session-guard";
 import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
@@ -310,10 +313,10 @@ function AuthErrorScreen({
   );
 }
 
-function AuthenticatedApp() {
+function AuthenticatedApp({ registerActivation }: { registerActivation: RegisterActivationRef }) {
   const { isLoaded: clerkLoaded, isSignedIn, user: clerkUser } = useUser();
   const { signOut } = useClerk();
-  const { getToken } = useAuth();
+  const { getToken, sessionId, orgId } = useAuth();
   const [authTokenReady, setAuthTokenReady] = useState(false);
   const { setBranding } = useBrand();
 
@@ -373,6 +376,7 @@ function AuthenticatedApp() {
     return () => { cancelled = true; };
   }, [authTokenReady, getToken, setBranding, user]);
 
+  const [disclaimerFor, setDisclaimerFor] = useState<string | null>(null);
   const [disclaimer, setDisclaimer] = useState<{ text: string; version: number; required: boolean } | null>(null);
   const [disclaimerLoading, setDisclaimerLoading] = useState(false);
   const [disclaimerAccepting, setDisclaimerAccepting] = useState(false);
@@ -401,6 +405,7 @@ function AuthenticatedApp() {
 
   useEffect(() => {
     let cancelled = false;
+    setDisclaimerFor(null);
     if (!user || normalizeAppRole(user.role) !== "user") {
       setDisclaimer(null);
       return;
@@ -413,11 +418,11 @@ function AuthenticatedApp() {
         if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? "Failed to load disclaimer");
         return res.json() as Promise<{ text: string; version: number; required: boolean }>;
       })
-      .then((data) => { if (!cancelled) setDisclaimer(data.required ? data : null); })
+      .then((data) => { if (!cancelled) { setDisclaimer(data.required ? data : null);setDisclaimerFor(`${user.id}:${sessionId??""}`); } })
       .catch((err) => { if (!cancelled) setDisclaimerError(err instanceof Error ? err.message : "Failed to load disclaimer"); })
       .finally(() => { if (!cancelled) setDisclaimerLoading(false); });
     return () => { cancelled = true; };
-  }, [getToken, user]);
+  }, [getToken, user, sessionId]);
 
   async function acceptDisclaimer() {
     if (!disclaimer) return;
@@ -533,10 +538,14 @@ function AuthenticatedApp() {
     );
   }
 
+  const attentionScope = isStaff && sessionId ? `${sessionId}:${user.id}:${orgId ?? ""}` : "";
   return (
     <>
       {disclaimer && <NdaModal userEmail={user.email} text={disclaimer.text} version={disclaimer.version} accepting={disclaimerAccepting} error={disclaimerError} onAccept={acceptDisclaimer} />}
+      {!disclaimer && !disclaimerError && (appRole !== "user" || disclaimerFor === `${user.id}:${sessionId??""}`) && sessionId && user.tenantId && <ZappyLoginCampaign key={`${sessionId}:${user.id}:${user.tenantId}`} scope={`${sessionId}:${user.id}:${user.tenantId}`} />}
       <SessionWatermark email={user.email} />
+      <RegisterOrderAttention key={attentionScope} scope={attentionScope}>
+      <RegisterModeProvider user={user} sessionId={sessionId} clerkUserId={clerkUser?.id} orgId={orgId} getToken={getToken} activation={registerActivation}>
       <Layout user={user}>
         <Switch>
           <Route path="/dashboard" component={Dashboard} />
@@ -581,6 +590,8 @@ function AuthenticatedApp() {
             <Route path="/admin/settings/holiday-decorations">{() => protect(<HolidaySettings />)}</Route>}
           {["global_admin", "admin", "supervisor"].includes(appRole) &&
             <Route path="/admin/settings/store-closures">{() => protect(<StorefrontClosures />)}</Route>}
+          {["global_admin", "admin", "supervisor"].includes(appRole) &&
+            <Route path="/admin/concierge-settings">{() => <AdminConciergeSettings role={appRole} tenantId={user.tenantId} />}</Route>}
           {["global_admin", "admin"].includes(appRole) && (
             <>
               <Route path="/admin/users">{() => protect(<AdminUsers />)}</Route>
@@ -593,7 +604,6 @@ function AuthenticatedApp() {
               <Route path="/admin/receipts">{() => protect(<AdminReceipts />)}</Route>
               <Route path="/admin/closeouts" component={AdminCloseouts} />
               <Route path="/admin/feedback" component={AdminFeedback} />
-              <Route path="/admin/concierge-settings" component={AdminConciergeSettings} />
               <Route path="/admin/credits" component={AdminCredits} />
               <Route path="/admin/reports">{() => protect(<AdminReports />)}</Route>
               <Route path="/admin/web-editor" component={AdminWebEditor} />
@@ -630,11 +640,15 @@ function AuthenticatedApp() {
           <Route component={NotFound} />
         </Switch>
       </Layout>
+      </RegisterModeProvider>
+      </RegisterOrderAttention>
     </>
   );
 }
 
 function Router() {
+  // Keep activation scoped across the public catalogue/authenticated route boundary.
+  const registerActivation = useRef<NonNullable<RegisterActivationRef["current"]> | null>(null);
   return (
     <Switch>
       <Route path="/" component={HomeRedirect} />
@@ -648,7 +662,7 @@ function Router() {
       <Route path="/sign-up/*?" component={SignUpPage} />
       <Route path="/waitlist/*?" component={WaitlistPage} />
       <Route path="/catalog">
-        <Show when="signed-in"><AuthenticatedApp /></Show>
+        <Show when="signed-in"><AuthenticatedApp registerActivation={registerActivation} /></Show>
         <Show when="signed-out"><SignedOutCatalog /></Show>
       </Route>
       <Route path="/onboarding">
@@ -664,7 +678,7 @@ function Router() {
       </Route>
       <Route>
         <Show when="signed-in">
-          <AuthenticatedApp />
+          <AuthenticatedApp registerActivation={registerActivation} />
         </Show>
         <Show when="signed-out">
           <Redirect to="/waitlist" />

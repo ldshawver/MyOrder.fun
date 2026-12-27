@@ -21,6 +21,8 @@ import supertest from "supertest";
 type Identity = { clerkId: string; email: string };
 const identities = vi.hoisted(() => ({
   debtCustomer: { clerkId: "checkout_debt_customer", email: "debt-customer@checkout.invalid" },
+  trackingCustomer: { clerkId: "checkout_tracking_customer", email: "tracking-customer@checkout.invalid" },
+  otherTrackingCustomer: { clerkId: "checkout_other_tracking", email: "other-tracking@checkout.invalid" },
   cashier: { clerkId: "checkout_cashier", email: "cashier@checkout.invalid" },
   legacyCustomer: { clerkId: "checkout_legacy_customer", email: "legacy-customer@checkout.invalid" },
   pendingCustomer: { clerkId: "checkout_pending_customer", email: "pending-customer@checkout.invalid" },
@@ -178,6 +180,8 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const inserted = await db.insert(usersTable).values([
       customerRow("legacyCustomer"),
       customerRow("debtCustomer"),
+      customerRow("trackingCustomer"),
+      customerRow("otherTrackingCustomer", { tenantId: otherTenantId, approvedByClerkId: "checkout_owner_fixture", approvedAt: new Date() }),
       customerRow("cashier", { role: "csr", approvedByClerkId: "checkout_owner_fixture", approvedAt: new Date() }),
       customerRow("pendingCustomer", { status: "pending" }),
       customerRow("inactiveCustomer", { isActive: false }),
@@ -365,6 +369,70 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const [order] = await db.select().from(ordersTable).where(eq(ordersTable.id, Number(id)));
     return order;
   }
+
+  it("repairs only the signed-in customer's delivery contact and obtains a normalized Uber quote through the actual application", async () => {
+    const { db, pool, tenantSettingsTable, uberDirectSettingsTable } = dbModule;
+    const { encrypt } = await import("../../lib/crypto");
+    // For the courier fixture, use a distinct branded name that does not contain the internal product name.
+    await pool.query("UPDATE catalog_items SET customer_safe_name = $1 WHERE id = $2", ["Synthetic Courier Goods", catalogItemId]);
+    await db.insert(tenantSettingsTable).values({ tenantId, publicBusinessName: "Synthetic Store", supportPhone: "(916) 555-0124", businessAddressJson: { line1: "100 Synthetic Pickup St", city: "Test City", region: "CA", postalCode: "94105", country: "US" } });
+    await db.insert(uberDirectSettingsTable).values({ tenantId, enabled: true, environment: "sandbox", customerId: "synthetic-quote-customer", clientId: "synthetic-quote-client", clientSecretCiphertext: encrypt("fixture-only"), pickupLocationId, pickupLatitude: "34.000000", pickupLongitude: "-118.000000", externalStoreId: "fixture-store", pickupWindowMinutes: 20, dropoffWindowMinutes: 60 });
+    const patch = (who?: keyof typeof identities) => {
+      const r = request.patch("/api/users/me/phone");
+      return who ? r.set("x-checkout-test-user", who) : r;
+    };
+    let providerCalls = 0;
+    const providerPayloads: Array<Record<string, unknown>> = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).includes("auth.uber.com/oauth/")) return new Response(JSON.stringify({ access_token: "synthetic-token", expires_in: 600 }), { status: 200 });
+      if (String(input).endsWith("/v1/customers/synthetic-quote-customer/delivery_quotes")) {
+        providerCalls++;
+        providerPayloads.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ id: "synthetic-quote", fee: 599, currency_type: "USD", expires: new Date(Date.now() + 15 * 60_000).toISOString(), dropoff_eta: new Date(Date.now() + 45 * 60_000).toISOString(), duration: 45, pickup_duration: 5 }), { status: 200 });
+      }
+      throw new Error("Unexpected external network in synthetic fixture");
+    });
+    try {
+      expect((await patch().send({ contactPhone: "9165550123" })).status).toBe(401);
+      expect((await patch("trackingCustomer").send({ contactPhone: "9165550123", userId: legacyCustomerId })).status).toBe(422);
+      expect((await patch("trackingCustomer").send({ contactPhone: "not valid" })).status).toBe(422);
+      const items = [{ catalogItemId, quantity: 1 }];
+      const c = confirmation();
+      const preview = await as("trackingCustomer").post("/api/cart/convert").send({ items, confirmation: c });
+      expect(preview.status).toBe(200);
+      const quote = () => as("trackingCustomer").post("/api/orders/delivery-quote").send({ items, dropoffAddress: "200 Synthetic Dropoff St, Test City, CA 94105", pickupLocationId, checkoutConversionToken: preview.body.checkoutConversionToken ?? preview.body.conversionToken, checkoutConversionSnapshot: preview.body, checkoutConfirmation: c });
+      const missing = await quote();
+      expect(missing.status).toBe(422);
+      expect(missing.body.error).toBe("DELIVERY_CONTACT_PHONE_INVALID");
+      expect(providerCalls).toBe(0);
+      const repaired = await patch("trackingCustomer").send({ contactPhone: "(916) 555-0123" });
+      expect(repaired.status).toBe(200);
+      expect(repaired.body.contactPhone).toBe("+19165550123");
+      const contacts = await pool.query("SELECT clerk_id,contact_phone FROM users WHERE clerk_id = ANY($1)", [[identities.trackingCustomer.clerkId, identities.legacyCustomer.clerkId, identities.otherTrackingCustomer.clerkId]]);
+      expect(contacts.rows.find(r => r.clerk_id === identities.trackingCustomer.clerkId)?.contact_phone).toBe("+19165550123");
+      expect(contacts.rows.filter(r => r.clerk_id !== identities.trackingCustomer.clerkId).every(r => r.contact_phone === null)).toBe(true);
+      await pool.query("UPDATE tenant_settings SET support_phone = NULL WHERE tenant_id = $1", [tenantId]);
+      const missingMerchant = await quote();
+      expect(missingMerchant.status).toBe(503);
+      expect(missingMerchant.body.error).toBe("DELIVERY_PICKUP_PHONE_INVALID");
+      expect(providerCalls).toBe(0);
+      await pool.query("UPDATE tenant_settings SET support_phone = $1 WHERE tenant_id = $2", ["916.555.0124", tenantId]);
+      const priced = await quote();
+      expect(priced.status).toBe(200);
+      expect(priced.body).toMatchObject({ fee: 5.99, provider: "uber_direct" });
+      expect(providerCalls).toBe(1);
+      expect(providerPayloads[0]).toMatchObject({ pickup_phone_number: "+19165550124", dropoff_phone_number: "+19165550123" });
+      const records = await pool.query("SELECT customer_id,tenant_id FROM uber_delivery_quotes WHERE id=$1", [priced.body.quoteId]);
+      expect(records.rows[0]?.tenant_id).toBe(tenantId);
+    } finally {
+      spy.mockRestore();
+      await pool.query("DELETE FROM uber_delivery_quotes WHERE tenant_id = $1 AND provider_quote_id = $2", [tenantId, "synthetic-quote"]);
+      await pool.query("DELETE FROM uber_direct_settings WHERE tenant_id = $1", [tenantId]);
+      await pool.query("DELETE FROM tenant_settings WHERE tenant_id = $1", [tenantId]);
+      await pool.query("UPDATE users SET contact_phone = NULL WHERE clerk_id = $1", [identities.trackingCustomer.clerkId]);
+      await pool.query("UPDATE catalog_items SET customer_safe_name = $1 WHERE id = $2", ["Merchant Checkout Item", catalogItemId]);
+    }
+  });
 
   it("gates the automatic expo claim on cash acceptance or a matching committed capture", async () => {
     const { sql } = await import("drizzle-orm");
@@ -583,10 +651,18 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
           (SELECT count(*)::int FROM payment_captures pc JOIN payment_attempts pa ON pa.id=pc.payment_attempt_id WHERE pa.order_id=$1) AS captures,
           (SELECT count(*)::int FROM order_notification_events WHERE order_id=$1) AS events`, [capture.body.orderId]);
       expect(counts.rows[0]).toEqual({ orders: 1, captures: 1, events: 1 });
+      const assignment = await pool.query(
+        "SELECT assigned_csr_user_id, assigned_shift_id, route_source, fulfillment_status FROM orders WHERE tenant_id=$1 AND id=$2",
+        [tenantId, capture.body.orderId],
+      );
+      expect(assignment.rows).toEqual([{
+        assigned_csr_user_id: cashierId, assigned_shift_id: cashierShiftId,
+        route_source: "active_csr", fulfillment_status: "submitted",
+      }]);
       expect(observedPaid).toEqual([capture.body.orderId]);
       expect(expo).toHaveBeenCalledTimes(1);
       expect(expo).toHaveBeenCalledWith(expect.objectContaining({
-        id: capture.body.orderId, tenantId, paymentStatus: "paid", placementExpoOnly: true,
+        id: capture.body.orderId, tenantId, paymentStatus: "paid", placementExpoOnly: true, assignedShiftId: cashierShiftId,
       }));
     } finally { expo.mockRestore(); }
   });
@@ -870,4 +946,120 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
       expect(res.status, res.text).toBe(403);
     });
   });
+
+  it("keeps all active customer orders outside paginated history until parent close, and refuses cross-owner, tenant or guest reads", async () => {
+    const { db, ordersTable, usersTable } = dbModule;
+    const { eq } = await import("drizzle-orm");
+    const [customer] = await db.select().from(usersTable).where(eq(usersTable.clerkId, identities.trackingCustomer.clerkId));
+    const [otherCustomer] = await db.select().from(usersTable).where(eq(usersTable.clerkId, identities.otherTrackingCustomer.clerkId));
+    const { speedOrderGuestClerkId } = await import("../../lib/speedOrderGuest");
+    const [guest] = await db.insert(usersTable).values({
+      tenantId, clerkId: speedOrderGuestClerkId(tenantId), role: "user", status: "approved", isActive: true,
+      firstName: "Guest", lastName: "Tracking fixture",
+    }).onConflictDoNothing().returning();
+    const guestId = guest?.id ?? (await db.select().from(usersTable).where(eq(usersTable.clerkId, speedOrderGuestClerkId(tenantId))))[0]!.id;
+    const base = { tenantId, customerId: customer.id, subtotal: "10.00", total: "10.00", paymentStatus: "paid", paymentMethod: "paypal", selectedPaymentMethod: "paypal", deliveryMethod: "pickup" };
+    const [oldOpen, ready, otherOrder, guestOrder] = await db.insert(ordersTable).values([
+      { ...base, status: "submitted", fulfillmentStatus: "submitted", createdAt: new Date("2020-01-01") },
+      { ...base, status: "ready", fulfillmentStatus: "completed" },
+      { ...base, tenantId: otherTenantId, customerId: otherCustomer.id, status: "ready", fulfillmentStatus: "ready" },
+      { ...base, customerId: guestId, status: "ready", fulfillmentStatus: "ready" },
+    ]).returning();
+    await db.insert(ordersTable).values(Array.from({ length: 25 }, (_, index) => ({
+      ...base, status: "completed", fulfillmentStatus: "completed", createdAt: new Date(2026, 0, index + 1),
+    })));
+    for (const page of [1, 2]) {
+      const response = await as("trackingCustomer").get(`/api/orders/customer-status?page=${page}`);
+      expect(response.status, response.text).toBe(200);
+      expect(response.headers["cache-control"]).toBe("private, no-store");
+      expect(response.body.activeOrders.map((order: { id: number }) => order.id).sort()).toEqual([oldOpen.id, ready.id].sort());
+      expect(response.body.history).toHaveLength(page === 1 ? 20 : 5);
+      expect(response.body.hasMoreHistory).toBe(page === 1);
+      expect(response.body.activeOrders[0]).not.toHaveProperty("assignedCsrUserId");
+      expect(response.body.activeOrders[0]).not.toHaveProperty("paymentToken");
+    }
+    await db.update(ordersTable).set({ status: "completed", fulfillmentStatus: "completed", completedAt: new Date() }).where(eq(ordersTable.id, ready.id));
+    await db.update(ordersTable).set({ status: "cancelled", fulfillmentStatus: "ready" }).where(eq(ordersTable.id, oldOpen.id));
+    const closed = await as("trackingCustomer").get("/api/orders/customer-status");
+    expect(closed.status, closed.text).toBe(200);
+    expect(closed.body.activeOrders).toEqual([]);
+    expect(closed.body.history.map((order: { id: number }) => order.id)).toContain(ready.id);
+    const other = await as("otherTrackingCustomer").get("/api/orders/customer-status");
+    expect(other.status, other.text).toBe(200);
+    expect(other.body.activeOrders.map((order: { id: number }) => order.id)).toEqual([otherOrder.id]);
+    for (const target of [otherOrder.id, guestOrder.id]) {
+      expect((await as("trackingCustomer").get(`/api/orders/${target}/stage`)).status).toBe(404);
+    }
+    expect((await as("otherTrackingCustomer").get(`/api/orders/${ready.id}/stage`)).status).toBe(404);
+    expect((await as("cashier").get("/api/orders/customer-status").set("X-Speed-Order-Member-Id", String(guestId))).status).toBe(400);
+    expect((await as("cashier").get(`/api/orders/${guestOrder.id}/stage`).set("X-Speed-Order-Member-Id", String(guestId))).status).toBe(400);
+    expect((await request.get("/api/orders/customer-status")).status).toBe(401);
+  });
+
+  it("exposes only the owner's verified assigned active CSR pickup snapshot, handles reassignment/closed shifts and suppresses delivery or payment-review directions", async () => {
+    const { db, ordersTable, usersTable, labTechShiftsTable, adminSettingsTable } = dbModule;
+    const { eq } = await import("drizzle-orm");
+    const { snapshotCustomerPickupInstructions } = await import("../../lib/customerPickupInstructions");
+    const [customer] = await db.select().from(usersTable).where(eq(usersTable.clerkId, identities.trackingCustomer.clerkId));
+    const [otherCustomer] = await db.select().from(usersTable).where(eq(usersTable.clerkId, identities.debtCustomer.clerkId));
+    const [secondCsr] = await db.insert(usersTable).values({
+      tenantId, clerkId: "pickup_tracking_csr2", email: "pickup-csr2@example.invalid", normalizedEmail: "pickup-csr2@example.invalid",
+      firstName: "Second", lastName: "Private", role: "csr", status: "approved", isActive: true,
+    }).returning();
+    const settings = {
+      shiftLocationOptions: [{ id: "counter", pickupInstructionId: "side", address: "PRIVATE STAFF ADDRESS" }],
+      pickupInstructionOptions: [{ id: "side", instructions: "Use the side door.\nGeneral Queue" }],
+    };
+    const [oldShift] = await db.select().from(labTechShiftsTable).where(eq(labTechShiftsTable.id, cashierShiftId));
+    await db.update(labTechShiftsTable).set({ setupJson: { ...oldShift.setupJson as object, shiftLocationId: "counter",
+      ...snapshotCustomerPickupInstructions("counter", "Call when here.", settings), wifiPassword: "PRIVATE WIFI" } }).where(eq(labTechShiftsTable.id, cashierShiftId));
+    await db.update(adminSettingsTable).set({
+      shiftLocationOptions: JSON.stringify(settings.shiftLocationOptions),
+      pickupInstructionOptions: JSON.stringify([{ id: "side", instructions: "Newly configured directions" }]),
+    }).where(eq(adminSettingsTable.tenantId, tenantId));
+    const [nextShift] = await db.insert(labTechShiftsTable).values({
+      tenantId, techId: secondCsr.id, status: "active", boxAssignmentId: "tracking-fixture-b",
+      setupJson: { shiftLocationId: "counter", pickupNote: "Legacy optional note." },
+    }).returning();
+    const [order] = await db.insert(ordersTable).values({
+      tenantId, customerId: customer.id, subtotal: "10.00", total: "10.00", status: "ready", fulfillmentStatus: "ready",
+      paymentStatus: "paid", paymentMethod: "paypal", selectedPaymentMethod: "paypal", deliveryMethod: "pickup",
+      assignedShiftId: cashierShiftId, assignedCsrUserId: cashierId,
+    }).returning();
+    const stage = () => as("trackingCustomer").get(`/api/orders/${order.id}/stage`);
+    const initial = await stage();
+    expect(initial.status, initial.text).toBe(200);
+    expect(initial.headers["cache-control"]).toBe("private, no-store");
+    expect(initial.body.pickupInstructions).toBe("Use the side door.\nCall when here.");
+    expect(initial.text).not.toMatch(/PRIVATE|General Queue/);
+    const mode = await as("cashier").get("/api/shifts/active-csr-status");
+    expect(mode.status, mode.text).toBe(200);
+    expect(mode.body).not.toHaveProperty("pickupNote");
+    expect(mode.body).not.toHaveProperty("shiftLocationId");
+    expect(mode.body).not.toHaveProperty("shiftId");
+    const otherMode = await as("otherTrackingCustomer").get("/api/shifts/active-csr-status");
+    expect(otherMode.status, otherMode.text).toBe(200);
+    expect(otherMode.body).toEqual({ hasActiveShift: false, csrDeliveryAvailable: false, deliveryMode: null });
+    expect((await as("debtCustomer").get(`/api/orders/${order.id}/stage`)).status).toBe(404);
+    expect((await as("cashier").get(`/api/orders/${order.id}/stage`)).status).toBe(404);
+    expect(otherCustomer.id).not.toBe(customer.id);
+    await db.update(ordersTable).set({ assignedShiftId: nextShift.id, assignedCsrUserId: secondCsr.id }).where(eq(ordersTable.id, order.id));
+    expect((await stage()).body.pickupInstructions).toBe("Newly configured directions\nLegacy optional note.");
+    await db.update(ordersTable).set({ assignedCsrUserId: cashierId }).where(eq(ordersTable.id, order.id));
+    expect((await stage()).body.pickupInstructions).toBeNull();
+    await db.update(ordersTable).set({ assignedCsrUserId: secondCsr.id }).where(eq(ordersTable.id, order.id));
+    await db.update(labTechShiftsTable).set({ status: "clocked_out", clockedOutAt: new Date() }).where(eq(labTechShiftsTable.id, nextShift.id));
+    expect((await stage()).body.pickupInstructions).toBeNull();
+    expect((await as("trackingCustomer").get("/api/orders/customer-status")).body.activeOrders.map((row: { id: number }) => row.id)).toContain(order.id);
+    await db.update(ordersTable).set({ assignedShiftId: cashierShiftId, assignedCsrUserId: cashierId, deliveryMethod: "csr_delivery" }).where(eq(ordersTable.id, order.id));
+    expect((await stage()).body).toMatchObject({ pickupInstructions: null, preparerName: null });
+    await db.update(ordersTable).set({ deliveryMethod: "pickup", paymentStatus: "unpaid" }).where(eq(ordersTable.id, order.id));
+    expect((await stage()).body.pickupInstructions).toBeNull();
+    await db.update(ordersTable).set({ selectedPaymentMethod: "cash" }).where(eq(ordersTable.id, order.id));
+    expect((await stage()).body.pickupInstructions).toBe("Use the side door.\nCall when here.");
+    await db.update(ordersTable).set({ status: "closed_for_payment_review" }).where(eq(ordersTable.id, order.id));
+    expect((await stage()).body.pickupInstructions).toBeNull();
+    await db.update(labTechShiftsTable).set({ setupJson: oldShift.setupJson }).where(eq(labTechShiftsTable.id, cashierShiftId));
+  });
+
 });

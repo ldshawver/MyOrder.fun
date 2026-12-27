@@ -7,10 +7,10 @@ import { catalogItemsTable } from "@workspace/db";
  * deliberately independent: Woo sync sets dropship rows isLocalAlavont=false,
  * while a reviewed Woo-listed exclusive may retain isLocalAlavont=true.
  */
-export function locallyManagedSellableCatalogWhere(tenantId: number) {
+export function locallyManagedSellableCatalogWhere(tenantId: number, options: { includeUnavailable?: boolean } = {}) {
   return and(
     eq(catalogItemsTable.tenantId, tenantId),
-    eq(catalogItemsTable.isAvailable, true),
+    options.includeUnavailable ? undefined : eq(catalogItemsTable.isAvailable, true),
     eq(catalogItemsTable.isLocalAlavont, true),
     sql`coalesce(${catalogItemsTable.metadata}->>'archived', 'false') <> 'true'`,
     sql`coalesce(${catalogItemsTable.metadata}->>'complianceHold', 'false') <> 'true'`,

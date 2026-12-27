@@ -1,5 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { db, inventoryLocationsTable, tenantSettingsTable, uberDirectSettingsTable } from "@workspace/db";
+import { deliveryContactPhone } from "./deliveryContactPhone";
 import { safeDecrypt } from "./crypto";
 import { normalizeUberAddress, type UberAddress, type UberDirectRuntimeConfig, UberDirectConfigError, verifyUberWebhookSignatureForSecret } from "./uberDirect";
 
@@ -101,6 +102,8 @@ export async function getUberDirectAdminSettings(tenantId: number): Promise<Uber
     db.select().from(uberDirectSettingsTable).where(eq(uberDirectSettingsTable.tenantId, tenantId)).limit(1).then(rows => rows[0] ?? null),
     tenantLocations(tenantId),
   ]);
+  const pickupAddress = stored?.pickupLocationId ? await resolvePickupAddress(tenantId, stored.pickupLocationId) : null;
+  const pickupContact = await getUberDirectPickupContact(tenantId);
   return {
     enabled: stored?.enabled ?? false,
     environment: stored?.environment === "production" ? "production" : "sandbox",
@@ -114,7 +117,7 @@ export async function getUberDirectAdminSettings(tenantId: number): Promise<Uber
     externalStoreId: stored?.externalStoreId ?? null,
     pickupWindowMinutes: stored?.pickupWindowMinutes ?? null,
     dropoffWindowMinutes: stored?.dropoffWindowMinutes ?? null,
-    quoteConfigurationComplete: Boolean(stored && validateUberQuoteSettings(stored)),
+    quoteConfigurationComplete: Boolean(stored && validateUberQuoteSettings(stored) && pickupAddress && pickupContact && deliveryContactPhone(pickupContact.phone, pickupAddress.country)),
     dispatchEnabled: stored?.dispatchEnabled ?? false,
     pickupLocations: locations.map(location => ({ id: location.id, name: location.name, type: location.type, eligible: location.type === "storefront" })),
   };
@@ -156,7 +159,7 @@ export async function getUberDirectPickupContact(tenantId: number): Promise<{ na
   const [settings] = await db.select({ publicBusinessName: tenantSettingsTable.publicBusinessName, supportPhone: tenantSettingsTable.supportPhone }).from(tenantSettingsTable).where(eq(tenantSettingsTable.tenantId, tenantId)).limit(1);
   const name = stringValue(settings?.publicBusinessName);
   const phone = stringValue(settings?.supportPhone);
-  return name && phone ? { name, phone } : null;
+  return name ? { name, phone: phone ?? "" } : null;
 }
 
 /** Webhooks are authenticated against the fulfillment's tenant only. */

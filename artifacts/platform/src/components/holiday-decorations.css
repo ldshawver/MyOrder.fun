@@ -151,8 +151,138 @@
 }
 .holiday-layer[data-theme="independence"] .holiday-corner-left { color: #ff6a73; }
 .holiday-layer[data-theme="independence"] .holiday-corner-right { color: #8eb4ff; }
-.holiday-layer[data-theme="newyear"] .holiday-particle:nth-child(3n) { color: #a18afc; }
-.holiday-layer[data-theme="newyear"] .holiday-particle:nth-child(3n + 1) { color: #82e4da; }
+.newyear-lights {
+  position: absolute;
+  inset: 0 0 auto;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: .35rem;
+}
+.newyear-lights::before,
+.newyear-lights::after {
+  content: "";
+  height: .5rem;
+  background:
+    radial-gradient(circle at 20% 50%, #fff4b8 0 1px, #ffc85a 2px, transparent 4px),
+    radial-gradient(circle at 55% 50%, #f1eaff 0 1px, #a18afc 2px, transparent 4px),
+    radial-gradient(circle at 90% 50%, #fff4b8 0 1px, #ffc85a 2px, transparent 4px);
+  background-size: 2rem 100%;
+  filter: drop-shadow(0 0 .25rem #ffdb80a0);
+}
+.newyear-year-stack {
+  display: grid;
+  isolation: isolate;
+}
+.newyear-year-stack > .newyear-year { grid-area: 1 / 1; }
+.newyear-year {
+  --bulb-spacing: clamp(2.4px, .36vw, 3.6px);
+  display: flex;
+  gap: var(--bulb-spacing);
+  padding: .18rem .35rem .23rem;
+  border-radius: 0 0 .5rem .5rem;
+  background: #20172f;
+}
+.newyear-current { visibility: hidden; }
+[data-theme="newyear"][data-animated] .newyear-current {
+  animation: newyear-current-glitch 8s linear infinite;
+}
+[data-theme="newyear"][data-animated] .newyear-upcoming {
+  animation: newyear-upcoming-glitch 8s linear infinite;
+}
+/* The old and arriving years alternate on the same light grid. The short
+   displaced scan-line transition avoids rapid or large-area flashing. */
+@keyframes newyear-current-glitch {
+  0%, 23% { visibility: visible; transform: translateX(0); }
+  25% { visibility: visible; transform: translateX(-2px) skewX(-6deg); filter: hue-rotate(35deg); }
+  27%, 100% { visibility: hidden; transform: translateX(0); }
+}
+@keyframes newyear-upcoming-glitch {
+  0%, 25% { visibility: hidden; }
+  27% { visibility: visible; transform: translateX(2px) skewX(6deg); filter: hue-rotate(-35deg); }
+  30%, 95% { visibility: visible; transform: translateX(0); filter: none; }
+  98% { visibility: visible; transform: translateX(-1px) skewX(-4deg); }
+  100% { visibility: hidden; transform: translateX(0); }
+}
+.newyear-digit {
+  display: grid;
+  grid-template: repeat(7, var(--bulb-spacing)) / repeat(5, var(--bulb-spacing));
+  place-items: center;
+}
+.newyear-digit span {
+  width: 77%;
+  height: 77%;
+  border-radius: 50%;
+  background: #fff0b2;
+  box-shadow: 0 0 4px #ffc85ad0;
+}
+.holiday-layer .newyear-corner {
+  bottom: max(4.25rem, calc(env(safe-area-inset-bottom) + 1rem));
+  margin-inline: .1rem;
+  opacity: .95;
+}
+.holiday-layer[data-preview] .newyear-corner { bottom: .55rem; }
+.newyear-bottle {
+  width: clamp(1.25rem, 3.3vw, 2.15rem);
+  height: clamp(2.9rem, 7.5vw, 4.9rem);
+  transform-origin: 50% 95%;
+  filter: drop-shadow(0 .12rem .25rem #05070fcc);
+}
+.newyear-bottle-body {
+  position: absolute;
+  inset: 0;
+  clip-path: polygon(34% 0, 66% 0, 66% 8%, 62% 8%, 62% 29%, 70% 38%, 94% 51%, 98% 61%, 98% 96%, 87% 100%, 13% 100%, 2% 96%, 2% 61%, 6% 51%, 30% 38%, 38% 29%, 38% 8%, 34% 8%);
+  background:
+    linear-gradient(to bottom, #efbd63 0 30%, transparent 30% 60%, #efbd63 60% 78%, transparent 78%),
+    linear-gradient(to right, #142e23, #39825c 30%, #265940 57%, #102e26);
+}
+.newyear-burst {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  font-size: clamp(.65rem, 1.7vw, 1rem);
+  line-height: 1;
+}
+.newyear-burst span {
+  position: absolute;
+  color: #fff1ad;
+  text-shadow: 0 0 .45em #ffc85a;
+  transform: translate(var(--star-x), var(--star-y));
+}
+.newyear-burst span:nth-child(1) { --star-x: -.5em; --star-y: -2.25em; }
+.newyear-burst span:nth-child(2) { --star-x: -1.55em; --star-y: -1.35em; }
+.newyear-burst span:nth-child(3) { --star-x: .65em; --star-y: -1.55em; color: #eadfff; }
+[data-theme="newyear"][data-animated] .newyear-bottle { animation: newyear-bop 2.6s ease-in-out infinite; }
+[data-theme="newyear"][data-animated] .holiday-corner-right .newyear-bottle { animation-delay: -.85s; }
+[data-theme="newyear"][data-animated] .newyear-burst span { animation: newyear-burst 2.6s ease-out infinite both; }
+[data-theme="newyear"][data-animated] .newyear-burst span:nth-child(2) { animation-delay: .13s; }
+[data-theme="newyear"][data-animated] .newyear-burst span:nth-child(3) { animation-delay: .24s; }
+[data-theme="newyear"] .holiday-particle {
+  width: .42rem;
+  height: .66rem;
+  background: #ffdb80;
+  border-radius: 1px;
+  animation-name: newyear-confetti;
+}
+[data-theme="newyear"] .holiday-particle:nth-child(3n) { background: #a18afc; width: .3rem; height: .85rem; }
+[data-theme="newyear"] .holiday-particle:nth-child(3n + 1) { background: #82e4da; width: .39rem; height: .39rem; }
+[data-theme="newyear"] .holiday-particle:nth-child(5n) { background: #ffa1c6; border-radius: 45% 10%; }
+@keyframes newyear-bop {
+  0%, 100% { transform: translateY(0) rotate(-7deg); }
+  42% { transform: translateY(-.35rem) rotate(6deg); }
+  72% { transform: translateY(-.08rem) rotate(-3deg); }
+}
+@keyframes newyear-burst {
+  0%, 14% { opacity: 0; transform: translate(-50%, -40%) scale(.25); }
+  29% { opacity: 1; }
+  65%, 100% { opacity: 0; transform: translate(var(--star-x), var(--star-y)) scale(1.2); }
+}
+@keyframes newyear-confetti {
+  0% { opacity: 0; transform: rotate(10deg) rotateY(15deg); }
+  12%, 81% { opacity: .85; }
+  50% { transform: translate(calc(var(--confetti-drift) / 2), calc(var(--distance) / 2)) rotate(190deg) rotateY(430deg); }
+  100% { opacity: 0; transform: translate(var(--confetti-drift), var(--distance)) rotate(420deg) rotateY(810deg); }
+}
 [data-holiday="memorial"] .holiday-product-image::after {
   background: linear-gradient(to top, #a43e46aa, transparent 5%);
 }
@@ -181,4 +311,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .holiday-layer .holiday-particle { display: none; animation: none; }
+  [data-theme="newyear"][data-animated] :is(.newyear-bottle, .newyear-burst span, .newyear-current, .newyear-upcoming) { animation: none; }
+  .newyear-current { display: none; }
+  .newyear-upcoming { visibility: visible; }
 }
