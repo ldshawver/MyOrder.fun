@@ -212,10 +212,6 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
           label: "Zappy Settings",
           icon: Bot,
           roles: ["global_admin", "admin", "supervisor"],
-          children: [
-            { href: "/admin/concierge-settings", label: "Upsells", icon: PackageOpen, roles: ["global_admin", "admin"] },
-            { href: "/admin/edit-catalog", label: "Sales & Packages", icon: PackageOpen, roles: ["global_admin", "admin"] },
-          ],
         },
         { href: "/admin/inventory", label: "Inventory", icon: ClipboardList, roles: SHIFT_ROLES },
         { href: "/admin/reports", label: "Reports", icon: BarChart3, roles: ["global_admin", "admin"] },
@@ -241,7 +237,6 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
           children: [
             { href: "/admin/receipts", label: "Receipts & Printers", icon: ReceiptText, roles: ["global_admin"] },
             { href: "/admin/import", label: "Import Menu", icon: Upload, roles: ["global_admin"] },
-            { href: "/admin/concierge-settings", label: "AI Concierge", icon: Bot, roles: ["global_admin"] },
             { href: "/admin/credits", label: "Customer Credit", icon: BadgeDollarSign, roles: ["global_admin"] },
             { href: "/admin/roles-permissions", label: "Roles & Permissions", icon: ShieldAlert, roles: ["global_admin"] },
           ],

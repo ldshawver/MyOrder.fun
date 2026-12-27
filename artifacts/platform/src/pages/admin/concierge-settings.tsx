@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@clerk/react";
+import { ZappyLegacyPrompt } from "@/components/zappy-legacy-prompt";
 import { ZappyKnowledgePanel } from "@/components/zappy-knowledge";
 import { CampaignSchedule } from "@/components/zappy-campaign-schedule";
 import { Bot, Save, Plus, Trash2, GripVertical, RotateCcw, CheckCircle2, Star, Search, X, ImageOff } from "lucide-react";
@@ -305,6 +306,7 @@ export default function ConciergeSettings({role,tenantId}:{role:string;tenantId?
     })();
     return()=>controller.abort();
   },[getToken,sessionId,role,tenantId,retry]);
+  const canEditLegacyPrompt=role==="admin"||role==="global_admin";
   const ownFeatured=role!=="supervisor"&&!!scope?.ownTenantId&&targetTenant===scope.ownTenantId;
 
   return (
@@ -336,11 +338,13 @@ export default function ConciergeSettings({role,tenantId}:{role:string;tenantId?
           <TabsTrigger value="intro" className="rounded-xl gap-2"><Bot size={13} /> Intro Steps</TabsTrigger>
           <TabsTrigger value="announcements">Announcements</TabsTrigger>
           <TabsTrigger value="knowledge">Knowledge</TabsTrigger>
+          {canEditLegacyPrompt&&<TabsTrigger value="legacy-prompt">Legacy AI prompt</TabsTrigger>}
         </TabsList>
         {ownFeatured&&<TabsContent value="featured" className="mt-5"><FeaturedPanel token={token} /></TabsContent>}
         <TabsContent value="intro" className="mt-5"><IntroStepsPanel tenantId={targetTenant} /></TabsContent>
         <TabsContent value="announcements" className="mt-5"><CampaignSchedule kind="announcement" tenantId={targetTenant}/></TabsContent>
         <TabsContent value="knowledge" className="mt-5"><ZappyKnowledgePanel tenantId={targetTenant}/></TabsContent>
+        {canEditLegacyPrompt&&<TabsContent value="legacy-prompt" className="mt-5"><ZappyLegacyPrompt key={targetTenant} tenantId={targetTenant}/></TabsContent>}
       </Tabs>}
     </div>
   );

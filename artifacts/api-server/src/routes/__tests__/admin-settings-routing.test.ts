@@ -65,6 +65,7 @@ beforeEach(() => {
     row.orderRoutingRule = "round_robin";
     row.defaultEtaMinutes = 30;
     delete row.conciergeIntroSteps;
+    delete row.aiConciergePrompt;
   }
   mockActor = { id: 1, role: "admin", email: "a@x", tenantId: 1 };
 });
@@ -211,5 +212,42 @@ describe("admin_settings tenant unique-index migration preflight", () => {
     expect(sql).toContain("Preflight failed: admin_settings contains duplicate tenant_id rows");
     expect(sql.indexOf("DO $$")).toBeLessThan(sql.indexOf("CREATE UNIQUE INDEX"));
     expect(sql).toContain("HAVING count(*) > 1");
+  });
+});
+
+describe("legacy Zappy prompt management",()=>{
+  const path="/api/admin/settings/zappy-legacy-prompt";
+  it("retains existing prompt, edits only the chosen tenant, and resets to default",async()=>{
+    const app=await buildApp();
+    settingsRows[1].aiConciergePrompt="Existing tenant one prompt";
+    settingsRows[2].aiConciergePrompt="Existing tenant two prompt";
+    const original=await supertest(app).get(path).expect(200);
+    expect(original.body).toEqual({aiConciergePrompt:"Existing tenant one prompt",aiConciergePromptIsDefault:false});
+    await supertest(app).put(path+"?tenantId=2").send({aiConciergePrompt:"Unauthorized change"}).expect(403);
+    const edited=await supertest(app).put(path).send({aiConciergePrompt:"New tenant one prompt"}).expect(200);
+    expect(edited.body.aiConciergePrompt).toBe("New tenant one prompt");
+    expect(settingsRows[2].aiConciergePrompt).toBe("Existing tenant two prompt");
+    await supertest(app).put("/api/admin/settings").send({defaultEtaMinutes:45}).expect(200);
+    expect(settingsRows[1].aiConciergePrompt).toBe("New tenant one prompt");
+    const reset=await supertest(app).put(path).send({aiConciergePrompt:"   "}).expect(200);
+    expect(reset.body).toEqual({aiConciergePrompt:null,aiConciergePromptIsDefault:true});
+    mockActor={id:3,role:"global_admin",email:"g@x",tenantId:1};
+    await supertest(app).put(path+"?tenantId=2").send({aiConciergePrompt:"Global admin selected tenant"}).expect(200);
+    expect(settingsRows[1].aiConciergePrompt).toBeNull();
+    expect(settingsRows[2].aiConciergePrompt).toBe("Global admin selected tenant");
+  });
+  it("denies supervisor and customer prompt access, rejects extra fields and overlength",async()=>{
+    const app=await buildApp();
+    settingsRows[1].aiConciergePrompt="Private legacy prompt";
+    await supertest(app).put(path).send({aiConciergePrompt:"x".repeat(8001)}).expect(400);
+    await supertest(app).put(path).send({aiConciergePrompt:"Valid text",cashDiscountValue:999}).expect(400);
+    mockActor={id:3,role:"supervisor",email:"s@x",tenantId:1};
+    await supertest(app).get(path).expect(403);
+    await supertest(app).put(path).send({aiConciergePrompt:"Denied"}).expect(403);
+    const general=await supertest(app).get("/api/admin/settings").expect(200);
+    expect(general.body.aiConciergePrompt).toBeNull();
+    mockActor={id:4,role:"user",email:"u@x",tenantId:1};
+    await supertest(app).get(path).expect(403);
+    expect(settingsRows[1].aiConciergePrompt).toBe("Private legacy prompt");
   });
 });
