@@ -43,7 +43,7 @@ export function CampaignSchedule({tenantId,introDirty,kind,steps=[]}:{tenantId:n
   async function schedule(){
     setBusy(true);setError("");setMessage("");
     try{
-      const body={kind,startsLocal:starts,endsLocal:ends||null,repeatCount:repeat==="every"?null:Number(repeat),...(kind==="announcement"?{announcement}:{})};
+      const body={kind,startsLocal:starts,endsLocal:ends||null,repeatCount:repeat==="every"?null:Number(repeat),...(kind==="announcement"?{announcement}:{introDraft:steps})};
       const serialized=JSON.stringify(body);
       if(pending.current?.serialized!==serialized)pending.current={serialized,id:crypto.randomUUID()};
       await request("/api/admin/zappy-campaigns",{...body,requestId:pending.current.id});

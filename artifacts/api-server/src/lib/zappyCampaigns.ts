@@ -41,10 +41,11 @@ export const campaignInputSchema = z.object({
   endsLocal: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/).nullable(),
   repeatCount: z.union([z.literal(1), z.literal(2), z.literal(3), z.null()]),
   // Intro snapshots come from the saved draft, not a stale editor buffer.
+  introDraft: conciergeStepsSchema.optional(),
   announcement: conciergeStepSchema.optional(),
 }).strict().superRefine((value, ctx) => {
-  if (value.kind === "intro" && (value.repeatCount === null || value.announcement !== undefined)) ctx.addIssue({code:"custom", message:"Intro requires one, two, or three logins."});
-  if (value.kind === "announcement" && (!value.announcement || !value.endsLocal)) ctx.addIssue({code:"custom", message:"Announcement needs text and an ending time."});
+  if (value.kind === "intro" && (value.repeatCount === null || value.announcement !== undefined || !value.introDraft)) ctx.addIssue({code:"custom", message:"Intro requires one, two, or three logins."});
+  if (value.kind === "announcement" && (!value.announcement || !value.endsLocal || value.introDraft!==undefined)) ctx.addIssue({code:"custom", message:"Announcement needs text and an ending time."});
 });
 
 export function resolveCampaignLocalTime(local: string, timezone: string): Date | null {
