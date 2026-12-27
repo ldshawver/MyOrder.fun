@@ -1,4 +1,4 @@
-import { BackToSpeedOrder, RegisterOrderAttention } from "@/components/speed-order-navigation";
+import { RegisterOrderAttention } from "@/components/speed-order-navigation";
 import { SessionActivityGuard } from "@/components/session-activity-guard";
 import { StaffSessionGuard } from "@/components/staff-session-guard";
 import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
@@ -562,7 +562,7 @@ function AuthenticatedApp() {
               /staff for supervisor and admin sessions. */}
           {isStaff && <Route path="/staff/orders">{() => protect(<Orders />)}</Route>}
           {isStaff && <Route path="/staff/speed-order">{() => protect(<SpeedOrder />)}</Route>}
-          {isStaff && <Route path="/staff">{() => protect(<div className="space-y-3"><div className="mx-auto max-w-4xl"><BackToSpeedOrder /></div><StaffQueue /></div>)}</Route>}
+          {isStaff && <Route path="/staff">{() => protect(<StaffQueue />)}</Route>}
 
           {appRole === "global_admin" && (
             <>
