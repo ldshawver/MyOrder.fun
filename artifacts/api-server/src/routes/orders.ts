@@ -3241,7 +3241,7 @@ router.post("/orders/:id/mark-ready", requireRole("global_admin", "admin", "supe
     tenantId: updated.tenantId,
     customerId: updated.customerId,
     assignedCsrUserId: updated.assignedCsrUserId ?? null,
-    readyAt: now.toISOString(),
+    readyAt: (updated.readyAt ?? now).toISOString(),
   });
   await writeAuditLog({
     actorId: actor.id, actorEmail: actor.email, actorRole: actor.role,

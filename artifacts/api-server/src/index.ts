@@ -2,6 +2,7 @@ import app from "./app";
 import { logger } from "./lib/logger";
 import { startFeedbackArchiveScheduler } from "./lib/feedbackArchiveScheduler";
 import { startOrderNotificationWorker } from "./lib/orderNotifications";
+import { startCustomerOrderAlertWorker } from "./lib/customerOrderAlerts";
 import { startSupportEscalationWorker } from "./lib/supportEscalationNotifications";
 import { assertWooCommerceExternalIntegrationPolicy } from "./lib/wooExternalPolicy";
 
@@ -29,6 +30,7 @@ app.listen(port, (err) => {
 
   startFeedbackArchiveScheduler();
   startOrderNotificationWorker();
+  startCustomerOrderAlertWorker();
   startSupportEscalationWorker();
   logger.info({ port }, "Server listening");
 });

@@ -538,6 +538,10 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const created = await placeOrder("legacyCustomer");
     expect(created.status, created.text).toBe(201);
     const orderId = created.body.id;
+    const placedAlerts = await as("legacyCustomer").get("/api/notifications");
+    expect(placedAlerts.status, placedAlerts.text).toBe(200);
+    expect(placedAlerts.body.notifications.filter((n:{resourceType:string;resourceId:number;title:string}) =>
+      n.resourceType==="order" && n.resourceId===orderId && n.title===`Order #${orderId} placed`)).toHaveLength(1);
     const unauthorizedDrawer = await as("legacyCustomer").post(`/api/orders/${orderId}/closeout`).send({ action: "open_cash_drawer" });
     expect(unauthorizedDrawer.status, unauthorizedDrawer.text).toBe(403);
     expect((await storedOrder(orderId)).paymentStatus).toBe("unpaid");
@@ -651,6 +655,10 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
           (SELECT count(*)::int FROM payment_captures pc JOIN payment_attempts pa ON pa.id=pc.payment_attempt_id WHERE pa.order_id=$1) AS captures,
           (SELECT count(*)::int FROM order_notification_events WHERE order_id=$1) AS events`, [capture.body.orderId]);
       expect(counts.rows[0]).toEqual({ orders: 1, captures: 1, events: 1 });
+      const placedAlerts=await as("legacyCustomer").get("/api/notifications");
+      expect(placedAlerts.status,placedAlerts.text).toBe(200);
+      expect(placedAlerts.body.notifications.filter((n:{resourceType:string;resourceId:number;title:string}) =>
+        n.resourceType==="order" && n.resourceId===capture.body.orderId && n.title===`Order #${capture.body.orderId} placed`)).toHaveLength(1);
       const assignment = await pool.query(
         "SELECT assigned_csr_user_id, assigned_shift_id, route_source, fulfillment_status FROM orders WHERE tenant_id=$1 AND id=$2",
         [tenantId, capture.body.orderId],

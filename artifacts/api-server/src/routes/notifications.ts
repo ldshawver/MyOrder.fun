@@ -7,13 +7,18 @@ import {
   MarkNotificationReadParams,
   MarkNotificationReadResponse,
 } from "@workspace/api-zod";
-import { requireAuth, loadDbUser, requireDbUser, requireApproved } from "../lib/auth";
+import { requireAuth, loadDbUser, requireDbUser, requireApproved, requireCustomerSelfServiceAccess } from "../lib/auth";
 
 const router: IRouter = Router();
 // Scope the approval gate to this router's own paths: it is mounted at /api
 // ahead of other feature routers (settings, payments, ...) and a path-less
 // guard would reject their requests before their own policies run.
-router.use("/notifications", requireAuth, loadDbUser, requireDbUser, requireApproved);
+router.use("/notifications", requireAuth, loadDbUser, requireDbUser, (req,res,next) => {
+  if (["user","customer","normal_user"].includes(req.dbUser?.role ?? "")) {
+    requireCustomerSelfServiceAccess(req,res,next); return;
+  }
+  requireApproved(req,res,next);
+});
 
 const KNOWN_NOTIFICATION_TYPES = new Set([
   "order_status",
@@ -81,8 +86,9 @@ router.patch("/notifications/:id/read", async (req, res): Promise<void> => {
 
   const [updated] = await db.update(notificationsTable)
     .set({ isRead: true })
-    .where(eq(notificationsTable.id, params.data.id))
+    .where(and(eq(notificationsTable.id, params.data.id), eq(notificationsTable.userId, actor.id)))
     .returning();
+  if (!updated) { res.status(404).json({ error: "Notification not found" }); return; }
 
   res.json(MarkNotificationReadResponse.parse({
     id: updated.id,

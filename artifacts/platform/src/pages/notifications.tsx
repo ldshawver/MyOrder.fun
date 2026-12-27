@@ -1,5 +1,6 @@
 import { useListNotifications, useMarkNotificationRead, getListNotificationsQueryKey } from "@workspace/api-client-react";
 import { useQueryClient } from "@tanstack/react-query";
+import { Link } from "wouter";
 import { Bell, Check, Package, ShieldAlert, BellOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { normalizeNotificationRole, usePushNotifications } from "@/hooks/usePushNotifications";
@@ -15,7 +16,7 @@ export default function Notifications() {
 
   const { data, isLoading } = useListNotifications(
     {},
-    { query: { queryKey: ["listNotifications"] } }
+    { query: { queryKey: getListNotificationsQueryKey({}), refetchInterval: 15_000 } }
   );
 
   const markReadMutation = useMarkNotificationRead();
@@ -25,7 +26,7 @@ export default function Notifications() {
       { id },
       {
         onSuccess: () => {
-          queryClient.invalidateQueries({ queryKey: getListNotificationsQueryKey() });
+          queryClient.invalidateQueries({ queryKey: getListNotificationsQueryKey({}) });
         }
       }
     );
@@ -132,6 +133,18 @@ export default function Notifications() {
                 <p className={`text-sm leading-relaxed ${!notif.isRead ? "text-foreground/85" : "text-muted-foreground"}`}>
                   {notif.message}
                 </p>
+                {notif.resourceType === "order" && Number.isSafeInteger(notif.resourceId) && Number(notif.resourceId)>0 && (
+                  <Link href={`/orders/${notif.resourceId}`} onClick={() => { if (!notif.isRead) handleMarkRead(notif.id); }}
+                    className="mt-2 inline-flex text-xs font-semibold text-primary underline underline-offset-4" data-testid={`link-order-notification-${notif.id}`}>
+                    View order #{notif.resourceId}
+                  </Link>
+                )}
+                {notif.resourceType === "customer_credit" && (
+                  <Link href="/credits" onClick={() => { if (!notif.isRead) handleMarkRead(notif.id); }}
+                    className="mt-2 inline-flex text-xs font-semibold text-primary underline underline-offset-4" data-testid={`link-credit-notification-${notif.id}`}>
+                    View credit history
+                  </Link>
+                )}
               </div>
               {!notif.isRead && (
                 <div className="shrink-0 flex items-center">
