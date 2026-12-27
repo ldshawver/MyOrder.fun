@@ -9,7 +9,8 @@ import { publicCatalogEligibility } from "../lib/catalogEligibility";
 import { logger } from "../lib/logger";
 import { hasPermission, requirePermission } from "../lib/roles";
 import { requireTenantContext } from "../lib/tenantContext";
-import { SPEED_ORDER_PINS_KEY, SPEED_ORDER_RANK_WINDOW_DAYS, acceptSpeedOrderPins, parseSpeedOrderPins, selectHybridSpeedOrder, speedOrderSellableItem, type RankedSale, type SpeedOrderCatalogItem, type SpeedOrderPin } from "../lib/speedOrderTopNine";
+import { SPEED_ORDER_DESIGNS_KEY, parseSpeedOrderDesign, parseSpeedOrderDesigns } from "../lib/speedOrderDesign";
+import { SPEED_ORDER_SLOT_COUNT, SPEED_ORDER_PINS_KEY, SPEED_ORDER_RANK_WINDOW_DAYS, acceptSpeedOrderPins, parseSpeedOrderPins, selectHybridSpeedOrder, speedOrderSellableItem, type RankedSale, type SpeedOrderCatalogItem, type SpeedOrderPin } from "../lib/speedOrderTopNine";
 
 const router: IRouter = Router();
 const catalogColumns = {
@@ -128,13 +129,17 @@ router.post("/speed-order/no-sale", requirePermission("speed_order.use"), async 
 
 router.get(["/speed-order/top-nine", "/speed-order/top-twelve"], requirePermission("speed_order.use"), async (req, res): Promise<void> => {
   const tenantId = req.authorizedTenantId!;
+  res.set("Cache-Control", "no-store");
   try {
     const [tenant] = await db.select({ settings: tenantsTable.settings }).from(tenantsTable).where(eq(tenantsTable.id, tenantId)).limit(1);
     if (!tenant) { res.status(404).json({ error: "Tenant not found" }); return; }
-    const pins = parseSpeedOrderPins(settings(tenant.settings)[SPEED_ORDER_PINS_KEY]);
+    const tenantSettings = settings(tenant.settings);
+    const pins = parseSpeedOrderPins(tenantSettings[SPEED_ORDER_PINS_KEY]);
+    const slotCount = req.path.endsWith("/top-nine") ? 9 : 12;
+    const designs = parseSpeedOrderDesigns(tenantSettings[SPEED_ORDER_DESIGNS_KEY], slotCount);
     const ranked = await paidUnitRankings(tenantId);
     const catalog = await loadSellable(tenantId, [...new Set([...pins.map(pin => pin.catalogItemId), ...ranked.map(row => row.catalogItemId)])]);
-    res.json({ windowDays: SPEED_ORDER_RANK_WINDOW_DAYS, canPin: await hasPermission(req.dbUser!, "speed_order.pin", tenantId), slots: selectHybridSpeedOrder({ ranked, pins, catalog }, req.path.endsWith("/top-nine") ? 9 : 12) });
+    res.json({ windowDays: SPEED_ORDER_RANK_WINDOW_DAYS, canPin: await hasPermission(req.dbUser!, "speed_order.pin", tenantId), slots: selectHybridSpeedOrder({ ranked, pins, catalog }, slotCount).map(slot => ({ ...slot, design: designs[slot.slot] ?? null })) });
   } catch (error) { logger.error({ error, tenantId }, "Speed Order ranking failed"); res.status(500).json({ error: "Could not load Speed Order" }); }
 });
 
@@ -261,6 +266,33 @@ router.get("/speed-order/members", requirePermission("speed_order.use"), async (
     id: member.id,
     name: [member.firstName, member.lastName].filter(Boolean).join(" ") || member.email || `Member ${member.id}`,
   })) });
+});
+
+// Appearance is independent of ranking/pins. Update one position atomically so
+// simultaneous edits to other positions and unrelated tenant settings survive.
+router.put("/speed-order/design/:slot", requirePermission("speed_order.pin"), async (req, res): Promise<void> => {
+  const tenantId = req.authorizedTenantId!;
+  const rawSlot = req.params.slot;
+  const slot = Number(rawSlot);
+  const design = parseSpeedOrderDesign(req.body);
+  if (!/^(0|[1-9][0-9]*)$/.test(String(rawSlot)) || !Number.isSafeInteger(slot)
+    || slot < 0 || slot >= SPEED_ORDER_SLOT_COUNT || !design) {
+    res.status(400).json({ error: "Invalid register position or button design" });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  try {
+    const updated = rows<{ id: number }>(await db.execute(sql`
+      UPDATE tenants SET settings = jsonb_set(coalesce(settings, '{}'::jsonb), ARRAY[${SPEED_ORDER_DESIGNS_KEY}]::text[],
+        (CASE WHEN jsonb_typeof(settings->(${SPEED_ORDER_DESIGNS_KEY}::text)) = 'object'
+          THEN settings->(${SPEED_ORDER_DESIGNS_KEY}::text) ELSE '{}'::jsonb END)
+          || jsonb_build_object(${String(slot)}::text, ${JSON.stringify(design)}::jsonb), true), updated_at = NOW()
+      WHERE id = ${tenantId} RETURNING id
+    `));
+    if (!updated.length) { res.status(404).json({ error: "Tenant not found" }); return; }
+    await writeAuditLog({ actorId: req.dbUser!.id, actorEmail: req.dbUser!.email, actorRole: req.dbUser!.role ?? "supervisor", tenantId, action: "speed_order.design_updated", resourceType: "tenant", resourceId: String(tenantId), metadata: { slot, design }, ipAddress: req.ip });
+    res.json({ slot, design });
+  } catch (error) { logger.error({ error, tenantId }, "Speed Order design update failed"); res.status(500).json({ error: "Could not save button design" }); }
 });
 
 router.put("/speed-order/pins", requirePermission("speed_order.pin"), async (req, res): Promise<void> => {
