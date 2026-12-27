@@ -5,6 +5,7 @@ import { cancelUberDelivery, createUberDelivery, createUberDeliveryQuote, getUbe
 import { nextUberDeliveryStatus } from "./uberDeliveryState";
 import { getUberDirectPickupContact, getUberDirectQuoteSettings, getUberDirectRuntimeConfig, isUberDirectDispatchEnabledForTenant } from "./uberDirectConfig";
 import { loadPickupSchedule, pickupOperatingWindow, validatePickupSelection } from "./pickupScheduling";
+import { deliveryContactPhone } from "./deliveryContactPhone";
 import { logger } from "./logger";
 import { isUberDeliveryFullySettled } from "./uberDeliveryEligibility";
 
@@ -87,7 +88,7 @@ export async function requestUberDelivery(tenantId: number, orderId: number): Pr
   const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.id, orderId))).limit(1);
   if (!order || !await isUberOrderReadyForDispatch(order)) return "not_ready";
   if (!await isUberDeliveryFullySettled(order)) return "payment_required";
-  if (!await isUberDirectDispatchEnabledForTenant(tenantId) || !await getUberDirectRuntimeConfig(tenantId) || !await getUberDirectPickupContact(tenantId)) return "configuration_required";
+  if (!await isUberDirectDispatchEnabledForTenant(tenantId) || !await getUberDirectRuntimeConfig(tenantId) || !(await getUberDirectPickupContact(tenantId))?.phone) return "configuration_required";
   const [fulfillment] = await db.select().from(uberDeliveryFulfillmentsTable).where(and(eq(uberDeliveryFulfillmentsTable.tenantId, tenantId), eq(uberDeliveryFulfillmentsTable.orderId, orderId))).limit(1);
   if (!fulfillment || fulfillment.quoteId !== order.deliveryQuoteId || fulfillment.externalOrderReference !== `myorder-${tenantId}-${orderId}`) return "identity_mismatch";
   if (fulfillment.providerDeliveryId) return fulfillment.requestState;
@@ -150,7 +151,7 @@ export async function dispatchPendingUberDelivery(tenantId: number, orderId: num
   const [customer] = order ? await db.select({ firstName: usersTable.firstName, lastName: usersTable.lastName, phone: usersTable.contactPhone }).from(usersTable).where(and(eq(usersTable.tenantId, tenantId), eq(usersTable.id, order.customerId))).limit(1) : [];
   const [pickup, config] = await Promise.all([getUberDirectPickupContact(tenantId), getUberDirectRuntimeConfig(tenantId)]);
   const customerName = `${customer?.firstName ?? ""} ${customer?.lastName ?? ""}`.trim();
-  if (!order || !await isUberOrderReadyForDispatch(order) || !await isUberDeliveryFullySettled(order) || !quote || !pickup || !config || !customerName || !customer?.phone) {
+  if (!order || !await isUberOrderReadyForDispatch(order) || !await isUberDeliveryFullySettled(order) || !quote || !pickup || !config || !customerName || !deliveryContactPhone(customer?.phone, (quote?.dropoffAddress as UberAddress | undefined)?.country) || !deliveryContactPhone(pickup?.phone, (quote?.pickupAddress as UberAddress | undefined)?.country)) {
     await db.update(uberDeliveryFulfillmentsTable).set({ requestState: "configuration_required", lastSanitizedError: "delivery_contact_configuration_required", updatedAt: new Date() })
       .where(and(eq(uberDeliveryFulfillmentsTable.id, fulfillment.id), eq(uberDeliveryFulfillmentsTable.tenantId, tenantId), eq(uberDeliveryFulfillmentsTable.requestState, fulfillment.requestState)));
     return;
@@ -169,7 +170,7 @@ export async function dispatchPendingUberDelivery(tenantId: number, orderId: num
     const delivery = await createUberDelivery({
       quoteId: quote.providerQuoteId, externalOrderReference: fulfillment.externalOrderReference,
       pickupAddress: quote.pickupAddress as UberAddress, pickupName: pickup.name, pickupPhoneNumber: pickup.phone,
-      dropoffAddress: quote.dropoffAddress as UberAddress, dropoffName: customerName, dropoffPhoneNumber: customer.phone,
+      dropoffAddress: quote.dropoffAddress as UberAddress, dropoffName: customerName, dropoffPhoneNumber: customer?.phone ?? "",
       manifestItems: quote.manifestItems as UberManifestItem[], pickupAction: getUberPickupAction(),
     }, config);
     await db.update(uberDeliveryFulfillmentsTable).set({ providerDeliveryId: delivery.id, providerStatus: delivery.status ?? "pending", requestState: "delivery_created", lastSanitizedError: null, updatedAt: new Date() })
