@@ -114,6 +114,7 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
   const googlePay = useRef<{ session: GooglePaySessionApi; client: GooglePaymentsClient; config: ReturnType<GooglePaySessionApi["formatConfigForPaymentRequest"]> } | null>(null);
   const [walletEligible, setWalletEligible] = useState<boolean | null>(null);
   const [unresolvedCheckout, setUnresolvedCheckout] = useState(false);
+  const [declinedRestart, setDeclinedRestart] = useState(false);
   const [busy, setBusy] = useState(false); const [message, setMessage] = useState<string | null>(null);
 
   const authHeaders = useCallback(async (): Promise<Record<string, string>> => { const token = await getTokenRef.current(); return token ? { Authorization: `Bearer ${token}` } : {}; }, []);
@@ -154,6 +155,7 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
     const response = await fetch(isDigital ? `/api/payments/paypal/attempts/${checkoutOrderId}` : `/api/payments/paypal/orders/${checkoutOrderId}`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey(`paypal-create-${checkoutOrderId}${fundingSource ? "-google-pay" : ""}`), ...await authHeaders() }, body: JSON.stringify(fundingSource ? { fundingSource } : {}) });
     const body = await response.json() as { attemptId?: number; providerOrderId?: string; error?: string };
     if (!response.ok || !body.attemptId || !body.providerOrderId) {
+      if (isDigital && body.error === "PAYMENT_DECLINED_RESTART") { setDeclinedRestart(true); setUnresolvedCheckout(true); }
       if (isDigital && body.error === "DIGITAL_PAYMENT_ALREADY_PENDING") {
         const activeResponse = await fetch("/api/payments/paypal/attempts/active", { headers: await authHeaders(), cache: "no-store" });
         const active = await activeResponse.json() as { attemptId?: number } | null;
@@ -177,7 +179,10 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
     if (!current || current.providerOrderId !== providerOrderId) throw new Error("Payment attempt mismatch");
     const response = await fetch(isDigital ? `/api/payments/paypal/attempts/${checkoutOrderId}/capture` : `/api/payments/paypal/orders/${checkoutOrderId}/capture`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": `paypal-capture-${checkoutOrderId}-${providerOrderId}`, ...await authHeaders() }, body: JSON.stringify(isDigital ? {} : { attemptId: current.id }) });
     const body = await response.json() as { error?: string; orderId?: number };
-    if (!response.ok) throw new Error(body.error ?? "PayPal capture requires reconciliation");
+    if (!response.ok) {
+      if (isDigital && body.error === "PAYMENT_DECLINED_RESTART") { attempt.current = undefined; setDeclinedRestart(true); setUnresolvedCheckout(true); }
+      throw new Error(body.error ?? "PayPal capture requires reconciliation");
+    }
     const completedOrderId = isDigital ? body.orderId : checkoutOrderId;
     if (!Number.isSafeInteger(completedOrderId) || Number(completedOrderId) <= 0) throw new Error("PayPal capture did not return an order");
     clearPending();
@@ -208,7 +213,7 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
       // The server verifies that PayPal still reports an uncaptured CREATED
       // order before atomically releasing the local reservation and credit.
       const abandonedOrderId = checkoutOrderId;
-      internalOrderId.current = undefined; preparedIntent.current = undefined; attempt.current = undefined; clearPending(); setUnresolvedCheckout(false);
+      internalOrderId.current = undefined; preparedIntent.current = undefined; attempt.current = undefined; clearPending(); setUnresolvedCheckout(false); setDeclinedRestart(false);
       onAbandonedRef.current?.(abandonedOrderId);
       setMessage("PayPal approval was canceled. Your cart is unchanged and no payment was captured.");
     } catch {
@@ -475,6 +480,7 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
     <div ref={walletContainer} data-testid="paypal-wallet-container" aria-label="PayPal Wallet" />
     {walletEligible === null && <p className="text-xs text-muted-foreground">Loading secure PayPal checkout…</p>}
     {walletEligible === false && <p className="text-xs text-muted-foreground">PayPal Wallet is unavailable for this account or session.</p>}
+    {isDigital && declinedRestart && <p className="text-xs text-muted-foreground" role="status">Payment was declined. Cancel the previous unpaid checkout to choose another payment method.</p>}
     {isDigital && unresolvedCheckout && <button type="button" disabled={busy} className="rounded-sm border px-3 py-2 text-sm" onClick={() => { void cancelAfterBuyerCancellation(); }}>Cancel previous unpaid checkout</button>}
     {message && <p className="text-xs text-muted-foreground" role="status">{message}</p>}
   </div>;

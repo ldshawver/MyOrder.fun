@@ -79,3 +79,15 @@ handoff with customer consent, no pre-capture order/ticket, and safe staff
 authority boundaries remains a distinct P0. Existing legacy order capture and
 reconciliation remain supported. Do not claim all digital entry points are
 order-free before capture until this staff QR replacement passes acceptance.
+
+PayPal's [order status definition](https://developer.paypal.com/api/orders/v2/definitions/order_status/)
+requires approval before capture. A stale unapproved callback must not claim
+capture. The provider's [funding failure guidance](https://developer.paypal.com/platforms/checkout/standard/customize/handle-funding-failures)
+recommends buyer restart after an explicit INSTRUMENT_DECLINED error. Only that
+exact issue plus fresh verified merchant/order/amount/currency and no capture
+allows cancellation of the declined attempt (including an APPROVED order
+with that proof). The old attempt cannot issue another capture. The buyer
+must explicitly cancel, obtain a new quote, and choose replacement payment.
+Generic 422 or unknown transport outcome is not proof of decline; capture
+remains durably fenced and recovery adopts only the provider's completed
+capture. See [PayPal request idempotency](https://developer.paypal.com/api/rest/requests/).

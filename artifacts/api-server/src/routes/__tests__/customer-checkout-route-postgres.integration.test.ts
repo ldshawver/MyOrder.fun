@@ -16,7 +16,7 @@
  */
 import type { Server } from "node:http";
 import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import supertest from "supertest";
 
 type Identity = { clerkId: string; email: string };
@@ -43,12 +43,14 @@ const paypal = vi.hoisted(() => ({
   captured: false,
   amount: "20.00",
   awaitingApproval: false,
-  reset() { this.sequence += 1; this.orderId = `DIGITAL-CHECKOUT-FIXTURE-ORDER-${this.sequence}`; this.captureId = `DIGITAL-CHECKOUT-FIXTURE-CAPTURE-${this.sequence}`; this.captureCalls = 0; this.captured = false; this.awaitingApproval = false; },
+  captureFailure: null as null | "declined" | "unknown_outcome",
+  providerCapturePending: false,
+  reset() { this.sequence += 1; this.orderId = `DIGITAL-CHECKOUT-FIXTURE-ORDER-${this.sequence}`; this.captureId = `DIGITAL-CHECKOUT-FIXTURE-CAPTURE-${this.sequence}`; this.captureCalls = 0; this.captured = false; this.awaitingApproval = false; this.captureFailure = null; this.providerCapturePending = false; },
 }));
 
 vi.mock("../../payments/paypal", () => {
   class PayPalProviderError extends Error {
-    constructor(public readonly failureClass: "declined" | "timeout" | "provider_error" | "invalid_response" | "unknown_outcome", message: string) { super(message); }
+    constructor(public readonly failureClass: "declined" | "timeout" | "provider_error" | "invalid_response" | "unknown_outcome", message: string, public readonly providerIssue?: "INSTRUMENT_DECLINED" | "ORDER_NOT_APPROVED") { super(message); }
   }
   class PayPalProvider {
     async createOrder(input: { amount: { value: string; currency: string } }) {
@@ -56,10 +58,12 @@ vi.mock("../../payments/paypal", () => {
       return { id: paypal.orderId, status: "CREATED", amount: input.amount, payeeMerchantId: "checkout-fixture-merchant" };
     }
     async getOrder(_id: string) {
-      return { id: paypal.orderId, status: paypal.captured ? "COMPLETED" : paypal.awaitingApproval ? "CREATED" : "APPROVED", amount: { value: paypal.amount, currency: "USD" }, payeeMerchantId: "checkout-fixture-merchant", ...(paypal.captured ? { capture: { orderId: paypal.orderId, captureId: paypal.captureId, status: "COMPLETED", amount: { value: paypal.amount, currency: "USD" } } } : {}) };
+      return { id: paypal.orderId, status: paypal.captured ? "COMPLETED" : paypal.awaitingApproval ? "CREATED" : "APPROVED", amount: { value: paypal.amount, currency: "USD" }, payeeMerchantId: "checkout-fixture-merchant", ...((paypal.captured || paypal.providerCapturePending) ? { capture: { orderId: paypal.orderId, captureId: paypal.captureId, status: paypal.providerCapturePending ? "PENDING" : "COMPLETED", amount: { value: paypal.amount, currency: "USD" } } } : {}) };
     }
     async captureOrder(_id: string, _requestId: string) {
-      paypal.captureCalls += 1; paypal.captured = true;
+      paypal.captureCalls += 1;
+      if (paypal.captureFailure) throw new PayPalProviderError(paypal.captureFailure, "fixture payment failure", paypal.captureFailure === "declined" ? "INSTRUMENT_DECLINED" : undefined);
+      paypal.captured = true;
       return { orderId: paypal.orderId, captureId: paypal.captureId, status: "COMPLETED", amount: { value: paypal.amount, currency: "USD" } };
     }
     async getCapture(_id: string) { return { orderId: paypal.orderId, captureId: paypal.captureId, status: "COMPLETED", amount: { value: paypal.amount, currency: "USD" } }; }
@@ -114,9 +118,13 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
   let disclaimerText: string;
   let pickupLocationId: number;
 
+  // Independent synthetic buyer networks per scenario; real production
+  // payment rate-limiting remains enabled and applies within each scenario.
+  let scenarioIp = 0;
+  beforeEach(() => { scenarioIp += 1; });
   const as = (who: keyof typeof identities) => ({
-    get: (path: string) => request.get(path).set("x-checkout-test-user", who),
-    post: (path: string) => request.post(path).set("x-checkout-test-user", who),
+    get: (path: string) => request.get(path).set("x-checkout-test-user", who).set("X-Forwarded-For", `192.0.2.${scenarioIp}`),
+    post: (path: string) => request.post(path).set("x-checkout-test-user", who).set("X-Forwarded-For", `192.0.2.${scenarioIp}`),
   });
 
   beforeAll(async () => {
@@ -652,6 +660,19 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect((await as("trackingCustomer").post(path + "/cancel").send({})).status).toBe(404);
     expect((await as("legacyCustomer").post(path).send({ fundingSource: "google_pay" })).status).toBe(201);
     expect((await as("legacyCustomer").post(path).send({})).status).toBe(409);
+    const earlyCapture = await as("legacyCustomer").post(path + "/capture").send({});
+    expect(earlyCapture.status, earlyCapture.text).toBe(409);
+    expect(earlyCapture.body.error).toBe("PAYMENT_APPROVAL_REQUIRED");
+    paypal.awaitingApproval = false; paypal.providerCapturePending = true;
+    const pendingCapture = await as("legacyCustomer").post(path + "/capture").send({});
+    expect(pendingCapture.status, pendingCapture.text).toBe(409);
+    expect(pendingCapture.body.error).toBe("PAYMENT_RECONCILIATION_REQUIRED");
+    expect((await as("legacyCustomer").post(path + "/cancel").send({})).status).toBe(409);
+    paypal.awaitingApproval = true; paypal.providerCapturePending = false;
+
+    expect((await pool.query("SELECT state FROM digital_checkout_attempts WHERE id=$1", [id])).rows[0].state).toBe("created");
+    expect(paypal.captureCalls).toBe(0);
+
     // Cash fallback with a new quote cannot create a second order while
     // the first payment may still settle.
     const cashWhilePending = await placeOrder("legacyCustomer");
@@ -740,6 +761,44 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
         id: capture.body.orderId, tenantId, paymentStatus: "paid", placementExpoOnly: true, assignedShiftId: cashierShiftId,
       }));
     } finally { expo.mockRestore(); }
+  });
+
+  it("separates definitive instrument decline from uncertain capture and safely restarts only the former", async () => {
+    const { pool } = dbModule;
+    paypal.reset();
+    paypal.captureFailure = "declined";
+    const decline = await prepareDigitalCheckout("legacyCustomer", { idempotencyKey: "fixture-decline-restart-001" });
+    expect(decline.status, decline.text).toBe(201);
+    const path = `/api/payments/paypal/attempts/${decline.body.attemptId}`;
+    expect((await as("legacyCustomer").post(path).send({})).status).toBe(201);
+    const failed = await as("legacyCustomer").post(path + "/capture").send({});
+    expect(failed.status, failed.text).toBe(409);
+    expect(failed.body.error).toBe("PAYMENT_DECLINED_RESTART");
+    expect((await as("legacyCustomer").post(path + "/capture").send({})).body.error).toBe("PAYMENT_DECLINED_RESTART");
+    expect(paypal.captureCalls).toBe(1);
+    expect((await as("legacyCustomer").post(path + "/cancel").send({})).status).toBe(200);
+    expect((await pool.query("SELECT state, finalized_order_id FROM digital_checkout_attempts WHERE id=$1", [decline.body.attemptId])).rows[0]).toEqual({ state: "cancelled", finalized_order_id: null });
+    await expect(assertDowngradeSafe()).resolves.toBeUndefined();
+    paypal.reset();
+    paypal.captureFailure = "unknown_outcome";
+    const unknown = await prepareDigitalCheckout("legacyCustomer", { idempotencyKey: "fixture-unknown-capture-001" });
+    expect(unknown.status, unknown.text).toBe(201);
+    const unknownPath = `/api/payments/paypal/attempts/${unknown.body.attemptId}`;
+    expect((await as("legacyCustomer").post(unknownPath).send({})).status).toBe(201);
+    expect((await as("legacyCustomer").post(unknownPath + "/capture").send({})).status).toBe(502);
+    expect((await as("legacyCustomer").post(unknownPath + "/capture").send({})).status).toBe(409);
+    expect((await as("legacyCustomer").post(unknownPath + "/cancel").send({})).status).toBe(409);
+    expect(paypal.captureCalls).toBe(1);
+    expect((await pool.query("SELECT state, finalized_order_id FROM digital_checkout_attempts WHERE id=$1", [unknown.body.attemptId])).rows[0]).toEqual({ state: "capturing", finalized_order_id: null });
+    await expect(assertDowngradeSafe()).rejects.toThrow("DIGITAL_CHECKOUT_DOWNGRADE_BLOCKED");
+    // Provider eventually confirms the original capture. Recover it once,
+    // rather than issuing another provider POST or abandoning it.
+    await pool.query("UPDATE inventory_balances SET quantity_on_hand=10 WHERE tenant_id=$1 AND product_id=$2", [tenantId, catalogItemId]);
+    paypal.captured = true;
+    const recovered = await as("legacyCustomer").post(unknownPath + "/capture").send({});
+    expect(recovered.status, recovered.text).toBe(200);
+    expect(paypal.captureCalls).toBe(1);
+    await expect(assertDowngradeSafe()).resolves.toBeUndefined();
   });
 
   it("replays a verified webhook after a post-capture local transaction rollback", async () => {

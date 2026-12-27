@@ -179,6 +179,37 @@ describe("PayPal Wallet checkout", () => {
     if (digital) expect(fetchMock.mock.calls.some(([url]) => url.includes("/orders/"))).toBe(false);
   });
 
+  it("shows a confirmed card decline and requires explicit cancellation before restart", async () => {
+    const onCaptured = vi.fn();
+    const onAbandoned = vi.fn();
+    const prepareAttempt = vi.fn(async () => 43);
+    const submit = vi.fn(async (providerOrderId: string) => ({ state: "succeeded" as const, data: { orderId: providerOrderId } }));
+    window.paypal = { createInstance: vi.fn(async () => ({
+      findEligibleMethods: async () => ({ isEligible: (method: string) => method === "advanced_cards" }),
+      createPayPalOneTimePaymentSession: () => ({ start: async () => {} }),
+      createCardFieldsOneTimePaymentSession: () => ({ createCardFieldsComponent: () => document.createElement("iframe"), submit }),
+    })) };
+    const fetchMock = vi.fn(async (url: string, options?: RequestInit) => new Response(JSON.stringify(
+      url === "/api/payments/config" ? { enabled: true, mode: "sandbox", clientId: "public-client", currency: "USD" }
+      : url.endsWith("/capture") ? { error: "PAYMENT_DECLINED_RESTART" }
+      : url.endsWith("/cancel") ? { status: "cancelled" }
+      : url === "/api/payments/paypal/attempts/43" && options?.method !== "POST" ? { amount: "1.09", state: "prepared", currency: "USD" }
+      : { attemptId: 43, providerOrderId: "CARD-ORDER-43" },
+    ), { status: url.endsWith("/capture") ? 409 : 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const script = document.createElement("script"); script.dataset.myorderPaypalSdk = "v6"; document.head.append(script);
+    await act(async () => { root.render(<PayPalCheckoutButton prepareAttempt={prepareAttempt} checkoutIntent="stable" eligibilityAmount={1.09} getToken={async () => "test-token"} onCaptured={onCaptured} onAbandoned={onAbandoned} />); await new Promise(resolve => setTimeout(resolve, 0)); });
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="paypal-card-submit"]')?.click(); await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(host.textContent).toContain("Payment was declined. Cancel the previous unpaid checkout");
+    expect(onCaptured).not.toHaveBeenCalled();
+    expect(onAbandoned).not.toHaveBeenCalled();
+    expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/cancel"))).toBe(false);
+    const cancel = [...host.querySelectorAll("button")].find(button => button.textContent === "Cancel previous unpaid checkout");
+    await act(async () => { cancel?.click(); await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(onAbandoned).toHaveBeenCalledWith(43);
+    expect(prepareAttempt).toHaveBeenCalledTimes(1);
+  });
+
   it.each([false, true])("uses the authoritative order amount for the eligible Apple Pay sheet and captures through MyOrder (digital=%s)", async digital => {
     let authorize: ((event: { payment: { token: unknown; billingContact: unknown } }) => Promise<void>) | null = null;
     const appleRequest: { current?: Record<string, unknown> } = {};

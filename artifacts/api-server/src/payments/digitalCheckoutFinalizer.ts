@@ -247,6 +247,7 @@ export async function createDigitalProviderOrder(input: { tenantId: number; cust
     if (!attempt) throw new PaymentServiceError(404, "DIGITAL_ATTEMPT_NOT_FOUND", "Digital checkout attempt not found");
     if (input.providerEnvironment && attempt.providerEnvironment !== input.providerEnvironment) throw new PaymentServiceError(409, "PAYMENT_ENVIRONMENT_MISMATCH", "Original payment environment required");
     if (attempt.providerOrderId) {
+      if (attempt.failureClass === "confirmed_instrument_declined") throw new PaymentServiceError(409, "PAYMENT_DECLINED_RESTART", "Cancel the declined attempt and start a new checkout");
       if (!["created"].includes(attempt.state) || (attempt.fundingSource === "google_pay") !== (input.fundingSource === "google_pay")) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Resolve the current payment before changing method");
       return attempt;
     }

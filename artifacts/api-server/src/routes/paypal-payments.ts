@@ -11,7 +11,7 @@ import { PaymentService, PaymentServiceError } from "../payments/service";
 import type { PayPalTransmissionHeaders } from "../payments/provider";
 import { deductPaidOrderInventory } from "../payments/inventory";
 import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, paymentRefundsTable, paymentRecoveryInventoryReviewsTable, auditLogsTable, digitalCheckoutAttemptsTable, paymentWebhookEventsTable } from "@workspace/db";
-import { and, eq, sql, inArray } from "drizzle-orm";
+import { and, eq, isNull, sql, inArray } from "drizzle-orm";
 import { releaseCustomerCredit, resolveDigitalCheckoutCredit, CustomerCreditError } from "../payments/customerCredit";
 import { queueUberDeliveryForPaidOrder } from "../lib/uberFulfillment";
 import { logger } from "../lib/logger";
@@ -128,7 +128,7 @@ router.post("/payments/paypal/attempts/:attemptId/cancel", ...customerAuth, asyn
         if (attempt.providerEnvironment !== config.environment) throw new PaymentServiceError(409, "PAYMENT_ENVIRONMENT_MISMATCH", "Original provider required");
         const providerOrder = await new PayPalProvider(config).getOrder(attempt.providerOrderId);
         const merchantId = await loadTenantPayPalMerchantId(tenantId, config.environment);
-        if (providerOrder.id !== attempt.providerOrderId || providerOrder.status !== "CREATED" || providerOrder.capture || providerOrder.payeeMerchantId !== merchantId || providerOrder.amount.currency !== attempt.requestedCurrency || Number(providerOrder.amount.value).toFixed(2) !== Number(attempt.requestedAmount).toFixed(2)) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Provider state prevents cancellation");
+        if (providerOrder.id !== attempt.providerOrderId || (providerOrder.status !== "CREATED" && !(attempt.failureClass === "confirmed_instrument_declined" && providerOrder.status === "APPROVED")) || providerOrder.capture || providerOrder.payeeMerchantId !== merchantId || providerOrder.amount.currency !== attempt.requestedCurrency || Number(providerOrder.amount.value).toFixed(2) !== Number(attempt.requestedAmount).toFixed(2)) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Provider state prevents cancellation");
       } else if (attempt.state !== "prepared") throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Provider identity missing");
       const reviewed = readReviewedDigitalFinancial((attempt.checkoutSnapshot as { reviewedFinancial?: unknown }).reviewedFinancial);
       if (attempt.state === "created" && reviewed && reviewed.creditCents > 0) await resolveDigitalCheckoutCredit(tx, { tenantId, customerId, attemptId, amountCents: reviewed.creditCents });
@@ -173,6 +173,10 @@ router.post("/payments/paypal/attempts/:attemptId/capture", ...customerAuth, asy
       || Number(authoritative.amount.value).toFixed(2) !== Number(attempt.requestedAmount).toFixed(2) || authoritative.amount.currency !== attempt.requestedCurrency) {
       throw new PaymentServiceError(409, "CAPTURE_MISMATCH", "Provider order does not match this checkout");
     }
+    // Never claim an order that the provider has not approved. A stale SDK
+    // callback must not strand an unapproved order in a capturing state.
+    if (authoritative.capture && authoritative.capture.status !== "COMPLETED") throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Existing provider capture requires verification");
+    if (authoritative.capture?.status !== "COMPLETED" && authoritative.status !== "APPROVED") throw new PaymentServiceError(409, "PAYMENT_APPROVAL_REQUIRED", "Provider approval is required before capture");
     // Claim capture before the external write. Cancellation cannot pass once
     // the claim exists; retries use the identical provider request identity.
     const finalizedDuringClaim = await db.transaction(async tx => {
@@ -182,14 +186,39 @@ router.post("/payments/paypal/attempts/:attemptId/capture", ...customerAuth, asy
       )).for("update").limit(1);
       if (!current || current.providerOrderId !== attempt.providerOrderId || !["created", "capturing", "finalized"].includes(current.state)) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Checkout cannot be captured");
       if (current.finalizedOrderId) return current.finalizedOrderId;
+      if (current.failureClass === "confirmed_instrument_declined" && authoritative.capture?.status !== "COMPLETED") throw new PaymentServiceError(409, "PAYMENT_DECLINED_RESTART", "Cancel the declined attempt and start a new checkout");
       if (current.state === "capturing" && authoritative.capture?.status !== "COMPLETED") throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Capture still pending provider verification");
       if (current.state === "created") await tx.update(digitalCheckoutAttemptsTable).set({ state: "capturing" }).where(eq(digitalCheckoutAttemptsTable.id, current.id));
       return null;
     });
     if (finalizedDuringClaim) { res.json({ orderId: finalizedDuringClaim, replayed: true }); return; }
-    const capture = authoritative.capture?.status === "COMPLETED"
-      ? await provider.getCapture(authoritative.capture.captureId)
-      : await provider.captureOrder(attempt.providerOrderId, `digital-capture-${attempt.id}`);
+    let capture;
+    try {
+      capture = authoritative.capture?.status === "COMPLETED"
+        ? await provider.getCapture(authoritative.capture.captureId)
+        : await provider.captureOrder(attempt.providerOrderId, `digital-capture-${attempt.id}`);
+    } catch (error) {
+      // Only an explicit instrument decline + a fresh matching provider order
+      // with no capture lets the buyer abandon this attempt. Do not convert
+      // timeout, generic 422, pending capture, or failed lookup into a decline.
+      if (error instanceof PayPalProviderError && error.providerIssue === "INSTRUMENT_DECLINED") {
+        const fresh = await provider.getOrder(attempt.providerOrderId).catch(() => null);
+        if (fresh && fresh.id === attempt.providerOrderId && fresh.payeeMerchantId === expectedMerchantId
+          && Number(fresh.amount.value).toFixed(2) === Number(attempt.requestedAmount).toFixed(2) && fresh.amount.currency === attempt.requestedCurrency
+          && ["APPROVED", "CREATED"].includes(fresh.status) && !fresh.capture) {
+          const recovered = await db.transaction(async tx => {
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${attemptId})`);
+            const [updated] = await tx.update(digitalCheckoutAttemptsTable).set({ state: "created", failureClass: "confirmed_instrument_declined" }).where(and(
+              eq(digitalCheckoutAttemptsTable.id, attemptId), eq(digitalCheckoutAttemptsTable.tenantId, tenantId),
+              eq(digitalCheckoutAttemptsTable.customerId, actor.id), eq(digitalCheckoutAttemptsTable.state, "capturing"), isNull(digitalCheckoutAttemptsTable.finalizedOrderId),
+            )).returning({ id: digitalCheckoutAttemptsTable.id });
+            return Boolean(updated);
+          });
+          if (recovered) throw new PaymentServiceError(409, "PAYMENT_DECLINED_RESTART", "Choose another funding method after cancelling this unpaid attempt");
+        }
+      }
+      throw error;
+    }
     const finalized = await finalizeDigitalCheckoutAttempt({ tenantId, attemptId, capture, actor: { id: actor.id, email: actor.email, role: actor.role, ipAddress: req.ip } });
     res.json({ orderId: finalized.order.id, replayed: finalized.replayed });
   } catch (error) { fail(res, error); }
