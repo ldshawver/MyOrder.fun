@@ -14,7 +14,7 @@ const descriptions = { general: "General question", checkout: "Checkout question
 const speakers = { customer: "Customer", assistant: "Zappy", staff: "CSR" };
 
 function useSupportRequest() {
-  const { getToken, sessionId } = useAuth();
+  const { getToken, sessionId, orgId } = useAuth();
   const request = useCallback(async <T,>(path: string, body?: object, signal?: AbortSignal): Promise<T> => {
     const token = await getToken();
     if (!token) throw new Error("Sign in again to use chat.");
@@ -32,7 +32,7 @@ function useSupportRequest() {
     }
     return response.json() as Promise<T>;
   }, [getToken]);
-  return { request, sessionId };
+  return { request, sessionId, orgId };
 }
 
 function MessageList({ messages }: { messages: Message[] }) {
@@ -77,11 +77,11 @@ function Composer({ pending, onSend }: { pending: boolean; onSend: (message: { r
 
 export function CustomerSupportChat({ context }: { context: Context }) {
   const [open, setOpen] = useState(false);
-  const { request, sessionId } = useSupportRequest();
+  const { request, sessionId, orgId } = useSupportRequest();
   const client = useQueryClient();
   const query = new URLSearchParams({ subject: context.subject });
   if (context.subject === "order") query.set("orderId", String(context.orderId));
-  const key = ["support-chat", sessionId, "customer", query.toString()];
+  const key = ["support-chat", sessionId, orgId, "customer", query.toString()];
   const conversation = useQuery({
     queryKey: key,
     enabled: open && !!sessionId,
@@ -135,12 +135,11 @@ export function CustomerSupportChat({ context }: { context: Context }) {
   );
 }
 
-export function StaffSupportInbox() {
-  const [open, setOpen] = useState(false);
+export function StaffSupportInbox({ orderId, active = true }: { orderId?: number; active?: boolean }) {
   const [selected, setSelected] = useState<string | null>(null);
-  const { request, sessionId } = useSupportRequest();
+  const { request, sessionId, orgId } = useSupportRequest();
   const client = useQueryClient();
-  const inboxKey = ["support-chat", sessionId, "staff"];
+  const inboxKey = ["support-chat", sessionId, orgId, "staff"];
   const threadKey = [...inboxKey, selected];
   const inbox = useQuery({
     queryKey: inboxKey,
@@ -150,7 +149,7 @@ export function StaffSupportInbox() {
   });
   const conversation = useQuery({
     queryKey: threadKey,
-    enabled: open && !!sessionId && !!selected,
+    enabled: active && !!sessionId && !!selected,
     queryFn: ({ signal }) => request<Conversation>(`/staff/${selected}`, undefined, signal),
     refetchInterval: 3000,
   });
@@ -173,19 +172,18 @@ export function StaffSupportInbox() {
       return client.invalidateQueries({ queryKey: inboxKey });
     },
   });
-  const waiting = inbox.data?.threads.filter(thread => thread.state === "queued").length ?? 0;
+  const threads = inbox.data?.threads.filter(thread => orderId == null || thread.orderId === orderId);
+  const waiting = threads?.filter(thread => thread.state === "queued").length ?? 0;
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild><Button type="button" variant="outline">Zappy{waiting > 0 ? ` (${waiting} waiting)` : ""}</Button></DialogTrigger>
-      <DialogContent className="max-h-[90dvh] overflow-y-auto">
-        <DialogHeader>
-          <DialogTitle>Customer chat queue</DialogTitle>
-          <DialogDescription>Claim a conversation to join the customer’s chat.</DialogDescription>
-        </DialogHeader>
+      <section aria-label="Zappy Chat" className="min-w-0 space-y-2 rounded-xl border border-fuchsia-600/35 bg-card p-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold">Zappy Chat</h2>
+          {waiting > 0 && <span role="status" className="rounded-full bg-fuchsia-950 px-2 py-0.5 text-xs font-semibold text-fuchsia-100">{waiting} waiting</span>}
+        </div>
         {inbox.isError && <p role="alert">Couldn’t load the chat queue.</p>}
         <ul className="max-h-40 space-y-2 overflow-y-auto">
-          {inbox.data?.threads.map(thread => (
+          {threads?.map(thread => (
             <li key={thread.id} className="flex items-center justify-between gap-2 rounded-lg border p-2">
               <span className="text-sm">{thread.orderId ? `Order #${thread.orderId}` : descriptions[thread.subject]}</span>
               {thread.state === "queued" ? (
@@ -194,7 +192,8 @@ export function StaffSupportInbox() {
             </li>
           ))}
         </ul>
-        {inbox.data?.threads.length === 0 && <p role="status">No waiting or assigned chats.</p>}
+        {inbox.isPending && <p role="status">Loading chats…</p>}
+        {threads?.length === 0 && <p role="status" className="text-sm text-muted-foreground">{orderId == null ? "No waiting or assigned chats." : "No waiting or assigned chat for this order."}</p>}
         {claim.isError && <p role="alert">{claim.error.message}</p>}
         {conversation.isError && <p role="alert">Couldn’t load the selected conversation.</p>}
         {selected && conversation.data && <>
@@ -206,7 +205,6 @@ export function StaffSupportInbox() {
             onClick={() => resolve.mutate("release")}>Return to queue</Button>
           {resolve.isError && <p role="alert">{resolve.error.message}</p>}
         </>}
-      </DialogContent>
-    </Dialog>
+      </section>
   );
 }

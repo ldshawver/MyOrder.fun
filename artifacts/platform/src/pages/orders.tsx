@@ -1,3 +1,5 @@
+import { StaffSupportInbox } from "@/components/zappy-support-chat";
+import { BackToSpeedOrder, useOrderAttention, useSpeedOrderEntry } from "@/components/speed-order-navigation";
 import { SupervisorOrderEditor } from "@/components/SupervisorOrderEditor";
 import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -104,6 +106,8 @@ function PaymentBadge({ status }: { status: string }) {
 export default function Orders() {
   const { getToken } = useAuth();
   const queryClient = useQueryClient();
+  const speedOrderEntry = useSpeedOrderEntry();
+  const { unreadIds } = useOrderAttention();
   const { data, isLoading } = useListOrders(
     { limit: 50 },
     { query: { queryKey: ["listOrders"] } }
@@ -138,7 +142,7 @@ export default function Orders() {
     }
   }, [getToken, isCustomer, isSupervisor, reviewMode, reviewCursor]);
 
-  useEffect(() => { void refreshStaffOrders(); }, [refreshStaffOrders]);
+  useEffect(() => { void refreshStaffOrders(); }, [refreshStaffOrders, unreadIds]);
 
   // The API enforces tenant and ownership scoping; customers see only their own persisted orders.
   const visibleOrders = useMemo(() => isCustomer ? (data?.orders ?? []) : staffOrders, [data?.orders, isCustomer, staffOrders]);
@@ -250,15 +254,7 @@ export default function Orders() {
             <button type="button" className="rounded border px-3 py-2 text-sm" disabled={staffLoading || !reviewNextCursor} onClick={() => setReviewCursor(reviewNextCursor)}>Older review closures</button>
           </>}
 
-          {canAccessStaffRoute(user?.role) && (
-            <Link
-              href="/staff/speed-order"
-              className="inline-flex items-center rounded-xl border border-border px-5 py-3 text-sm font-semibold hover:bg-muted"
-              data-testid="link-speed-order"
-            >
-              Speed Order
-            </Link>
-          )}
+          {canAccessStaffRoute(user?.role) && <BackToSpeedOrder />}
           <Link
             href="/catalog"
             className="shrink-0 inline-flex items-center gap-2 text-sm font-semibold bg-primary text-primary-foreground px-5 py-3 rounded-xl hover:opacity-90 transition-all shadow-lg shadow-primary/20"
@@ -270,6 +266,7 @@ export default function Orders() {
           </div>
       </div>
 
+      {canAccessStaffRoute(user?.role) && <StaffSupportInbox />}
       {isSupervisor && <SupervisorDelayedOrders />}
 
       {staffError && <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive" role="alert">{staffError}</div>}
@@ -334,7 +331,7 @@ export default function Orders() {
                 className="glass-card card-hover-glow rounded-2xl p-4 min-w-0 group"
                 data-testid={`row-order-${order.id}`}
               >
-                <Link href={`/orders/${order.id}`} className="block">
+                <Link href={`/orders/${order.id}`} state={speedOrderEntry} className="block">
                   <div className="flex items-start justify-between gap-3 mb-3">
                   <div>
                     <div className="text-sm font-bold font-mono text-primary group-hover:underline" data-testid={`link-order-${order.id}`}>#{order.id}</div>
@@ -347,6 +344,7 @@ export default function Orders() {
                 <div className="flex items-end justify-between gap-3">
                   <div className="text-sm font-medium text-foreground/80 truncate min-w-0">{order.customerName || "—"}</div>
                   <div className="flex flex-wrap justify-end gap-2 shrink-0">
+                    {unreadIds.includes(order.id) && <span className="rounded-full bg-cyan-200 px-2 text-xs font-bold text-slate-900">New</span>}
                     <StatusBadge status={order.status} />
                     <PaymentBadge status={order.paymentStatus} />
                   </div>

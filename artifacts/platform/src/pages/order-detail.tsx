@@ -1,4 +1,5 @@
-import { CustomerSupportChat } from "@/components/zappy-support-chat";
+import { BackToSpeedOrder, useOrderAttention, useSpeedOrderEntry } from "@/components/speed-order-navigation";
+import { CustomerSupportChat, StaffSupportInbox } from "@/components/zappy-support-chat";
 import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { SupervisorOrderEditor } from "@/components/SupervisorOrderEditor";
 import { useState, useEffect, useRef } from "react";
@@ -269,6 +270,8 @@ export default function OrderDetail() {
   const params = useParams();
   const id = parseInt(params.id || "0", 10);
   const queryClient = useQueryClient();
+  const speedOrderEntry = useSpeedOrderEntry();
+  const { markViewed } = useOrderAttention();
 
   const [noteContent, setNoteContent] = useState("");
   const [isInternal, setIsInternal] = useState(false);
@@ -312,6 +315,16 @@ export default function OrderDetail() {
     ? order.paymentMethod ?? order.selectedPaymentMethod
     : order?.selectedPaymentMethod ?? order?.paymentMethod;
   const isStaffCloseout = ["csr", "supervisor", "admin", "global_admin"].includes(userRole);
+  useEffect(() => {
+    if (!isStaffCloseout || order?.id !== id || isOrderError) return;
+    function acknowledgeVisibleOrder() {
+      if (document.visibilityState === "visible") markViewed(id);
+    }
+    acknowledgeVisibleOrder();
+    document.addEventListener("visibilitychange", acknowledgeVisibleOrder);
+    return () => document.removeEventListener("visibilitychange", acknowledgeVisibleOrder);
+  }, [id, isOrderError, isStaffCloseout, markViewed, order?.id]);
+
   const canSettleCash = order?.status !== "closed_for_payment_review" && isStaffCloseout && recordedTender === "cash" && order?.paymentStatus === OrderPaymentStatus.unpaid;
 
   useEffect(() => {
@@ -522,13 +535,15 @@ export default function OrderDetail() {
       {/* Back + title */}
       <div className="flex flex-col sm:flex-row sm:items-center gap-4">
         <Link
-          href="/orders"
+          href={speedOrderEntry ? "/staff/orders" : "/orders"}
+          state={speedOrderEntry}
           className="inline-flex items-center gap-2 text-sm text-muted-foreground hover:text-foreground transition-colors"
           data-testid="link-back"
         >
           <ArrowLeft size={16} />
           Back to Orders
         </Link>
+        {isStaffCloseout && <BackToSpeedOrder />}
         <div className="sm:ml-auto flex items-center gap-3">
           <StatusBadge status={order.status} />
 
@@ -545,6 +560,7 @@ export default function OrderDetail() {
       </div>
 
       {isCustomer && <CustomerSupportChat context={{ subject: "order", orderId: order.id }} />}
+      {isStaffCloseout && <StaffSupportInbox key={order.id} orderId={order.id} />}
       {isStaffCloseout && <OrderCardDetails order={order} />}
       {canRefund && <SupervisorOrderEditor key={`${order.id}:${order.updatedAt}`} order={order} getToken={getToken}
         onSaved={async () => { await queryClient.invalidateQueries({ queryKey: getGetOrderQueryKey(id) }); }} />}
