@@ -25,42 +25,42 @@ export const FROZEN_RELEASE = Object.freeze({
   // The replacement candidate must descend from the previously approved
   // application candidate; deployment-only successors cannot change it. The
   // former candidate's images are superseded after its audit-integrity fix.
-  sha: "68bcdf9f776a46a79a65d4a8680534e99e1919fd",
-  tree: "62b17c618a039694e9208f32b0c5ec61f733d644",
-});
-export const APPROVED_RELEASE = Object.freeze({
   sha: "0c53d116cae9b44113f0919e1dde8ef2f6c16b66",
   tree: "5bf4f69e897ed52a6b0a545c17e0daa72c9d4ae9",
+});
+export const APPROVED_RELEASE = Object.freeze({
+  sha: "0732f5cc38b0f16bcf047a378f7f31bbebdadc8d",
+  tree: "e25f651ed5fff810c7b6135e08d9bc7fb9ea2cd2",
   // Production's containerd-backed Docker image store reports the immutable
   // manifest digest as image.Id. Keep registry manifests and their referenced
   // image-config digests separate so neither identity can stand in for the other.
   manifests: Object.freeze({
-    api: "sha256:479cd19824dc14592c86064a2251060f5e247ec0bb7b9e19342dcd54f479ed4a",
-    platform: "sha256:510ba0130a686d17db578d1bf6dc539ca3bc80a3536d0484cfca510179cd7a3c",
-    migrate: "sha256:86c363bad8cea2822d165b6c9a8b3c6a799aefc80d9d1ae5cdb01fd6ad06ec83",
+    api: "sha256:a07f8834ec894453ac8841824439fa46fc92b851ffac94ace013642c2ccd4a60",
+    platform: "sha256:b680fadd9a572e76577945ef9baf5e38a8f4f62e70ebcbe139ccaed7e25472b7",
+    migrate: "sha256:98a774eeb36da8790419c31dcc9cc25bdd9573d2925e989fdf072b901ceedc0b",
   }),
   configs: Object.freeze({
-    api: "sha256:4900d608dfdc2e97e4091cece9d240a452598d327f1222e3f31a00bfd85a5e05",
-    platform: "sha256:e12359708899a4bb973f8c0588b80da21304ca8556721135a829c97c5cc3c55b",
-    migrate: "sha256:6d64762c7f7f94e56b17d2606309d8115ec61b9deafbf4f374afa0d3cf6e68fd",
+    api: "sha256:48451429cb938f508a93dab1a8b6e201ddcf414573c552c75cc58e2203cbb6e0",
+    platform: "sha256:afccd24cae00d96f84e8a9b25cb1745b2dcc47153154e9ae420110d4ea978517",
+    migrate: "sha256:2eb24c28a04f7a38fb88cc53a95714331a7b947e24a3df077091cd3f4776a462",
   }),
   revisions: Object.freeze({
-    api: "0c53d116cae9b44113f0919e1dde8ef2f6c16b66",
-    platform: "0c53d116cae9b44113f0919e1dde8ef2f6c16b66",
-    migrate: "0c53d116cae9b44113f0919e1dde8ef2f6c16b66",
+    api: "0732f5cc38b0f16bcf047a378f7f31bbebdadc8d",
+    platform: "0732f5cc38b0f16bcf047a378f7f31bbebdadc8d",
+    migrate: "0732f5cc38b0f16bcf047a378f7f31bbebdadc8d",
   }),
   references: Object.freeze({
-    api: "ghcr.io/ldshawver/myorder-api@sha256:479cd19824dc14592c86064a2251060f5e247ec0bb7b9e19342dcd54f479ed4a",
-    platform: "ghcr.io/ldshawver/myorder-platform@sha256:510ba0130a686d17db578d1bf6dc539ca3bc80a3536d0484cfca510179cd7a3c",
-    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:86c363bad8cea2822d165b6c9a8b3c6a799aefc80d9d1ae5cdb01fd6ad06ec83",
+    api: "ghcr.io/ldshawver/myorder-api@sha256:a07f8834ec894453ac8841824439fa46fc92b851ffac94ace013642c2ccd4a60",
+    platform: "ghcr.io/ldshawver/myorder-platform@sha256:b680fadd9a572e76577945ef9baf5e38a8f4f62e70ebcbe139ccaed7e25472b7",
+    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:98a774eeb36da8790419c31dcc9cc25bdd9573d2925e989fdf072b901ceedc0b",
   }),
 });
 const APPROVED_PREDECESSOR = Object.freeze({
-  // Read from the live production containers on 2026-12-23. This is the
-  // application-only rollback target; migration 0092 remains forward-only.
-  sha: "2f85cfe62796ef3b3e9385db1d27d9b0368d5905",
-  api: "sha256:7614b507f68007ca0a057cc050510b930bc308f506d6921a7b6d2c9fe380161a",
-  platform: "sha256:c3d9ae6150af6c61ad58a0699cee188f515b6cb1b2914dc0b898c0fc0d2261ec",
+  // Last successful guarded production deployment (run 51493003479).
+  // Preflight rechecks the actual runtime. This rollback target is application-only.
+  sha: "0c53d116cae9b44113f0919e1dde8ef2f6c16b66",
+  api: "sha256:479cd19824dc14592c86064a2251060f5e247ec0bb7b9e19342dcd54f479ed4a",
+  platform: "sha256:510ba0130a686d17db578d1bf6dc539ca3bc80a3536d0484cfca510179cd7a3c",
 });
 export const PRODUCTION_BASELINE = Object.freeze({
   // Verified from the live Compose containers before preparing this release.
@@ -143,6 +143,22 @@ const POST_0092_MIGRATIONS = Object.freeze([
   { tag: "0095_digital_checkout_attempts", sha256: "2048ae3508ec9630c27c22ee8a5612b373afdb10b68509b6e07f0bc58c89212a" },
   { tag: "0096_digital_checkout_attempt_inventory_snapshots", sha256: "b5414db8a9f699c7437affabadec4a71ee67c562cd219229ac8d173cb650d529" },
 ]);
+const ZAPPY_SUPPORT_MIGRATION = Object.freeze({
+  tag: "0097_zappy_support_chat",
+  sha256: "afa033fd3f606a7d863e2f18a45e658ec5b34549bab5b293eb61775b96a762a2",
+});
+const zappySupportSchemaSql = `
+  to_regclass('public.support_threads') IS NOT NULL
+  AND to_regclass('public.support_messages') IS NOT NULL
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.support_threads_active_context')
+    AND indisunique AND indisvalid AND indisready)
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.support_threads_queue')
+    AND indisvalid AND indisready)
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.support_messages_timeline')
+    AND indisvalid AND indisready)
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.support_messages')
+    AND conname='support_messages_idempotency' AND contype='u' AND convalidated)
+`;
 const customerDebtSchemaSql = `
   EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
     AND table_name='customer_credit_accounts' AND column_name='amount_owed'
@@ -191,7 +207,8 @@ const staffSessionSchemaSql = `
 const PRODUCTION_PREDECESSOR_LEDGER_ROWS = 66;
 const PRODUCTION_TARGET_LEDGER_ROWS = 67;
 const PRODUCTION_CURRENT_LEDGER_ROWS = 71;
-const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, 65, PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS];
+const PRODUCTION_ZAPPY_LEDGER_ROWS = 72;
+const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, 65, PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS, PRODUCTION_ZAPPY_LEDGER_ROWS];
 const fulfillmentSchemaSql = [
   "checkout_quotes", "order_fulfillment_groups", "carrier_quotes", "cj_order_fulfillments", "cj_fulfillment_events",
 ].map(table => `to_regclass('public.${table}') IS NOT NULL`).join(" AND ");
@@ -307,6 +324,7 @@ export const PRODUCTION_SMOKE_DOCKER_CHECKS = Object.freeze({
 
 export const EXPECTED_PRODUCTION_MIGRATIONS = Object.freeze([...FORWARD_MIGRATIONS, STOREFRONT_CLOSURE_MIGRATION, HOLIDAY_DECORATIONS_MIGRATION, STAFF_SESSIONS_MIGRATION, CUSTOMER_DEBT_MIGRATION, SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION].map(migration => migration.tag));
 export const APPLIED_PRODUCTION_MIGRATIONS = Object.freeze([...EXPECTED_PRODUCTION_MIGRATIONS, ...POST_0092_MIGRATIONS.map(migration => migration.tag)]);
+const ZAPPY_PRODUCTION_MIGRATIONS = Object.freeze([...APPLIED_PRODUCTION_MIGRATIONS, ZAPPY_SUPPORT_MIGRATION.tag]);
 
 const preReleaseSchemaInvariants = (ledgerRows) => Object.freeze([
   Object.freeze({ id: "migration_ledger_rows", expected: String(ledgerRows), allowed: /^\d+$/ }),
@@ -397,6 +415,7 @@ export function migrationsForRestoredLedger(ledgerRows) {
     ...(ledgerRows <= 64 ? [[STAFF_SESSIONS_MIGRATION, `${STAFF_SESSIONS_MIGRATION.tag}.sql`]] : []),
     ...(ledgerRows <= 65 ? [[CUSTOMER_DEBT_MIGRATION, `${CUSTOMER_DEBT_MIGRATION.tag}.sql`]] : []),
     ...(ledgerRows <= 66 ? [[SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION, `${SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION.tag}.sql`]] : []),
+    ...(ledgerRows === PRODUCTION_CURRENT_LEDGER_ROWS ? [[ZAPPY_SUPPORT_MIGRATION, `${ZAPPY_SUPPORT_MIGRATION.tag}.sql`]] : []),
   ];
 }
 
@@ -1700,9 +1719,9 @@ function createSnapshot(compose, backupRoot, baseline) {
     compose,
     "SELECT id || '|' || hash || '|' || created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
-  if (![PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS].includes(ledger.split("\n").length))
+  if (![PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS, PRODUCTION_ZAPPY_LEDGER_ROWS].includes(ledger.split("\n").length))
     throw new Error(
-      "Expected the recognized 66-row predecessor, 67-row applied, or 71-row current production ledger",
+      "Expected a recognized production snapshot ledger (66, 67, 71 or 72 rows)",
     );
   const counts = query(
     compose,
@@ -2099,10 +2118,11 @@ function restoreSnapshotInIsolation(snapshot) {
         AND (${fulfillmentSchemaSql})
         AND (${storefrontClosureSchemaSql})
         AND (${holidayDecorationsSchemaSql}) AND (${staffSessionSchemaSql}) AND (${customerDebtSchemaSql}) AND (${shiftInventoryOverrideCodesSchemaSql})
+        ${ledgerRows >= PRODUCTION_CURRENT_LEDGER_ROWS ? `AND (${zappySupportSchemaSql})` : ""}
         AND (SELECT count(*) FROM drizzle.__drizzle_migrations)=${ledgerRows}`,
     ]).trim();
     if (rehearsalVerified !== "t")
-      throw new Error("Isolated 0077-through-0092 rehearsal schema verification failed");
+      throw new Error("Isolated production rehearsal schema verification failed");
     const countsAfterRehearsal = run("docker", [
       "exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery",
       "-X", "-v", "ON_ERROR_STOP=1", "-Atc",
@@ -2165,6 +2185,7 @@ function verifyMigrationSourceChecksums(releaseRoot) {
     [CUSTOMER_DEBT_MIGRATION, `${CUSTOMER_DEBT_MIGRATION.tag}.sql`],
     [SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION, `${SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION.tag}.sql`],
     ...POST_0092_MIGRATIONS.map(migration => [migration, `${migration.tag}.sql`]),
+    [ZAPPY_SUPPORT_MIGRATION, `${ZAPPY_SUPPORT_MIGRATION.tag}.sql`],
   ]) {
     const migrationPath = path.join(releaseRoot, "lib/db/drizzle", filename);
     if (createHash("sha256").update(readFileSync(migrationPath)).digest("hex") !== migration.sha256)
@@ -2173,26 +2194,24 @@ function verifyMigrationSourceChecksums(releaseRoot) {
 }
 
 function verifyMigration(compose) {
-  const expected = EXPECTED_PRODUCTION_MIGRATIONS;
   const actual = query(
     compose,
     "SELECT substring(hash from 1 for 0) || id::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
   const ledgerRows = actual.split("\n").length;
-  if (![PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS].includes(ledgerRows))
-    throw new Error("Production migration ledger count is not the recognized 67-row or 71-row lineage");
+  if (ledgerRows !== PRODUCTION_ZAPPY_LEDGER_ROWS)
+    throw new Error("Production migration ledger must have 72 applied entries for this release");
   const journal = JSON.parse(
     readFileSync(
       path.join(compose.releaseRoot, "lib/db/drizzle/meta/_journal.json"),
       "utf8",
     ),
   );
-  if (![PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS].includes(journal.entries.length))
-    throw new Error("Candidate migration journal must contain a recognized 67-entry or 71-entry canonical lineage");
-  if (
-    expected.some((tag) => !journal.entries.some((entry) => entry.tag === tag))
-  )
-    throw new Error("Approved migrations 0084–0092 are missing from the candidate journal");
+  if (journal.entries.length !== PRODUCTION_ZAPPY_LEDGER_ROWS ||
+      journal.entries.at(-1)?.tag !== ZAPPY_SUPPORT_MIGRATION.tag ||
+      ZAPPY_PRODUCTION_MIGRATIONS.some(tag => !journal.entries.some(entry => entry.tag === tag))) {
+    throw new Error("Candidate migration journal must contain the reviewed 72-entry Zappy lineage");
+  }
   verifyMigrationSourceChecksums(compose.releaseRoot);
   const validator = run(
     "docker",
@@ -2210,16 +2229,14 @@ function verifyMigration(compose) {
     ],
     { env: { ...process.env, DEPLOY_SHA: releaseIdentity.sha } },
   );
-  const expectedApplied = ledgerRows === PRODUCTION_CURRENT_LEDGER_ROWS ? APPLIED_PRODUCTION_MIGRATIONS : expected;
-  for (const tag of expectedApplied)
+  for (const tag of ZAPPY_PRODUCTION_MIGRATIONS)
     if (!validator.includes(`APPLIED ${tag} `))
       throw new Error(`Post-migration validator did not confirm ${tag}`);
   if (!validator.includes(`APPLIED ${MIGRATION_0077.tag} `))
     throw new Error(`Post-migration validator did not preserve ${MIGRATION_0077.tag}`);
   if (!validator.includes(`APPLIED ${MIGRATION_0078.tag} `))
     throw new Error(`Post-migration validator did not preserve ${MIGRATION_0078.tag}`);
-  const expectedMarker = ledgerRows === PRODUCTION_CURRENT_LEDGER_ROWS ? "recognized lineage preserved: 71/71" : "recognized lineage preserved: 67/67";
-  if (!validator.includes(expectedMarker))
+  if (classifyMigrationLineage(validator, { zappyRelease: true }) !== "applied")
     throw new Error(
       "Post-migration validator did not confirm the complete candidate migration lineage",
     );
@@ -2227,6 +2244,7 @@ function verifyMigration(compose) {
     SELECT (${fulfillmentSchemaSql}) AND
       (${storefrontClosureSchemaSql}) AND
       (${holidayDecorationsSchemaSql}) AND (${staffSessionSchemaSql}) AND (${customerDebtSchemaSql}) AND (${shiftInventoryOverrideCodesSchemaSql}) AND
+      (${zappySupportSchemaSql}) AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='catalogue_options' AND column_name='option_values' AND udt_name='jsonb')
       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='catalog_items' AND column_name='barcode' AND udt_name='text')
       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='order_items' AND column_name='variant_snapshot' AND udt_name='jsonb')
@@ -2397,12 +2415,21 @@ function verifyP0Schema(compose) {
   return true;
 }
 
-export function classifyMigrationLineage(output) {
+export function classifyMigrationLineage(output, { zappyRelease = false } = {}) {
   const expected = EXPECTED_PRODUCTION_MIGRATIONS;
   const applied = APPLIED_PRODUCTION_MIGRATIONS;
   const pending = [
     ...output.matchAll(/\[migration-ledger\] PENDING ([^ ]+)/g),
   ].map((match) => match[1]);
+  if (zappyRelease) {
+    if (pending.length === 1 && pending[0] === ZAPPY_SUPPORT_MIGRATION.tag &&
+        applied.every(tag => output.includes(`APPLIED ${tag} `)) &&
+        output.includes("recognized lineage preserved: 71/72")) return "pending";
+    if (pending.length === 0 &&
+        ZAPPY_PRODUCTION_MIGRATIONS.every(tag => output.includes(`APPLIED ${tag} `)) &&
+        output.includes("recognized lineage preserved: 72/72")) return "applied";
+    throw new Error("Production migration state is neither the reviewed 71/72 Zappy predecessor nor the fully applied 72/72 lineage");
+  }
   if (
     pending.length === 1 && pending[0] === SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION.tag &&
     expected.slice(0, -1).every(tag => output.includes(`APPLIED ${tag} `)) &&
@@ -2444,7 +2471,7 @@ function validatePendingLineage(compose) {
     ],
     { env: { ...process.env, DEPLOY_SHA: releaseIdentity.sha } },
   );
-  return classifyMigrationLineage(output);
+  return classifyMigrationLineage(output, { zappyRelease: true });
 }
 
 async function waitFor(url, expectedSha, attempts = 45) {
@@ -2651,7 +2678,7 @@ async function main() {
         );
       });
       if (runtimeAlreadyAdvanced && migrationState !== "applied")
-        throw new Error("Approved runtime image cannot be resumed before the exact 67-row migration lineage is applied");
+        throw new Error("Approved runtime image cannot be resumed before the exact 72-row migration lineage is applied");
     },
     "verify-writer-inventory": async () => {
       const current = verifyWriterSet(compose);
@@ -2694,7 +2721,7 @@ async function main() {
     },
     migrate: async () => {
       if (migrationState === "applied") {
-        console.log("production resume: exact 67-row migration lineage is already applied");
+        console.log("production resume: exact 72-row migration lineage is already applied");
         return;
       }
       migrationStarted = true;
