@@ -12,6 +12,8 @@ import { isDeepStrictEqual } from "node:util";
 import { isFinanciallyClosedForFulfillment } from "../lib/orderCloseEligibility";
 import { resolveCustomerFulfillment, shiftDeliveryMode } from "../lib/shiftDeliveryMode";
 import { customerVisibleNote, orderStageView } from "../lib/orderStage";
+import { canShowCustomerPickupInstructions, CUSTOMER_CLOSED_ORDER_STATES, customerOrderStatusView } from "../lib/customerOrderStatus";
+import { parseStoredPickupSettings, readAssignedPickupInstructions } from "../lib/customerPickupInstructions";
 import { deliveryUpdateLabel } from "../lib/deliveryUpdate";
 import { canAdminStartDefaultQueueOrder } from "../lib/adminQueueStart";
 import {
@@ -397,7 +399,7 @@ function requireOrderRouteApproval(req: Request, res: Response, next: NextFuncti
   }
   const customerOrderRead = req.method === "GET"
     && normalizeRole(req.dbUser?.role ?? "") === "user"
-    && /^\/orders(?:\/[1-9]\d*(?:\/(?:stage|notes))?)?\/?$/.test(req.path);
+    && (/^\/orders(?:\/[1-9]\d*(?:\/(?:stage|notes))?)?\/?$/.test(req.path) || req.path === "/orders/customer-status");
   if ((req.method === "POST" && CUSTOMER_CHECKOUT_POST_PATHS.has(req.path))
     || (req.method === "GET" && CUSTOMER_CHECKOUT_GET_PATHS.has(req.path))
     || customerOrderRead) {
@@ -1343,6 +1345,36 @@ router.get("/orders", async (req, res): Promise<void> => {
   const orderObjs = await Promise.all(paged.map(buildOrderResponse));
 
   res.json(ListOrdersResponse.parse({ orders: orderObjs, total, page, limit }));
+});
+
+// Customer order status has its own active set: a recent-history limit must
+// never hide an older open order. History is paginated independently.
+router.get("/orders/customer-status", async (req, res): Promise<void> => {
+  const actor = req.dbUser!;
+  const tenantId = req.authorizedTenantId!;
+  if (normalizeRole(actor.role) !== "user" || actor.clerkId === speedOrderGuestClerkId(tenantId)) {
+    res.status(404).json({ error: "Not found" }); return;
+  }
+  const query = z.object({ page: z.coerce.number().int().min(1).max(100000).default(1) }).strict().safeParse(req.query);
+  if (!query.success) { res.status(400).json({ error: "Invalid order history page" }); return; }
+  const page = query.data.page;
+  const pageSize = 20;
+  const owner = and(eq(ordersTable.tenantId, tenantId), eq(ordersTable.customerId, actor.id), isNull(ordersTable.purgedAt));
+  const closed = sql<string>`lower(trim(${ordersTable.status}))`;
+  const { active, history } = await db.transaction(async tx => {
+    const active = await tx.select().from(ordersTable).where(and(owner, notInArray(closed, CUSTOMER_CLOSED_ORDER_STATES)))
+      .orderBy(desc(ordersTable.createdAt), desc(ordersTable.id));
+    const history = await tx.select().from(ordersTable).where(and(owner, inArray(closed, CUSTOMER_CLOSED_ORDER_STATES)))
+      .orderBy(desc(ordersTable.createdAt), desc(ordersTable.id)).offset((page - 1) * pageSize).limit(pageSize + 1);
+    return { active, history };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+  res.set("Cache-Control", "private, no-store");
+  res.json({
+    activeOrders: active.map(customerOrderStatusView),
+    history: history.slice(0, pageSize).map(customerOrderStatusView),
+    historyPage: page,
+    hasMoreHistory: history.length > pageSize,
+  });
 });
 
 const requireMemberDisclaimer = requireCurrentCustomerDisclaimerAcceptance("orders.create");
@@ -3468,26 +3500,33 @@ router.get("/orders/:id/stage", async (req, res): Promise<void> => {
   const orderId = Number(raw);
   if (!Number.isSafeInteger(orderId) || orderId <= 0) { res.status(400).json({ error: "Invalid order id" }); return; }
   const tenantId = req.authorizedTenantId!;
-  const [order] = await db.select().from(ordersTable).where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId))).limit(1);
+  // Stage is a customer-owner lookup. The tenant's synthetic shared Speed
+  // Order Guest cannot be used as an authenticated tracking identity.
+  if (actor.clerkId === speedOrderGuestClerkId(tenantId)) { res.status(404).json({ error: "Not found" }); return; }
+  const [order] = await db.select().from(ordersTable).where(and(
+    eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId), eq(ordersTable.customerId, actor.id), isNull(ordersTable.purgedAt),
+  )).limit(1);
   if (!order) { res.status(404).json({ error: "Not found" }); return; }
-  if (normalizeRole(actor.role) === "user" && order.customerId !== actor.id) { res.status(404).json({ error: "Not found" }); return; }
   let preparerFirstName: string | null = null;
-  let preparerLastName: string | null = null;
-  if (order.assignedCsrUserId) {
-    const [preparer] = await db.select({ firstName: usersTable.firstName, lastName: usersTable.lastName })
-      .from(usersTable)
-      .where(and(eq(usersTable.id, order.assignedCsrUserId), eq(usersTable.tenantId, tenantId)))
-      .limit(1);
-    preparerFirstName = preparer?.firstName ?? null;
-    preparerLastName = preparer?.lastName ?? null;
-  }
-  let pickupNote: unknown = null;
-  if (order.assignedShiftId) {
+  let pickupNote: string | null = null;
+  if (canShowCustomerPickupInstructions(order) && order.assignedShiftId && order.assignedCsrUserId) {
     const [shift] = await db.select({ setupJson: labTechShiftsTable.setupJson })
-      .from(labTechShiftsTable)
-      .where(and(eq(labTechShiftsTable.id, order.assignedShiftId), eq(labTechShiftsTable.tenantId, tenantId)))
-      .limit(1);
-    pickupNote = (shift?.setupJson as { pickupNote?: unknown } | null)?.pickupNote ?? null;
+      .from(labTechShiftsTable).where(and(
+        eq(labTechShiftsTable.id, order.assignedShiftId),
+        eq(labTechShiftsTable.tenantId, tenantId),
+        eq(labTechShiftsTable.techId, order.assignedCsrUserId),
+        eq(labTechShiftsTable.status, "active"),
+      )).limit(1);
+    if (shift) {
+      const [settings] = await db.select({
+        shiftLocationOptions: adminSettingsTable.shiftLocationOptions,
+        pickupInstructionOptions: adminSettingsTable.pickupInstructionOptions,
+      }).from(adminSettingsTable).where(eq(adminSettingsTable.tenantId, tenantId)).limit(1);
+      pickupNote = readAssignedPickupInstructions(shift.setupJson, parseStoredPickupSettings(settings));
+      const [preparer] = await db.select({ firstName: usersTable.firstName }).from(usersTable)
+        .where(and(eq(usersTable.id, order.assignedCsrUserId), eq(usersTable.tenantId, tenantId))).limit(1);
+      preparerFirstName = preparer?.firstName ?? null;
+    }
   }
   let courierStatus: string | null = null;
   let courierState: string | null = null;
@@ -3501,9 +3540,9 @@ router.get("/orders/:id/stage", async (req, res): Promise<void> => {
     courierState = delivery?.requestState ?? null;
     courierStatus = delivery?.providerStatus ?? null;
   }
+  res.set("Cache-Control", "private, no-store");
   res.json(orderStageView({
     preparerFirstName,
-    preparerLastName,
     pickupNote,
     notes: order.notes,
     acceptedAt: order.acceptedAt,

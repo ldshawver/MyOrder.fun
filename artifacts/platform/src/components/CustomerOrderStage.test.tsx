@@ -11,6 +11,7 @@ vi.mock("@/hooks/useOrderEvents", () => ({ useOrderEvents: () => {} }));
 const scheduledOrder: StageOrder = {
   id: 1,
   status: "submitted",
+  paymentStatus: "paid",
   deliveryMethod: "pickup",
   createdAt: "2026-11-28T05:00:00Z",
   estimatedReadyAt: "2026-11-28T05:30:00Z",
@@ -21,7 +22,7 @@ const scheduledOrder: StageOrder = {
 
 it("shows the store's scheduled pickup time in place of the legacy countdown", () => {
   const html = renderToStaticMarkup(createElement(CustomerOrderStage, { order: scheduledOrder }));
-  expect(html).toContain("Your order will be ready for pickup at Sat, Nov 28 at 2:00 PM PST.");
+  expect(html).toContain("Your order is scheduled for pickup at Sat, Nov 28 at 2:00 PM PST.");
   expect(html).not.toContain("until ready");
 });
 
