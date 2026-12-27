@@ -155,6 +155,77 @@ const ZAPPY_CAMPAIGN_MIGRATION = Object.freeze({
   tag: "0099_zappy_scheduled_campaigns",
   sha256: "12c776d528dedcb846dc6a00f0e81d67a8d84bbe96173cc5401e4c782f2cc826",
 });
+const ZAPPY_ADI_HANDOFF_MIGRATION = Object.freeze({
+  tag: "0100_zappy_adi_csr_handoff", timestamp:"1799474400000",
+  sha256:"00504ff9faa8d0ae9b3aa69be8291d6e3cffa208bd648383f8508faccc955ad6",
+});
+const ZAPPY_KNOWLEDGE_MIGRATION = Object.freeze({
+  tag: "0101_zappy_tenant_knowledge", timestamp:"1799478000000",
+  sha256:"94d797f03ac7b40b8be74ef8bcbd1e5bb65b74f54899feabeebfd4da272fe1f5",
+});
+const integratedSupportBoundary = `
+  EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+    AND table_name='support_threads' AND column_name='state' AND udt_name='text'
+    AND is_nullable='NO' AND column_default=$$'assistant'::text$$)
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.support_threads')
+    AND conname='support_threads_state_valid' AND contype='c' AND convalidated
+    AND pg_get_constraintdef(oid,true)=$$CHECK (state = ANY (ARRAY['assistant'::text, 'queued'::text, 'claimed'::text, 'closed'::text]))$$)
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.support_threads_active_context')
+    AND indisunique AND indisvalid AND indisready AND pg_get_expr(indpred,indrelid)='(state <> ''closed''::text)')
+`;
+const supportHandoffSchemaSql = `
+  EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+    AND table_name='support_threads' AND column_name='escalation_reason' AND udt_name='text' AND is_nullable='YES')
+  AND to_regclass('public.support_escalation_jobs') IS NOT NULL
+  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='support_escalation_jobs')=13
+  AND NOT EXISTS (SELECT 1 FROM (VALUES
+    ('id','uuid','NO'),('tenant_id','int4','NO'),('thread_id','uuid','NO'),('escalation_id','uuid','NO'),
+    ('recipient_user_id','int4','NO'),('recipient_shift_id','int4','NO'),('channel','text','NO'),
+    ('state','text','NO'),('next_attempt_at','timestamptz','NO'),('attempts','int4','NO'),
+    ('provider_reference','text','YES'),('created_at','timestamptz','NO'),('updated_at','timestamptz','NO')
+  ) e(column_name,udt_name,is_nullable) WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c
+    WHERE c.table_schema='public' AND c.table_name='support_escalation_jobs' AND c.column_name=e.column_name
+      AND c.udt_name=e.udt_name AND c.is_nullable=e.is_nullable))
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.support_escalation_jobs') AND contype='p' AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (id)')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.support_escalation_jobs') AND conname='support_escalation_jobs_once'
+    AND contype='u' AND convalidated AND pg_get_constraintdef(oid)='UNIQUE (thread_id, escalation_id, recipient_user_id, recipient_shift_id, channel)')
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.support_escalation_jobs') AND contype='f' AND convalidated
+    AND pg_get_constraintdef(oid) IN ('FOREIGN KEY (tenant_id) REFERENCES tenants(id)','FOREIGN KEY (thread_id) REFERENCES support_threads(id) ON DELETE CASCADE','FOREIGN KEY (recipient_user_id) REFERENCES users(id)'))=3
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.support_escalation_jobs')
+    AND contype='c' AND convalidated AND conname IN ('support_escalation_jobs_channel_check','support_escalation_jobs_state_check','support_escalation_jobs_shift_positive')
+    AND pg_get_constraintdef(oid,true) IN (
+      $$CHECK (channel = ANY (ARRAY['push'::text, 'sms'::text]))$$,
+      $$CHECK (state = ANY (ARRAY['queued'::text, 'processing'::text, 'succeeded'::text, 'skipped'::text, 'cancelled'::text, 'uncertain'::text, 'failed'::text]))$$,
+      $$CHECK (recipient_shift_id > 0)$$
+    ))=3
+  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='support_escalation_jobs' AND
+    ((column_name='state' AND column_default=$$'queued'::text$$) OR (column_name='attempts' AND column_default='0') OR (column_name='id' AND column_default='gen_random_uuid()')))=3
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.support_escalation_jobs') AND conname='support_escalation_jobs_shift_positive' AND pg_get_constraintdef(oid)='CHECK ((recipient_shift_id > 0))')
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.support_escalation_jobs_due') AND indrelid=to_regclass('public.support_escalation_jobs') AND indisvalid AND indisready
+    AND pg_get_indexdef(indexrelid) LIKE '%USING btree (state, next_attempt_at)')
+`;
+const zappyKnowledgeSchemaSql = `
+  to_regclass('public.zappy_knowledge_revisions') IS NOT NULL
+  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='zappy_knowledge_revisions')=11
+  AND NOT EXISTS (SELECT 1 FROM (VALUES
+    ('tenant_id','int4','NO'),('entry_id','uuid','NO'),('version','int4','NO'),('status','text','NO'),
+    ('category','text','NO'),('question','text','NO'),('aliases','_text','NO'),('answer','text','NO'),
+    ('actor_id','int4','NO'),('origin','text','NO'),('created_at','timestamptz','NO')
+  ) e(column_name,udt_name,is_nullable) WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c
+    WHERE c.table_schema='public' AND c.table_name='zappy_knowledge_revisions' AND c.column_name=e.column_name AND c.udt_name=e.udt_name AND c.is_nullable=e.is_nullable))
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_knowledge_revisions') AND contype='p' AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (tenant_id, entry_id, version)')
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_knowledge_revisions') AND contype='f' AND convalidated
+    AND pg_get_constraintdef(oid) IN ('FOREIGN KEY (tenant_id) REFERENCES tenants(id)','FOREIGN KEY (actor_id) REFERENCES users(id)'))=2
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_knowledge_revisions')
+    AND contype='c' AND convalidated AND conname IN ('zappy_knowledge_revisions_version_check','zappy_knowledge_revisions_status_check','zappy_knowledge_revisions_category_check','zappy_knowledge_revisions_question_check','zappy_knowledge_revisions_aliases_check','zappy_knowledge_revisions_answer_check','zappy_knowledge_revisions_origin_check')
+    AND pg_get_constraintdef(oid,true) IN (
+      $$CHECK (version > 0)$$,$$CHECK (status = ANY (ARRAY['draft'::text, 'published'::text, 'disabled'::text]))$$,
+      $$CHECK (category = ANY (ARRAY['membership'::text, 'checkout'::text, 'pickup_delivery'::text, 'order_status'::text, 'credit'::text, 'general'::text]))$$,
+      $$CHECK (length(question) >= 5 AND length(question) <= 240)$$,$$CHECK (cardinality(aliases) <= 6)$$,
+      $$CHECK (length(answer) >= 5 AND length(answer) <= 1200)$$,$$CHECK (origin = ANY (ARRAY['admin'::text, 'csr'::text]))$$
+    ))=7
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.zappy_knowledge_latest_idx') AND indrelid=to_regclass('public.zappy_knowledge_revisions') AND indisvalid AND indisready AND pg_get_indexdef(indexrelid) LIKE '%USING btree (tenant_id, entry_id, version DESC)')
+`;
 const csrClaimSchemaSql = `
   EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
     AND table_name='order_notification_jobs' AND column_name='recipient_shift_id'
@@ -284,7 +355,9 @@ const PRODUCTION_ZAPPY_LEDGER_ROWS = 72;
 const PRODUCTION_CSR_ALERT_LEDGER_ROWS = 73;
 const PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS = 74;
 const ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS = Object.freeze([PRODUCTION_ZAPPY_LEDGER_ROWS, PRODUCTION_CSR_ALERT_LEDGER_ROWS, PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS]);
-const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, 65, PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS, ...ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS];
+const INTEGRATED_RELEASE_LEDGER_ROWS = Object.freeze([74,75,76]);
+const PRODUCTION_INTEGRATED_LEDGER_ROWS = 76;
+const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, 65, PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS, ...ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS,75,76];
 const fulfillmentSchemaSql = [
   "checkout_quotes", "order_fulfillment_groups", "carrier_quotes", "cj_order_fulfillments", "cj_fulfillment_events",
 ].map(table => `to_regclass('public.${table}') IS NOT NULL`).join(" AND ");
@@ -403,6 +476,22 @@ export const APPLIED_PRODUCTION_MIGRATIONS = Object.freeze([...EXPECTED_PRODUCTI
 const ZAPPY_PRODUCTION_MIGRATIONS = Object.freeze([...APPLIED_PRODUCTION_MIGRATIONS, ZAPPY_SUPPORT_MIGRATION.tag]);
 const CSR_ALERT_PRODUCTION_MIGRATIONS = Object.freeze([...ZAPPY_PRODUCTION_MIGRATIONS, CSR_CLAIM_ALERT_MIGRATION.tag]);
 const ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS = Object.freeze([...CSR_ALERT_PRODUCTION_MIGRATIONS, ZAPPY_CAMPAIGN_MIGRATION.tag]);
+const INTEGRATED_PRODUCTION_MIGRATIONS = Object.freeze([...ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS,ZAPPY_ADI_HANDOFF_MIGRATION.tag,ZAPPY_KNOWLEDGE_MIGRATION.tag]);
+
+export function integratedMigrationSchemaSql(ledgerRows) {
+  if (!INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows)) throw new Error("Unknown integrated migration predecessor");
+  const handoffAbsent = `NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='support_threads' AND column_name='escalation_reason')
+    AND to_regclass('public.support_escalation_jobs') IS NULL AND to_regclass('public.support_escalation_jobs_due') IS NULL`;
+  const knowledgeAbsent = `to_regclass('public.zappy_knowledge_revisions') IS NULL AND to_regclass('public.zappy_knowledge_latest_idx') IS NULL`;
+  return `(${campaignMigrationSchemaSql(74)}) AND (${integratedSupportBoundary}) AND (${ledgerRows===74?handoffAbsent:supportHandoffSchemaSql}) AND (${ledgerRows===76?zappyKnowledgeSchemaSql:knowledgeAbsent})`;
+}
+
+export function integratedMigrationPlan(ledgerRows) {
+  if (!INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows)) throw new Error("Unknown integrated migration predecessor");
+  return [ ...(ledgerRows===74 ? [[ZAPPY_ADI_HANDOFF_MIGRATION,ZAPPY_ADI_HANDOFF_MIGRATION.tag+".sql"]] : []),
+    ...(ledgerRows<76 ? [[ZAPPY_KNOWLEDGE_MIGRATION,ZAPPY_KNOWLEDGE_MIGRATION.tag+".sql"]] : []) ];
+}
+
 
 /** Exact 72/73/74 physical boundary; no ledger-only, partially applied, or
  * unreviewed schema state may qualify. Safe to query read-only on predecessor. */
@@ -495,7 +584,8 @@ export function assertPreReleaseSchemaInvariantDiagnostics(rows, ledgerRows = 56
   return true;
 }
 
-export function migrationsForRestoredLedger(ledgerRows) {
+export function migrationsForRestoredLedger(ledgerRows, { integratedRelease = false } = {}) {
+  if (integratedRelease) return integratedMigrationPlan(ledgerRows);
   if (!VERIFIED_RESTORE_LEDGER_ROWS.includes(ledgerRows))
     throw new Error("Isolated restore migration ledger length is not a recognized release predecessor");
   return [
@@ -1402,6 +1492,18 @@ export function assertLegacySmsRollbackBoundary({ workerEnabled, smsEnabledTenan
 // understand migration 0098/0099 and active claim escalation. Preserve the
 // effective runtime configuration instead of treating that baseline as the
 // pre-0098 legacy notification worker.
+// This immutable tooling revision approves FAQ and human CSR handoff only.
+ // Private ADI activation requires a separately reviewed TLS/token readiness
+ // guard and protected release decision; no paid/public AI fallback is allowed.
+export const APPROVED_ZAPPY_AI_MODE="disabled";
+export function assertZappyAiExplicitlyDisabled(api) {
+  if (APPROVED_ZAPPY_AI_MODE!=="disabled" ||
+      ["ZAPPY_AI_BASE_URL","ZAPPY_AI_MODEL","ZAPPY_AI_API_KEY"].some(name=>String(api[name]??"").trim()!=="") ||
+      api.NODE_TLS_REJECT_UNAUTHORIZED==="0")
+    throw new Error("This release explicitly requires Zappy AI disabled; unapproved/partial AI or insecure TLS configuration");
+  return true;
+}
+
 export function assertPaymentReleaseNotificationContinuity(runtime, candidate) {
   assertCsrNotificationConfig(runtime, {requireActivation:true});
   assertCsrNotificationConfig(candidate, {requireActivation:true});
@@ -1418,6 +1520,7 @@ function assertLiveApiNotificationRollback(compose, container) {
     const pos = item.indexOf("=");
     return [item.slice(0,pos),item.slice(pos+1)];
   }));
+  assertZappyAiExplicitlyDisabled(env);
   assertPaymentReleaseNotificationContinuity(env, compose.config.services.api.environment);
 }
 
@@ -1431,6 +1534,13 @@ export function loadDigitalCheckoutDowngradeGuard(releaseRoot) {
   if (createHash("sha256").update(source).digest("hex") !== DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256)
     throw new Error("Reviewed digital checkout downgrade guard checksum mismatch");
   return source;
+}
+
+export function integratedRollbackDisposition({apiStopAttempted,migrationStarted,replacementStarted,migrationBoundaryRows,priorIsBaseline,priorIsApproved}) {
+  if (!mayRestoreRollbackApi({apiStopAttempted,migrationStarted,replacementStarted})) return "forward-only";
+  if (priorIsBaseline===true && !priorIsApproved && migrationBoundaryRows===74) return "restore-original-baseline";
+  if (priorIsApproved===true && !priorIsBaseline && migrationBoundaryRows===76) return "restore-exact-approved";
+  return "forward-only";
 }
 
 export function assertNoPaymentReleaseMigration(migrationState) {
@@ -1933,6 +2043,9 @@ export function releaseRepresentativeCountsSql(ledgerRows) {
   let result = "SELECT 'orders='||(SELECT count(*) FROM orders)||';inventory_transaction_log='||(SELECT count(*) FROM inventory_transaction_log)||';inventory_reservations='||(SELECT count(*) FROM inventory_reservations)||';inventory_balances='||(SELECT count(*) FROM inventory_balances)||';catalog_items='||(SELECT count(*) FROM catalog_items)||';order_items='||(SELECT count(*) FROM order_items)";
   if (ledgerRows >= 72) result += "||';order_notification_jobs='||(SELECT count(*) FROM order_notification_jobs)";
   if (ledgerRows >= 74) result += "||';zappy_campaigns='||(SELECT count(*) FROM zappy_campaigns)||';zappy_campaign_recipients='||(SELECT count(*) FROM zappy_campaign_recipients)||';zappy_campaign_impressions='||(SELECT count(*) FROM zappy_campaign_impressions)";
+  if (ledgerRows >= 74) result += "||';support_threads='||(SELECT count(*) FROM support_threads)||';support_messages='||(SELECT count(*) FROM support_messages)||';digital_checkout_attempts='||(SELECT count(*) FROM digital_checkout_attempts)||';customer_credit_ledger='||(SELECT count(*) FROM customer_credit_ledger)";
+  if (ledgerRows >= 75) result += "||';support_escalation_jobs='||(SELECT count(*) FROM support_escalation_jobs)";
+  if (ledgerRows >= 76) result += "||';zappy_knowledge_revisions='||(SELECT count(*) FROM zappy_knowledge_revisions)";
   return result;
 }
 
@@ -1978,9 +2091,9 @@ function createSnapshot(compose, backupRoot, baseline) {
     compose,
     "SELECT id || '|' || hash || '|' || created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
-  if (!ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledger.split("\n").length))
+  if (!INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledger.split("\n").length))
     throw new Error(
-      "Expected an exact 72, 73, or 74-row Zappy campaign snapshot ledger",
+      "Expected an exact 74, 75, or 76-row integrated snapshot ledger",
     );
   const counts = query(
     compose,
@@ -2272,9 +2385,9 @@ function restoreSnapshotInIsolation(snapshot) {
       throw new Error("Isolated restore schema diagnostic returned invalid JSON");
     }
     assertPreReleaseSchemaInvariantDiagnostics(invariantRows, ledgerRows);
-    if (ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledgerRows)) {
-      const predecessor = run("docker", ["exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc", `SELECT ${campaignMigrationSchemaSql(ledgerRows)}`]).trim();
-      if (predecessor !== "t") throw new Error("Isolated restore Zappy campaign predecessor schema does not match ledger");
+    if (INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows)) {
+      const predecessor = run("docker", ["exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc", `SELECT ${integratedMigrationSchemaSql(ledgerRows)}`]).trim();
+      if (predecessor !== "t") throw new Error("Isolated restore integrated predecessor schema does not match ledger");
     }
     const counts = run("docker", [
       "exec",
@@ -2294,7 +2407,7 @@ function restoreSnapshotInIsolation(snapshot) {
       throw new Error(
         "Restored representative table counts differ from snapshot metadata",
       );
-    const migrations = migrationsForRestoredLedger(ledgerRows);
+    const migrations = migrationsForRestoredLedger(ledgerRows,{integratedRelease:INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows)});
     for (const [migration, filename] of migrations) {
       const migrationPath = path.join(
         PRODUCTION.root,
@@ -2383,19 +2496,21 @@ function restoreSnapshotInIsolation(snapshot) {
         AND (${storefrontClosureSchemaSql})
         AND (${holidayDecorationsSchemaSql}) AND (${staffSessionSchemaSql}) AND (${customerDebtSchemaSql}) AND (${shiftInventoryOverrideCodesSchemaSql})
         ${ledgerRows >= PRODUCTION_CURRENT_LEDGER_ROWS ? `AND (${zappySupportSchemaSql})` : ""}
-        ${ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledgerRows) ? `AND (${csrClaimSchemaSql}) AND (${zappyCampaignSchemaSql})` : ""}
+        ${INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows) ? `AND (${integratedMigrationSchemaSql(76)})` : ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledgerRows)? `AND (${csrClaimSchemaSql}) AND (${zappyCampaignSchemaSql})`:""}
         AND (SELECT count(*) FROM drizzle.__drizzle_migrations)=${ledgerRows}`,
     ]).trim();
     if (rehearsalVerified !== "t")
       throw new Error("Isolated production rehearsal schema verification failed");
-    if (ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledgerRows)) {
+    if (INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows)) {
       const preservedLedger = run("docker", ["exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc",
         "SELECT id || '|' || hash || '|' || created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id"]).trim();
       if (preservedLedger !== recoveredLedger.trim()) throw new Error("Isolated campaign rehearsal altered the preserved ledger");
-      if (ledgerRows < PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS) {
-        const noCampaigns = run("docker", ["exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc",
-          "SELECT NOT EXISTS (SELECT 1 FROM zappy_campaigns) AND NOT EXISTS (SELECT 1 FROM zappy_campaign_recipients) AND NOT EXISTS (SELECT 1 FROM zappy_campaign_impressions)"]).trim();
-        if (noCampaigns !== "t") throw new Error("Zappy campaign migration created unexpected recipient data");
+      if (ledgerRows < 76) {
+        const emptyNewTables = ledgerRows===74
+          ? "SELECT NOT EXISTS (SELECT 1 FROM support_escalation_jobs) AND NOT EXISTS (SELECT 1 FROM zappy_knowledge_revisions)"
+          : "SELECT NOT EXISTS (SELECT 1 FROM zappy_knowledge_revisions)";
+        const noNewData = run("docker", ["exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc",emptyNewTables]).trim();
+        if (noNewData !== "t") throw new Error("Integrated migration created unexpected escalation or knowledge data");
       }
     }
     const countsAfterRehearsal = run("docker", [
@@ -2463,6 +2578,7 @@ function verifyMigrationSourceChecksums(releaseRoot) {
     [ZAPPY_SUPPORT_MIGRATION, `${ZAPPY_SUPPORT_MIGRATION.tag}.sql`],
     [CSR_CLAIM_ALERT_MIGRATION, `${CSR_CLAIM_ALERT_MIGRATION.tag}.sql`],
     [ZAPPY_CAMPAIGN_MIGRATION, `${ZAPPY_CAMPAIGN_MIGRATION.tag}.sql`],
+    ...integratedMigrationPlan(74),
   ]) {
     const migrationPath = path.join(releaseRoot, "lib/db/drizzle", filename);
     if (createHash("sha256").update(readFileSync(migrationPath)).digest("hex") !== migration.sha256)
@@ -2476,20 +2592,22 @@ function verifyMigration(compose) {
     "SELECT substring(hash from 1 for 0) || id::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
   const ledgerRows = actual.split("\n").length;
-  if (ledgerRows !== PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS)
-    throw new Error("Production migration ledger must have 74 applied entries for this release");
+  if (ledgerRows !== PRODUCTION_INTEGRATED_LEDGER_ROWS)
+    throw new Error("Production migration ledger must have 76 applied entries for this release");
   const journal = JSON.parse(
     readFileSync(
       path.join(compose.releaseRoot, "lib/db/drizzle/meta/_journal.json"),
       "utf8",
     ),
   );
-  if (journal.entries.length !== PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS ||
+  if (journal.entries.length !== PRODUCTION_INTEGRATED_LEDGER_ROWS ||
       journal.entries[71]?.tag !== ZAPPY_SUPPORT_MIGRATION.tag ||
       journal.entries[72]?.tag !== CSR_CLAIM_ALERT_MIGRATION.tag ||
       journal.entries[73]?.tag !== ZAPPY_CAMPAIGN_MIGRATION.tag ||
-      ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS.some(tag => !journal.entries.some(entry => entry.tag === tag))) {
-    throw new Error("Candidate migration journal must contain the reviewed ordered 74-entry Zappy campaign lineage");
+      journal.entries[74]?.tag !== ZAPPY_ADI_HANDOFF_MIGRATION.tag || String(journal.entries[74]?.when)!==ZAPPY_ADI_HANDOFF_MIGRATION.timestamp ||
+      journal.entries[75]?.tag !== ZAPPY_KNOWLEDGE_MIGRATION.tag || String(journal.entries[75]?.when)!==ZAPPY_KNOWLEDGE_MIGRATION.timestamp ||
+      INTEGRATED_PRODUCTION_MIGRATIONS.some(tag => !journal.entries.some(entry => entry.tag === tag))) {
+    throw new Error("Candidate migration journal must contain the reviewed ordered 76-entry integrated lineage");
   }
   verifyMigrationSourceChecksums(compose.releaseRoot);
   const validator = run(
@@ -2508,14 +2626,14 @@ function verifyMigration(compose) {
     ],
     { env: { ...process.env, DEPLOY_SHA: releaseIdentity.sha } },
   );
-  for (const tag of ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS)
+  for (const tag of INTEGRATED_PRODUCTION_MIGRATIONS)
     if (!validator.includes(`APPLIED ${tag} `))
       throw new Error(`Post-migration validator did not confirm ${tag}`);
   if (!validator.includes(`APPLIED ${MIGRATION_0077.tag} `))
     throw new Error(`Post-migration validator did not preserve ${MIGRATION_0077.tag}`);
   if (!validator.includes(`APPLIED ${MIGRATION_0078.tag} `))
     throw new Error(`Post-migration validator did not preserve ${MIGRATION_0078.tag}`);
-  if (classifyMigrationLineage(validator, { zappyCampaignRelease: true }) !== "applied")
+  if (classifyMigrationLineage(validator, { integratedRelease: true }) !== "applied")
     throw new Error(
       "Post-migration validator did not confirm the complete candidate migration lineage",
     );
@@ -2523,7 +2641,7 @@ function verifyMigration(compose) {
     SELECT (${fulfillmentSchemaSql}) AND
       (${storefrontClosureSchemaSql}) AND
       (${holidayDecorationsSchemaSql}) AND (${staffSessionSchemaSql}) AND (${customerDebtSchemaSql}) AND (${shiftInventoryOverrideCodesSchemaSql}) AND
-      (${zappySupportSchemaSql}) AND (${csrClaimSchemaSql}) AND (${zappyCampaignSchemaSql}) AND
+      (${integratedMigrationSchemaSql(76)}) AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='catalogue_options' AND column_name='option_values' AND udt_name='jsonb')
       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='catalog_items' AND column_name='barcode' AND udt_name='text')
       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='order_items' AND column_name='variant_snapshot' AND udt_name='jsonb')
@@ -2694,12 +2812,33 @@ function verifyP0Schema(compose) {
   return true;
 }
 
-export function classifyMigrationLineage(output, { zappyRelease = false, zappyCampaignRelease = false } = {}) {
+export function classifyMigrationLineage(output, { zappyRelease = false, zappyCampaignRelease = false, integratedRelease = false } = {}) {
   const expected = EXPECTED_PRODUCTION_MIGRATIONS;
   const applied = APPLIED_PRODUCTION_MIGRATIONS;
   const pending = [
     ...output.matchAll(/\[migration-ledger\] PENDING ([^ ]+)/g),
   ].map((match) => match[1]);
+  if (integratedRelease) {
+    const summary = [...output.matchAll(/^\[migration-ledger\] recognized lineage preserved: (\d+)\/(\d+)\s*$/gm)];
+    if (summary.length===1 && summary[0][2]==="76") {
+      const rows=Number(summary[0][1]);
+      if (INTEGRATED_RELEASE_LEDGER_ROWS.includes(rows)) {
+        const expectedPending=integratedMigrationPlan(rows).map(([migration])=>migration.tag);
+        const requiredApplied=rows===74?ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS:rows===75?[...ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS,ZAPPY_ADI_HANDOFF_MIGRATION.tag]:INTEGRATED_PRODUCTION_MIGRATIONS;
+        const appliedTags=[...output.matchAll(/^\[migration-ledger\] APPLIED ([^ ]+) /gm)].map(match=>match[1]);
+        if (appliedTags.length===rows && new Set(appliedTags).size===rows && JSON.stringify(pending)===JSON.stringify(expectedPending) && requiredApplied.every(tag=>appliedTags.includes(tag))) {
+          // New migration status/hash lines must exactly correspond to their reviewed bytes.
+          const lines=[ZAPPY_ADI_HANDOFF_MIGRATION,ZAPPY_KNOWLEDGE_MIGRATION].every(migration=>{
+            const status=expectedPending.includes(migration.tag)?"PENDING":"APPLIED";
+            const matches=output.split("\n").filter(line=>line.startsWith(`[migration-ledger] APPLIED ${migration.tag} `)||line.startsWith(`[migration-ledger] PENDING ${migration.tag} `));
+            return matches.length===1 && matches[0].trim()===`[migration-ledger] ${status} ${migration.tag} sha256=${migration.sha256}`;
+          });
+          if(lines) return pending.length?"pending":"applied";
+        }
+      }
+    }
+    throw new Error("Production migration state is not the reviewed exact 74/76, 75/76, or fully applied 76/76 integrated lineage");
+  }
   if (zappyCampaignRelease) {
     const summary = [...output.matchAll(/^\[migration-ledger\] recognized lineage preserved: (\d+)\/(\d+)\s*$/gm)];
     if (summary.length === 1 && summary[0][2] === "74") {
@@ -2762,11 +2901,11 @@ function validatePendingLineage(compose) {
     ],
     { env: { ...process.env, DEPLOY_SHA: releaseIdentity.sha } },
   );
-  const state=classifyMigrationLineage(output, { zappyCampaignRelease: true });
-  const rows=Number(output.match(/recognized lineage preserved: (72|73|74)\/74/)?.[1]);
-  if (query(compose,`SELECT ${campaignMigrationSchemaSql(rows)}`) !== "t")
-    throw new Error("Production Zappy campaign physical schema does not match the reviewed ledger boundary");
-  return state;
+  const state=classifyMigrationLineage(output, { integratedRelease: true });
+  const rows=Number(output.match(/recognized lineage preserved: (74|75|76)\/76/)?.[1]);
+  if (query(compose,`SELECT ${integratedMigrationSchemaSql(rows)}`) !== "t")
+    throw new Error("Production integrated physical schema does not match the reviewed ledger boundary");
+  return {state,rows};
 }
 
 async function waitFor(url, expectedSha, attempts = 45) {
@@ -2951,6 +3090,7 @@ async function main() {
   let compose;
   let containerBaseline;
   let migrationState = "unknown";
+  let migrationBoundaryRows=0;
   let apiStopAttempted = false;
   let migrationStarted = false;
   let replacementStarted = false;
@@ -2958,6 +3098,7 @@ async function main() {
     "verify-release-images": async () => verifyApprovedReleaseImages(),
     validate: async () => {
       compose = validateComposeRuntimeConfig(releaseRoot, envFile, overlayFile);
+      assertZappyAiExplicitlyDisabled(compose.config.services.api.environment);
       assertCsrNotificationConfig(compose.config.services.api.environment, {requireActivation:true});
       await verifyProductionPayPalReadiness(compose);
       await verifyCsrSmsProviderReadiness(compose.config.services.api.environment);
@@ -2966,8 +3107,8 @@ async function main() {
     "validate-lineage": async () => {
       verifyMigrationSourceChecksums(compose.releaseRoot);
       loadDigitalCheckoutDowngradeGuard(compose.releaseRoot);
-      migrationState = validatePendingLineage(compose);
-      assertNoPaymentReleaseMigration(migrationState);
+      const boundary=validatePendingLineage(compose);
+      migrationState=boundary.state; migrationBoundaryRows=boundary.rows;
       const runtimeAlreadyAdvanced = ["api", "platform"].some((service) => {
         const current = containerBaseline.get(service);
         return (
@@ -2977,7 +3118,10 @@ async function main() {
         );
       });
       if (runtimeAlreadyAdvanced && migrationState !== "applied")
-        throw new Error("Approved runtime image cannot be resumed before the exact 74-row migration lineage is applied");
+        throw new Error("Approved runtime image cannot be resumed before the exact 76-row migration lineage is applied");
+      const apiAlreadyAdvanced=containerBaseline.get("api")?.revision===APPROVED_RELEASE.revisions.api && containerBaseline.get("api")?.imageId===APPROVED_RELEASE.manifests.api;
+      if (migrationBoundaryRows>74 && containerBaseline.get("api")?.running && !apiAlreadyAdvanced)
+        throw new Error("Old API must not be running on newly migrated integrated schema");
     },
     "verify-writer-inventory": async () => {
       const current = verifyWriterSet(compose);
@@ -2997,6 +3141,8 @@ async function main() {
     },
     "verify-writers-stopped": async () => {
       stopAndVerifyWriters(compose, containerBaseline);
+      const boundary=validatePendingLineage(compose);
+      if (boundary.rows!==migrationBoundaryRows || boundary.state!==migrationState) throw new Error("Integrated migration boundary changed after writer shutdown");
       safePrintAssetsCopy(containerBaseline.get("api").id, sharedRoot);
     },
     snapshot: async () => {
@@ -3019,8 +3165,9 @@ async function main() {
       return restoreSnapshotInIsolation(snapshot.value);
     },
     migrate: async () => {
-      assertNoPaymentReleaseMigration(migrationState);
-      console.log("production payment release: exact 74-row migration lineage already applied; no migration executed");
+      if (migrationState==="applied") { console.log("production resume: exact 76-row migration lineage already applied"); return; }
+      migrationStarted=true;
+      run("docker",[...compose.args,"run","--pull","never","--rm","--no-deps","migrate"],{env:releaseComposeEnvironment()});
     },
     "verify-migration": async () => verifyMigration(compose),
     "start-api": async () => {
@@ -3183,22 +3330,16 @@ async function main() {
   try {
     await executeProductionSequence(actions);
   } catch (error) {
-    if (
-      mayRestoreRollbackApi({ apiStopAttempted, migrationStarted, replacementStarted }) &&
-      containerBaseline?.get("api")?.id
-    ) {
+    if (mayRestoreRollbackApi({ apiStopAttempted, migrationStarted, replacementStarted }) && containerBaseline?.get("api")?.id) {
       const priorApiId = containerBaseline.get("api").id;
       const inspected = JSON.parse(run("docker", ["inspect", priorApiId]))[0];
-      if (
-        inspected.Image !== PRODUCTION_BASELINE.apiImage ||
-        inspected.Config.Image !== PRODUCTION_BASELINE.apiReference ||
-        inspected.Config.Labels?.["org.opencontainers.image.revision"] !== PRODUCTION_BASELINE.apiRevision ||
-        inspected.Config.Labels?.["com.docker.compose.project"] !==
-          PRODUCTION.project
-      )
-        throw new Error(
-          "Pre-migration failure: preserved production API baseline could not be verified; API remains stopped",
-        );
+      const priorIsBaseline=inspected.Image===PRODUCTION_BASELINE.apiImage && inspected.Config.Image===PRODUCTION_BASELINE.apiReference &&
+        inspected.Config.Labels?.["org.opencontainers.image.revision"]===PRODUCTION_BASELINE.apiRevision;
+      const priorIsApproved=inspected.Image===APPROVED_RELEASE.manifests.api && inspected.Config.Image===approvedImageReference("api") &&
+        inspected.Config.Labels?.["org.opencontainers.image.revision"]===APPROVED_RELEASE.revisions.api;
+      const disposition=integratedRollbackDisposition({apiStopAttempted,migrationStarted,replacementStarted,migrationBoundaryRows,priorIsBaseline,priorIsApproved});
+      if (disposition==="forward-only" || inspected.Config.Labels?.["com.docker.compose.project"]!==PRODUCTION.project)
+        throw new Error("Integrated failure requires forward-only recovery; no previous writer restarted");
       const priorNginxId = containerBaseline.get("nginx")?.id;
       const priorNginx = priorNginxId
         ? JSON.parse(run("docker", ["inspect", priorNginxId]))[0]
@@ -3217,13 +3358,19 @@ async function main() {
       // before any restart; unresolved attempts/holds are a hard stop.
       assertLiveApiNotificationRollback(compose, inspected);
       if (!inspected.State?.Running) {
-        verifyDigitalCheckoutDowngradeBeforeRestart(compose, containerBaseline);
+        const currentBoundary=validatePendingLineage(compose);
+        if (currentBoundary.rows!==migrationBoundaryRows) throw new Error("Integrated migration boundary changed; no previous writer restarted");
+        if (disposition==="restore-original-baseline") verifyDigitalCheckoutDowngradeBeforeRestart(compose, containerBaseline);
+        else {
+          if (!sameWriterInventory(verifyWriterSet(compose), containerBaseline)) throw new Error("Production writer inventory changed before exact approved restart");
+          stopAndVerifyWriters(compose,containerBaseline);
+        }
       }
       if (!inspected.State?.Running) run("docker", ["start", priorApiId]);
       if (!priorNginx.State?.Running) run("docker", ["start", priorNginxId]);
-      await waitFor("http://127.0.0.1:8081/api/healthz", PRODUCTION_BASELINE.apiRevision);
+      await waitFor("http://127.0.0.1:8081/api/healthz", disposition==="restore-original-baseline"?PRODUCTION_BASELINE.apiRevision:APPROVED_RELEASE.revisions.api);
       throw new Error(
-        `Pre-migration deployment gate failed; restored the original API container (${error instanceof Error ? error.message : "unknown"})`,
+        `Integrated deployment gate failed; restored the exact original API container (${error instanceof Error ? error.message : "unknown"})`,
       );
     }
     throw error;

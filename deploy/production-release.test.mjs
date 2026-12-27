@@ -30,6 +30,11 @@ import {
   assertPreReleaseSchemaInvariantDiagnostics,
   migrationsForRestoredLedger,
   campaignMigrationSchemaSql,
+  integratedMigrationSchemaSql,
+  integratedMigrationPlan,
+  integratedRollbackDisposition,
+  assertZappyAiExplicitlyDisabled,
+  APPROVED_ZAPPY_AI_MODE,
   releaseRepresentativeCountsSql,
   assertLegacySmsRollbackBoundary,
   assertPaymentReleaseNotificationContinuity,
@@ -1918,7 +1923,7 @@ test("post-migration resume accepts only exact approved runtime identities", () 
     controller,
     /runtimeAlreadyAdvanced && migrationState !== "applied"/,
   );
-  assert.match(controller, /exact 74-row migration lineage is applied/);
+  assert.match(controller, /exact 76-row migration lineage is applied/);
 });
 
 
@@ -2024,4 +2029,68 @@ test("downgrade executes only after writer quiescence, exact SQL, and fails clos
   assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory,verifyStopped,spawn:()=>({status:1,stderr:"DIGITAL_CHECKOUT_DOWNGRADE_BLOCKED: 2 unresolved reviewed attempts; 1 unresolved credit holds; PRIVATE-ROW"})}),error=>error.message.includes("unresolved reviewed attempts or credit holds")&&!error.message.includes("PRIVATE-ROW"));
   assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory,verifyStopped,spawn:()=>({status:1,stderr:"PRIVATE-ROW"})}),error=>error.message.includes("could not be verified")&&!error.message.includes("PRIVATE-ROW"));
   assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory,verifyStopped,spawn:()=>({status:null,error:Error("timeout")})}),/could not be verified/);
+});
+
+
+test("integrated release validates exact 74/76, 75/76, 76/76 and both new migration hashes",()=>{
+  const support="0097_zappy_support_chat",csr="0098_csr_claim_alerts",campaign="0099_zappy_scheduled_campaigns";
+  const [handoff,knowledge]=integratedMigrationPlan(74).map(([migration])=>migration);
+  const suffix=[...APPLIED_PRODUCTION_MIGRATIONS,support,csr,campaign];
+  const base=[...Array.from({length:74-suffix.length},(_,i)=>`predecessor_${i}`),...suffix];
+  const format=(applied,pending,counts)=>[
+    ...applied.map(tag=>`[migration-ledger] APPLIED ${tag.tag??tag} sha256=${tag.sha256??"fixture"}`),
+    ...pending.map(tag=>`[migration-ledger] PENDING ${tag.tag} sha256=${tag.sha256}`),
+    `[migration-ledger] recognized lineage preserved: ${counts}`,
+  ].join("\n");
+  const classify=output=>classifyMigrationLineage(output,{integratedRelease:true});
+  assert.equal(classify(format(base,[handoff,knowledge],"74/76")),"pending");
+  assert.equal(classify(format([...base,handoff],[knowledge],"75/76")),"pending");
+  assert.equal(classify(format([...base,handoff,knowledge],[],"76/76")),"applied");
+  assert.deepEqual(integratedMigrationPlan(75).map(([migration])=>migration.tag),[knowledge.tag]);
+  assert.deepEqual(integratedMigrationPlan(76),[]);
+  assert.throws(()=>integratedMigrationPlan(73),/Unknown integrated/);
+  for(const invalid of [
+    format(base,[knowledge,handoff],"74/76"),format(base,[knowledge],"74/76"),
+    format([...base,knowledge],[handoff],"75/76"),format([...base,handoff],[],"75/76"),
+    format(base,[{...handoff,sha256:"wrong"},knowledge],"74/76"),
+    format([...base,{...handoff,sha256:"wrong"},knowledge],[],"76/76"),
+    format(base.slice(1),[handoff,knowledge],"74/76"),
+    format([...base,"unknown"],[handoff,knowledge],"74/76"),
+    format(base,[handoff,knowledge],"74/76")+"\n[migration-ledger] recognized lineage preserved: 76/76",
+    format(base,[handoff,knowledge],"74/75")
+  ]) assert.throws(()=>classify(invalid),/reviewed exact 74\/76/);
+});
+
+test("integrated physical guards require ordered escalation and knowledge boundaries",()=>{
+  assert.match(integratedMigrationSchemaSql(74),/support_escalation_jobs'\) IS NULL/);
+  assert.match(integratedMigrationSchemaSql(75),/support_escalation_jobs_once/);
+  assert.match(integratedMigrationSchemaSql(75),/zappy_knowledge_revisions'\) IS NULL/);
+  assert.match(integratedMigrationSchemaSql(76),/PRIMARY KEY \(tenant_id, entry_id, version\)/);
+  assert.throws(()=>integratedMigrationSchemaSql(73),/Unknown integrated/);
+  assert.throws(()=>integratedMigrationSchemaSql(77),/Unknown integrated/);
+  assert.match(releaseRepresentativeCountsSql(74),/customer_credit_ledger/);
+  assert.doesNotMatch(releaseRepresentativeCountsSql(74),/support_escalation_jobs/);
+  assert.match(releaseRepresentativeCountsSql(75),/support_escalation_jobs/);
+  assert.doesNotMatch(releaseRepresentativeCountsSql(75),/zappy_knowledge_revisions/);
+  assert.match(releaseRepresentativeCountsSql(76),/zappy_knowledge_revisions/);
+});
+
+test("integrated failure recovery only restarts exact original compatible writer",()=>{
+  const base={apiStopAttempted:true,migrationStarted:false,replacementStarted:false,priorIsBaseline:true,priorIsApproved:false,migrationBoundaryRows:74};
+  assert.equal(integratedRollbackDisposition(base),"restore-original-baseline");
+  for(const changes of [{migrationStarted:true},{replacementStarted:true},{migrationBoundaryRows:75},{migrationBoundaryRows:76},{priorIsBaseline:false},{priorIsApproved:true}])
+    assert.equal(integratedRollbackDisposition({...base,...changes}),"forward-only");
+  const approved={...base,priorIsBaseline:false,priorIsApproved:true,migrationBoundaryRows:76};
+  assert.equal(integratedRollbackDisposition(approved),"restore-exact-approved");
+  assert.equal(integratedRollbackDisposition({...approved,migrationBoundaryRows:75}),"forward-only");
+  assert.equal(integratedRollbackDisposition({...approved,replacementStarted:true}),"forward-only");
+});
+
+
+test("FAQ-only release explicit immutable disabled mode forbids accidental private AI and TLS bypass",()=>{
+  assert.equal(APPROVED_ZAPPY_AI_MODE,"disabled");
+  assert.equal(assertZappyAiExplicitlyDisabled({OPENAI_API_KEY:"synthetic-unrelated-key"}),true);
+  for(const field of ["ZAPPY_AI_BASE_URL","ZAPPY_AI_MODEL","ZAPPY_AI_API_KEY"])
+    assert.throws(()=>assertZappyAiExplicitlyDisabled({[field]:"present"}),/explicitly requires Zappy AI disabled/);
+  assert.throws(()=>assertZappyAiExplicitlyDisabled({NODE_TLS_REJECT_UNAUTHORIZED:"0"}),/insecure TLS/);
 });
