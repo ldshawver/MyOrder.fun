@@ -133,13 +133,11 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
       items: [
         { href: "/catalog", label: "Catalogue", icon: FlaskConical, roles: ALL_ROLES, mobileShow: true },
         { href: "/cart", label: isCustomer ? "My Cart" : "Cart", icon: ShoppingCart, roles: ALL_ROLES, mobileShow: true },
-        ...(canShowOrders ? [{
-          href: staffOrders ? "/staff/orders" : "/orders",
-          label: staffOrders ? "Orders" : "Order Status",
-          icon: ListTodo,
-          roles: staffOrders ? SHIFT_ROLES : ["user"],
-          mobileShow: true,
-        }] : []),
+        ...(canShowOrders ? staffOrders ? [
+          { href: "/staff/orders", label: "Orders", icon: ListTodo, roles: SHIFT_ROLES, mobileShow: true },
+        ] : [
+          { href: "/orders", label: "Order Status", icon: ListTodo, roles: ["user"], mobileShow: true },
+        ] : []),
         {
           href: "/ai-concierge",
           label: "Zappy Concierge",
