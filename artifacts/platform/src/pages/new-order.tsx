@@ -26,8 +26,6 @@ type CsrDeliveryStatus = {
   hasActiveShift: boolean;
   csrDeliveryAvailable: boolean;
   deliveryMode?: "personal" | "uber" | null;
-  shiftId?: number;
-  pickupNote?: string | null;
 };
 type DeliveryQuote = {
   provider: "uber_direct";
@@ -568,7 +566,6 @@ export default function NewOrder() {
   const displayedTotal = checkoutQuote?.finalAmountDue ?? (conversionPreview?.pricingSnapshot.total ?? subtotal) + deliveryFee + tipAmount;
   const requiresDeliveryAddress = deliveryMethod === "manual_delivery" || deliveryMethod === "uber_direct" || deliveryMethod === "csr_delivery";
   const lastItemPromptRequired = promotedItems.length > 0 && cart.length > 0 && !reviewedLastItemPrompt;
-  const customerPickupNote = (csrStatus?.pickupNote ?? "").split(/\n+/).map(line => line.trim()).filter(line => line && !/general\s*que/i.test(line)).join("\n");
   const scheduledPickupSelected = !!selectedPickupLocation && pickupChoice !== "immediate" && selectedPickupLocation.slots.some(slot => slot.at === pickupChoice);
   const pickupWaitingForBusinessHours = (deliveryMethod === "pickup" || deliveryMethod === "uber_direct" || deliveryMethod === "csr_delivery") && !!selectedPickupLocation?.configured && !selectedPickupLocation.immediateAvailable;
   const deliveryReady = !deliveryBlocked && (
@@ -839,9 +836,6 @@ export default function NewOrder() {
                     <div className="rounded-sm border border-primary/30 bg-primary/5 p-3 text-xs space-y-1">
                       <div className="font-semibold text-primary">Delivery</div>
                       <div className="text-muted-foreground">{shiftDeliveryMode === "personal" ? "The specialist on this shift brings the order to you." : "A courier brings the order to you. The specialist on this shift chose courier delivery."}</div>
-                      {customerPickupNote && shiftDeliveryMode === "personal" && (
-                        <div className="text-muted-foreground italic mt-1">{customerPickupNote}</div>
-                      )}
                     </div>
                   )}
 

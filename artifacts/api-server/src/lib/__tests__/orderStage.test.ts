@@ -8,9 +8,11 @@ describe("customer order stage notes", () => {
     expect(customerVisibleNote("Pull around to the side door.\nGeneral Queue")).toBe("Pull around to the side door.");
     const stage = orderStageView({
       pickupNote: "General Queue\nCall when you arrive.",
+      deliveryMethod: "pickup",
       notes: "General Que",
     });
     expect(stage.pickupInstructions).toBe("Call when you arrive.");
     expect(stage.specialNotes).toBeNull();
+    expect(orderStageView({ deliveryMethod: "uber_direct", pickupNote: "Private pickup note", preparerFirstName: "Employee" })).toMatchObject({ pickupInstructions: null, preparerName: null });
   });
 });
