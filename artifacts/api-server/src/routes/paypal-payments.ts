@@ -1,4 +1,5 @@
-import { readReviewedDigitalFinancial } from "../payments/reviewedDigitalQuote";
+import { hasSpeedHandoff, readSpeedHandoff, SPEED_HANDOFF_CUSTOMER_TERMS } from "../payments/speedHandoff";
+import { readReviewedDigitalFinancial, reviewedQuoteMatchesLines } from "../payments/reviewedDigitalQuote";
 import { Router, type IRouter, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
@@ -104,7 +105,47 @@ router.get("/payments/paypal/attempts/:attemptId", ...customerAuth, async (req, 
     )).limit(1);
     if (!attempt) throw new PaymentServiceError(404, "DIGITAL_ATTEMPT_NOT_FOUND", "Digital checkout attempt not found");
     res.setHeader("Cache-Control", "no-store");
-    res.json({ amount: String(attempt.requestedAmount), currency: attempt.requestedCurrency, state: attempt.state });
+    const handoff = readSpeedHandoff(attempt.checkoutSnapshot);
+    if (hasSpeedHandoff(attempt.checkoutSnapshot) && !handoff) throw new PaymentServiceError(409, "DIGITAL_ATTEMPT_CORRUPT", "Payment handoff unavailable");
+    const snapshot = attempt.checkoutSnapshot as { lines?: Array<{ catalog_display_name?: string; receipt_name?: string; quantity: number; unit_price: number }>; reviewedFinancial?: unknown; quoteExpiresAt?: string };
+    const financial = readReviewedDigitalFinancial(snapshot.reviewedFinancial);
+    if (handoff && (!financial || !Array.isArray(snapshot.lines) || !reviewedQuoteMatchesLines(financial, snapshot.lines) || !snapshot.quoteExpiresAt)) throw new PaymentServiceError(409, "DIGITAL_ATTEMPT_CORRUPT", "Payment handoff unavailable");
+    res.json({ amount: String(attempt.requestedAmount), currency: attempt.requestedCurrency, state: attempt.state,
+      ...(handoff && financial ? { handoff: { consented: !!handoff.consentAt, expiresAt: snapshot.quoteExpiresAt, terms: SPEED_HANDOFF_CUSTOMER_TERMS,
+        items: snapshot.lines!.map(line => ({ name: line.catalog_display_name ?? line.receipt_name ?? "Item", quantity: line.quantity, unitPrice: line.unit_price })),
+        subtotal: financial.merchandiseCents / 100, discount: financial.discountCents / 100, tax: financial.taxCents / 100,
+        total: financial.totalCents / 100, pickup: financial.pickup ? { ...financial.pickup, locationName: (financial.pickupSchedule as { locationName?: string } | null)?.locationName ?? null } : null, orderId: attempt.finalizedOrderId } } : {}),
+    });
+  } catch (error) { fail(res, error); }
+});
+
+// Customer consent can only be recorded by the authenticated owner of the
+// member-owned attempt. The staff review did not constitute buyer approval.
+router.post("/payments/paypal/attempts/:attemptId/consent", ...customerAuth, async (req, res) => {
+  try {
+    if (!z.object({ acceptedAllSalesFinal: z.literal(true) }).strict().safeParse(req.body).success) throw new PaymentServiceError(422, "CUSTOMER_CONSENT_REQUIRED", "Explicit final-sale confirmation is required");
+    const attemptId = Id.parse(req.params.attemptId);
+    const tenantId = req.authorizedTenantId!;
+    const actor = req.dbUser!;
+    const result = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${attemptId})`);
+      const [attempt] = await tx.select().from(digitalCheckoutAttemptsTable).where(and(
+        eq(digitalCheckoutAttemptsTable.id, attemptId), eq(digitalCheckoutAttemptsTable.tenantId, tenantId), eq(digitalCheckoutAttemptsTable.customerId, actor.id),
+      )).for("update").limit(1);
+      const handoff = readSpeedHandoff(attempt?.checkoutSnapshot);
+      if (!attempt || !handoff) throw new PaymentServiceError(404, "DIGITAL_ATTEMPT_NOT_FOUND", "Payment handoff not found");
+      if (handoff.consentAt) return { consented: true, replayed: true };
+      const snapshot = attempt.checkoutSnapshot as Record<string, unknown>;
+      if (attempt.state !== "prepared" || attempt.providerOrderId || typeof snapshot.quoteExpiresAt !== "string" || !Number.isFinite(Date.parse(snapshot.quoteExpiresAt)) || Date.parse(snapshot.quoteExpiresAt) <= Date.now()) throw new PaymentServiceError(409, "CHECKOUT_QUOTE_STALE", "Ask staff to review a new checkout");
+      const financial = readReviewedDigitalFinancial(snapshot.reviewedFinancial);
+      if (!financial || !Array.isArray(snapshot.lines) || !reviewedQuoteMatchesLines(financial, snapshot.lines)) throw new PaymentServiceError(409, "DIGITAL_ATTEMPT_CORRUPT", "Payment handoff unavailable");
+      const consentAt = new Date().toISOString();
+      await tx.update(digitalCheckoutAttemptsTable).set({ checkoutSnapshot: { ...snapshot, speedHandoff: { ...handoff, consentAt }, confirmation: { acceptedAllSalesFinal: true, confirmedAt: consentAt, legalDisclaimerText: SPEED_HANDOFF_CUSTOMER_TERMS } } }).where(eq(digitalCheckoutAttemptsTable.id, attempt.id));
+      await tx.insert(auditLogsTable).values({ tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role, action: "SPEED_PAYMENT_HANDOFF_CONSENTED", resourceType: "digital_checkout_attempt", resourceId: String(attempt.id), metadata: { consentAt }, ipAddress: req.ip });
+      return { consented: true, replayed: false };
+    });
+    res.setHeader("Cache-Control", "no-store");
+    res.json(result);
   } catch (error) { fail(res, error); }
 });
 
@@ -159,6 +200,7 @@ router.post("/payments/paypal/attempts/:attemptId/capture", ...customerAuth, asy
       eq(digitalCheckoutAttemptsTable.id, attemptId), eq(digitalCheckoutAttemptsTable.tenantId, tenantId), eq(digitalCheckoutAttemptsTable.customerId, actor.id),
     )).limit(1);
     if (!attempt?.providerOrderId) throw new PaymentServiceError(409, "PAYMENT_NOT_READY", "Digital checkout is not ready for capture");
+    if (hasSpeedHandoff(attempt.checkoutSnapshot) && !readSpeedHandoff(attempt.checkoutSnapshot)?.consentAt) throw new PaymentServiceError(409, "CUSTOMER_CONSENT_REQUIRED", "Customer must review and approve this payment");
     const config = requireOnlinePayments(await loadTenantPaymentConfig(tenantId));
     if (attempt.providerEnvironment !== config.environment) throw new PaymentServiceError(409, "PAYMENT_ENVIRONMENT_MISMATCH", "Digital checkout requires its original provider environment");
     const provider = new PayPalProvider(config);
