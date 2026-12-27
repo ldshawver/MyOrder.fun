@@ -247,6 +247,9 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install Playwright Chromium
         run: pnpm --filter @workspace/platform exec playwright install --with-deps chromium
+      - name: Verify browser origin and cookie mutation protection
+        working-directory: artifacts/platform
+        run: pnpm exec playwright test --config playwright.origin-policy.config.mjs
       - name: Generate checkout conversion proof artifacts
         working-directory: artifacts/platform
         run: pnpm exec playwright test --config playwright.config.ts --no-deps e2e/checkout-conversion-proof.spec.ts --project=chromium
