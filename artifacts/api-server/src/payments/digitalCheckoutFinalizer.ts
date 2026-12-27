@@ -170,19 +170,22 @@ export async function finalizeInTransaction(tx: PaymentTransaction, input: {
   return { order, replayed: false as const, routing, itemCount: lines.reduce((total, line) => total + line.quantity, 0) };
 }
 
-export async function createDigitalProviderOrder(input: { tenantId: number; customerId: number; attemptId: number; provider: PaymentProvider }) {
+export async function createDigitalProviderOrder(input: { tenantId: number; customerId: number; attemptId: number; provider: PaymentProvider; fundingSource?: "google_pay" }) {
   const prepared = await db.transaction(async tx => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(${input.tenantId}, ${input.attemptId})`);
     const [attempt] = await tx.select().from(digitalCheckoutAttemptsTable).where(and(eq(digitalCheckoutAttemptsTable.id, input.attemptId), eq(digitalCheckoutAttemptsTable.tenantId, input.tenantId), eq(digitalCheckoutAttemptsTable.customerId, input.customerId))).for("update").limit(1);
     if (!attempt) throw new PaymentServiceError(404, "DIGITAL_ATTEMPT_NOT_FOUND", "Digital checkout attempt not found");
-    if (attempt.providerOrderId) return attempt;
+    if (attempt.providerOrderId) {
+      if (!["created", "capturing"].includes(attempt.state) || (attempt.fundingSource === "google_pay") !== (input.fundingSource === "google_pay")) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Resolve the current payment before changing method");
+      return attempt;
+    }
     if (attempt.state !== "prepared") throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Digital checkout requires reconciliation");
-    await tx.update(digitalCheckoutAttemptsTable).set({ state: "creating" }).where(eq(digitalCheckoutAttemptsTable.id, attempt.id));
+    await tx.update(digitalCheckoutAttemptsTable).set({ state: "creating", ...(input.fundingSource ? { fundingSource: input.fundingSource } : {}) }).where(eq(digitalCheckoutAttemptsTable.id, attempt.id));
     return attempt;
   });
   if (prepared.providerOrderId) return { attemptId: prepared.id, providerOrderId: prepared.providerOrderId, replayed: true };
   let providerOrder: ProviderOrder;
-  try { providerOrder = await input.provider.createOrder({ amount: { value: String(prepared.requestedAmount), currency: prepared.requestedCurrency }, requestId: `digital-create-${prepared.id}`, internalOrderId: prepared.id }); }
+  try { providerOrder = await input.provider.createOrder({ amount: { value: String(prepared.requestedAmount), currency: prepared.requestedCurrency }, requestId: `digital-create-${prepared.id}`, internalOrderId: prepared.id, ...(input.fundingSource ? { fundingSource: input.fundingSource } : {}) }); }
   catch (error) { await db.update(digitalCheckoutAttemptsTable).set({ state: "reconciliation_required", reconciliationState: "pending", failureClass: "provider_error" }).where(eq(digitalCheckoutAttemptsTable.id, prepared.id)); throw error; }
   if (!sameMoney(providerOrder.amount.value, String(prepared.requestedAmount)) || providerOrder.amount.currency !== prepared.requestedCurrency) throw new PaymentServiceError(502, "PROVIDER_AMOUNT_MISMATCH", "Provider order amount mismatch");
   await db.update(digitalCheckoutAttemptsTable).set({ providerOrderId: providerOrder.id, state: "created" }).where(and(eq(digitalCheckoutAttemptsTable.id, prepared.id), eq(digitalCheckoutAttemptsTable.state, "creating")));

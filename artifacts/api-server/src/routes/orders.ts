@@ -1431,6 +1431,8 @@ router.post("/checkout/digital/prepare", async (req, res): Promise<void> => {
     const requestHash = createHash("sha256").update(JSON.stringify({
       paymentMethod: body.data.paymentMethod,
       items: verified.lines.map(line => ({ catalogItemId: line.catalog_item_id, quantity: line.quantity, unitPrice: line.unit_price })),
+      totals: verified.totals,
+      checkoutPlan: plan,
     })).digest("hex");
     const [existing] = await db.select().from(digitalCheckoutAttemptsTable).where(and(
       eq(digitalCheckoutAttemptsTable.tenantId, tenantId),
@@ -1470,8 +1472,18 @@ router.post("/checkout/digital/prepare", async (req, res): Promise<void> => {
       checkoutSnapshot: snapshot,
       stockMappingSnapshot: plan.lines,
       reservationSnapshot: [],
-    }).returning({ id: digitalCheckoutAttemptsTable.id, state: digitalCheckoutAttemptsTable.state });
-    res.status(201).json({ attemptId: attempt!.id, state: attempt!.state, replayed: false });
+    }).onConflictDoNothing({ target: [digitalCheckoutAttemptsTable.tenantId, digitalCheckoutAttemptsTable.customerId, digitalCheckoutAttemptsTable.idempotencyKey] }).returning({ id: digitalCheckoutAttemptsTable.id, state: digitalCheckoutAttemptsTable.state });
+    if (!attempt) {
+      const [winner] = await db.select().from(digitalCheckoutAttemptsTable).where(and(
+        eq(digitalCheckoutAttemptsTable.tenantId, tenantId),
+        eq(digitalCheckoutAttemptsTable.customerId, actor.id),
+        eq(digitalCheckoutAttemptsTable.idempotencyKey, idempotencyKey),
+      )).limit(1);
+      if (!winner || (winner.checkoutSnapshot as { requestHash?: string }).requestHash !== requestHash) { res.status(409).json({ error: "Idempotency key was already used for a different checkout" }); return; }
+      res.status(200).json({ attemptId: winner.id, state: winner.state, replayed: true });
+      return;
+    }
+    res.status(201).json({ attemptId: attempt.id, state: attempt.state, replayed: false });
   } catch (error) {
     if (sendCartAvailabilityError(res, error)) return;
     if (error instanceof CheckoutConversionRequiredError) { sendCheckoutConversionRequired(res); return; }

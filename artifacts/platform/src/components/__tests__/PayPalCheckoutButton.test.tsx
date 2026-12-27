@@ -23,6 +23,7 @@ afterEach(async () => {
   delete window.ApplePaySession;
   delete window.google;
   document.querySelector('script[data-myorder-google-pay="v1"]')?.remove();
+  sessionStorage.clear();
   vi.unstubAllGlobals();
 });
 
@@ -110,6 +111,42 @@ describe("PayPal Wallet checkout", () => {
     await act(async () => { await onApprove?.({ orderId: "PROVIDER-43" }); });
     expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/capture"))).toBe(true);
     expect(onCaptured).toHaveBeenCalledWith(43);
+  });
+
+  it("uses only attempt-native routes, replays unchanged intent, and restarts after server cancellation", async () => {
+    const prepareAttempt = vi.fn().mockResolvedValueOnce(12).mockResolvedValueOnce(13);
+    const onAbandoned = vi.fn();
+    const start = vi.fn(async (_options, order: Promise<{ orderId: string }>) => { await order; });
+    window.paypal = { createInstance: vi.fn(async () => ({
+      findEligibleMethods: async () => ({ isEligible: (m: string) => m === "paypal" }),
+      createPayPalOneTimePaymentSession: () => ({ start }),
+    })) };
+    const fetchMock = vi.fn(async (url: string, options?: RequestInit) => new Response(JSON.stringify(
+      url === "/api/payments/config" ? { enabled: true, mode: "sandbox", clientId: "synthetic" }
+        : url.endsWith("/cancel") ? { status: "cancelled" }
+        : options?.method === "POST" ? { attemptId: 12, providerOrderId: "DIGITAL-12" } : { amount: "16.31", state: "prepared" }
+    ), { status: 200, headers: { "Content-Type": "application/json" } }));
+    vi.stubGlobal("fetch", fetchMock);
+    const render = async (intent: string) => act(async () => {
+      root.render(<PayPalCheckoutButton checkoutIntent={intent} eligibilityAmount={16.31} prepareAttempt={prepareAttempt} getToken={async () => "test-token"} onCaptured={vi.fn()} onAbandoned={onAbandoned} />);
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    const click = async () => act(async () => { host.querySelector("paypal-button")?.dispatchEvent(new MouseEvent("click")); await new Promise(resolve => setTimeout(resolve, 0)); });
+    await render("intent-a");
+    await click();
+    await click();
+    expect(prepareAttempt).toHaveBeenCalledTimes(1);
+    await render("intent-b");
+    await click();
+    expect(prepareAttempt).toHaveBeenCalledTimes(1);
+    const cancel = [...host.querySelectorAll("button")].find(button => button.textContent === "Cancel previous unpaid checkout");
+    expect(cancel).toBeDefined();
+    await act(async () => { cancel?.click(); await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(onAbandoned).toHaveBeenCalledWith(12);
+    await click();
+    expect(prepareAttempt).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.some(([url]) => url.includes("/orders/"))).toBe(false);
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/payments/paypal/attempts/12/cancel")).toBe(true);
   });
 
   it("renders hosted SDK v6 card fields and creates a provider order only when the buyer submits them", async () => {

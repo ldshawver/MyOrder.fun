@@ -40,7 +40,8 @@ const paypal = vi.hoisted(() => ({
   orderId: "DIGITAL-CHECKOUT-FIXTURE-ORDER-0",
   captureId: "DIGITAL-CHECKOUT-FIXTURE-CAPTURE-0",
   captured: false,
-  reset() { this.sequence += 1; this.orderId = `DIGITAL-CHECKOUT-FIXTURE-ORDER-${this.sequence}`; this.captureId = `DIGITAL-CHECKOUT-FIXTURE-CAPTURE-${this.sequence}`; this.captureCalls = 0; this.captured = false; },
+  awaitingApproval: false,
+  reset() { this.sequence += 1; this.orderId = `DIGITAL-CHECKOUT-FIXTURE-ORDER-${this.sequence}`; this.captureId = `DIGITAL-CHECKOUT-FIXTURE-CAPTURE-${this.sequence}`; this.captureCalls = 0; this.captured = false; this.awaitingApproval = false; },
 }));
 
 vi.mock("../../payments/paypal", () => {
@@ -52,7 +53,7 @@ vi.mock("../../payments/paypal", () => {
       return { id: paypal.orderId, status: "CREATED", amount: input.amount, payeeMerchantId: "checkout-fixture-merchant" };
     }
     async getOrder(_id: string) {
-      return { id: paypal.orderId, status: paypal.captured ? "COMPLETED" : "APPROVED", amount: { value: "20.00", currency: "USD" }, payeeMerchantId: "checkout-fixture-merchant", ...(paypal.captured ? { capture: { orderId: paypal.orderId, captureId: paypal.captureId, status: "COMPLETED", amount: { value: "20.00", currency: "USD" } } } : {}) };
+      return { id: paypal.orderId, status: paypal.captured ? "COMPLETED" : paypal.awaitingApproval ? "CREATED" : "APPROVED", amount: { value: "20.00", currency: "USD" }, payeeMerchantId: "checkout-fixture-merchant", ...(paypal.captured ? { capture: { orderId: paypal.orderId, captureId: paypal.captureId, status: "COMPLETED", amount: { value: "20.00", currency: "USD" } } } : {}) };
     }
     async captureOrder(_id: string, _requestId: string) {
       paypal.captureCalls += 1; paypal.captured = true;
@@ -606,6 +607,27 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect(plan.rows[0]?.checkout_snapshot.totals?.total).toBe(20);
     expect(plan.rows[0]?.checkout_snapshot.checkoutPlan?.lines).toHaveLength(1);
     expect(plan.rows[0]?.stock_mapping_snapshot).toHaveLength(1);
+  });
+
+  it("reads owned attempt amount and cancels only an uncaptured prepared provider order", async () => {
+    const { pool } = dbModule;
+    paypal.reset();
+    paypal.awaitingApproval = true;
+    const prepared = await prepareDigitalCheckout("legacyCustomer", { idempotencyKey: "wallet-cancel-regression-001" });
+    expect(prepared.status, prepared.text).toBe(201);
+    const id = prepared.body.attemptId;
+    const path = `/api/payments/paypal/attempts/${id}`;
+    expect((await as("legacyCustomer").get(path)).body).toMatchObject({ amount: "20.00", currency: "USD", state: "prepared" });
+    expect((await as("trackingCustomer").get(path)).status).toBe(404);
+    expect((await as("trackingCustomer").post(path + "/cancel").send({})).status).toBe(404);
+    expect((await as("legacyCustomer").post(path).send({ fundingSource: "google_pay" })).status).toBe(201);
+    expect((await as("legacyCustomer").post(path).send({})).status).toBe(409);
+    expect((await as("legacyCustomer").post(path + "/cancel").send({})).body).toMatchObject({ status: "cancelled", replayed: false });
+    expect((await as("legacyCustomer").post(path + "/cancel").send({})).body).toMatchObject({ status: "cancelled", replayed: true });
+    expect((await as("legacyCustomer").post(path + "/capture").send({})).status).toBe(409);
+    expect(paypal.captureCalls).toBe(0);
+    expect((await pool.query("SELECT state,finalized_order_id FROM digital_checkout_attempts WHERE id=$1", [id])).rows[0]).toEqual({ state: "cancelled", finalized_order_id: null });
+    paypal.reset();
   });
 
   it("routes a verified capture, webhook retry, and reconciliation to one paid order", async () => {
