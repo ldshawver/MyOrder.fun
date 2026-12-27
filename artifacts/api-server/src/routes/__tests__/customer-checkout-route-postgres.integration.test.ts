@@ -797,6 +797,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect([200,201],accepted.text).toContain(accepted.status);
     await pool.query("UPDATE inventory_balances SET quantity_on_hand=6 WHERE tenant_id=$1 AND product_id=$2",[tenantId,catalogItemId]);
     for(const alertQuote of ["delivery","missing"] as const){
+      paypal.reset();
       const prepared=await prepareDigitalCheckout("legacyCustomer",{idempotencyKey:`alert-provenance-${alertQuote}`,alertQuote});
       expect(prepared.status,prepared.text).toBe(201);
       const attemptId=prepared.body.attemptId;
