@@ -56,11 +56,11 @@ export const APPROVED_RELEASE = Object.freeze({
   }),
 });
 const APPROVED_PREDECESSOR = Object.freeze({
-  // Last successful guarded production deployment (run 52142554591).
+  // Live Compose identity verified on myorder-server before the Zappy release.
   // Preflight rechecks the actual runtime. This rollback target is application-only.
-  sha: "ad3d340fa06d713e7479bcb6a6aa05d09dde5819",
-  api: "sha256:a8a899ceb4e108f11648432ff0d1f5960138f47e7226d77dd1d441b52ccde179",
-  platform: "sha256:d5e35244c97f34f9ce1bc31081dfbc17f2eaf334faca2f249596c9daf583d694",
+  sha: "f2795d165abab2758c12b43fa72b6ba14289d2e8",
+  api: "sha256:872723ffc27bdf2f0fa7bdda6e9a80210f4ff15008c716fda4f40e1a25a88a4f",
+  platform: "sha256:2e23cac468cf2d118c205fd885a235edb5f2339cdf1fcfb660a3f64579c5c1ba",
 });
 export const PRODUCTION_BASELINE = Object.freeze({
   // Verified from the live Compose containers before preparing this release.
