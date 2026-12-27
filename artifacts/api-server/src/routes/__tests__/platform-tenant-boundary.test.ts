@@ -70,10 +70,16 @@ vi.mock("@workspace/db", () => {
     if (!condition) return true;
     if (Array.isArray(condition)) return condition.every((item) => match(row, item));
     if (condition.op === "eq") return row[condition.field.split(".")[1]!] === condition.value;
-    if (condition.op === "in") return condition.value.includes(row[condition.field.split(".")[1]!]);
+    if (condition.op === "in") {
+      if (typeof condition.field === "string") return condition.value.includes(row[condition.field.split(".")[1]!]);
+      if (condition.field.strings?.[0] === "lower(") return condition.value.includes(String(row[condition.field.values[0].split(".")[1]!]).toLowerCase());
+    }
     if (condition.op === "gte") return row[condition.field.split(".")[1]!] >= condition.value;
     if (condition.op === "lt") return row[condition.field.split(".")[1]!] < condition.value;
     if (condition.op === "and") return condition.conditions.every((item: any) => match(row, item));
+    if (condition.op === "or") return condition.conditions.some((item: any) => match(row, item));
+    if (condition.strings?.join("") === "false") return false;
+    if (condition.strings?.join("").includes("~*")) return /void|refund|comp|discount/i.test(row.action);
     return true;
   };
   const db: any = {
@@ -86,6 +92,7 @@ vi.mock("@workspace/db", () => {
         orderBy() { return builder; },
         limit(value: number) { return Promise.resolve(result().slice(0, value)); },
         innerJoin() { return builder; },
+        leftJoin() { return builder; },
         then(resolve: (rows: any[]) => unknown, reject: (error: unknown) => unknown) { return Promise.resolve(result()).then(resolve, reject); },
       };
       const result = () => {
@@ -130,6 +137,7 @@ vi.mock("drizzle-orm", () => ({
   eq: (field: string, value: unknown) => ({ op: "eq", field, value }),
   inArray: (field: string, value: unknown[]) => ({ op: "in", field, value }),
   and: (...conditions: unknown[]) => ({ op: "and", conditions }),
+  or: (...conditions: unknown[]) => ({ op: "or", conditions }),
   count: () => ({ count: true }),
   desc: (field: unknown) => field,
   gte: (field: string, value: unknown) => ({ op: "gte", field, value }),
@@ -294,6 +302,34 @@ describe("tenant report isolation", () => {
     expect(response.body.totals).toMatchObject({ revenue: 10, discrepancyTotal: 2 });
     expect(response.body.zReport.cash).toMatchObject({ sales: 10, shiftDeposit: 20, shiftDifference: 2 });
     expect(response.body.comparison).toMatchObject({ revenue: 8, cashSales: 8 });
+  });
+
+  it("keeps unrelated audit history out of financial reports and applies the exceptions cap after filtering", async () => {
+    const selectedAt = new Date("2026-03-01T18:00:00.000Z");
+    const olderAt = new Date("2026-02-28T18:00:00.000Z");
+    fixture.audits = Array.from({ length: 10_001 }, (_, id) => ({
+      id, tenantId: 1, actorId: 1, resourceType: "order", resourceId: "101",
+      createdAt: id % 2 ? olderAt : selectedAt, action: id % 2 ? "order_refund" : "staff_login",
+    }));
+    fixture.audits.push({
+      id: 10_002, tenantId: 1, actorId: 1, resourceType: "order", resourceId: "101",
+      createdAt: selectedAt, action: "order_void",
+    });
+    const server = app(reportsRouter);
+    const filters = "dateFrom=2026-03-01&dateTo=2026-03-01";
+    for (const report of ["x-report", "z-report", "pmix", "sales"]) {
+      const response = await supertest(server).get(`/api/admin/reports/summary?${filters}&report=${report}`);
+      expect(response.status, JSON.stringify(response.body)).toBe(200);
+    }
+    expect(fixture.selectCalls).not.toContain("audits");
+    const response = await supertest(server).get(`/api/admin/reports/summary?${filters}&report=exceptions`);
+    expect(response.status, JSON.stringify(response.body)).toBe(200);
+    expect(response.body.exceptions).toHaveLength(1);
+    expect(JSON.stringify(response.body)).toContain("order_void");
+    const csv = await supertest(server).get(`/api/admin/reports/export.csv?${filters}&report=exceptions`);
+    expect(csv.status).toBe(200);
+    expect(csv.text).toContain("order_void");
+    expect(csv.text).not.toContain("order_refund");
   });
 
   it("filters tax snapshots by the tenant-local day instead of UTC boundaries", async () => {
