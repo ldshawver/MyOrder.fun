@@ -73,26 +73,58 @@ export async function sendPwaPushToTenant(input: { tenantId: number | null; payl
   const query = input.tenantId == null
     ? sql`SELECT id, user_id, tenant_id, endpoint, subscription FROM pwa_push_subscriptions WHERE is_active = true`
     : sql`SELECT id, user_id, tenant_id, endpoint, subscription FROM pwa_push_subscriptions WHERE is_active = true AND tenant_id = ${input.tenantId}`;
-  const subscriptions = rowsFrom<SubscriptionRow>(await db.execute(query));
+  return sendToSubscriptions(rowsFrom<SubscriptionRow>(await db.execute(query)), input.payload);
+}
+
+// Limit the new targeted order sender to browser push services. Stored
+// endpoints originate on clients; never dereference arbitrary server URLs.
+function approvedBrowserEndpoint(row: SubscriptionRow): boolean {
+  try {
+    const endpoint = new URL(row.endpoint);
+    const host = endpoint.hostname.toLowerCase();
+    return row.subscription.endpoint === row.endpoint && endpoint.protocol === "https:" &&
+      !endpoint.port && !endpoint.username && !endpoint.password &&
+      (host === "fcm.googleapis.com" || host === "updates.push.services.mozilla.com" ||
+       host === "push.services.mozilla.com" || host === "web.push.apple.com" ||
+       host.endsWith(".push.apple.com") || host.endsWith(".notify.windows.com"));
+  } catch { return false; }
+}
+
+/** Exact tenant + staff recipient only; never tenant-wide order alerts. */
+export async function sendPwaPushToUser(input: { tenantId: number; userId: number; payload: PwaPushPayload }) {
+  if (process.env.PUSH_ENABLED !== "true" || !configureWebPush()) {
+    return { attempted: 0, sent: 0, failed: 0, skipped: true };
+  }
+  // The authenticated subscribe route maintains this table. Avoid DDL while
+  // the claim worker holds the order/shift locks; a missing table fails closed.
+  const subscriptions = rowsFrom<SubscriptionRow>(await db.execute(sql`
+    SELECT id, user_id, tenant_id, endpoint, subscription FROM pwa_push_subscriptions
+    WHERE is_active=true AND tenant_id=${input.tenantId} AND user_id=${input.userId}`));
+  return sendToSubscriptions(subscriptions.filter(approvedBrowserEndpoint), input.payload, true);
+}
+
+async function sendToSubscriptions(subscriptions: SubscriptionRow[], notification: PwaPushPayload, claimAlert = false) {
   let sent = 0;
   let failed = 0;
-  const payload = JSON.stringify({ badge: "/lc-icon.png", ...input.payload });
+  const payload = JSON.stringify({ badge: "/lc-icon.png", ...notification });
 
-  for (const row of subscriptions) {
+  const send = async (row: SubscriptionRow) => {
     const endpointHash = pushEndpointHash(row.endpoint);
     try {
-      await webpush.sendNotification(row.subscription, payload);
+      await webpush.sendNotification(row.subscription, payload, claimAlert ? { timeout: 8_000, TTL: 120 } : { timeout: 8_000 });
       sent += 1;
-      logger.info({ event: "pwa_push_sent", subscriptionId: row.id, userId: row.user_id, tenantId: row.tenant_id, endpointHash, type: input.payload.type }, "PWA push sent");
+      logger.info({ event: "pwa_push_sent", subscriptionId: row.id, userId: row.user_id, tenantId: row.tenant_id, endpointHash, type: notification.type }, "PWA push sent");
     } catch (err) {
       failed += 1;
       const statusCode = (err as { statusCode?: number }).statusCode;
-      logger.warn({ event: "pwa_push_failed", subscriptionId: row.id, userId: row.user_id, tenantId: row.tenant_id, endpointHash, statusCode, type: input.payload.type }, "PWA push failed");
+      logger.warn({ event: "pwa_push_failed", subscriptionId: row.id, userId: row.user_id, tenantId: row.tenant_id, endpointHash, statusCode, type: notification.type }, "PWA push failed");
       if (statusCode === 404 || statusCode === 410) {
         await db.execute(sql`UPDATE pwa_push_subscriptions SET is_active = false, updated_at = now() WHERE id = ${row.id}`);
       }
     }
-  }
+  };
+  if (claimAlert) await Promise.all(subscriptions.map(send));
+  else for (const row of subscriptions) await send(row);
 
   return { attempted: subscriptions.length, sent, failed, skipped: false };
 }

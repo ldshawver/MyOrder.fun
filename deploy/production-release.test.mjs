@@ -1022,6 +1022,18 @@ test("production Compose is pinned to the production database, release images, v
     missing.services.api.environment[name] = "";
     assert.throws(() => assertProductionConfig(missing), /order light/);
   }
+  const configuredMessaging = structuredClone(expectedConfig);
+  Object.assign(configuredMessaging.services.api.environment, {
+    ORDER_NOTIFICATION_WORKER_ENABLED: "1", PUSH_ENABLED: "true", SMS_ENABLED: "true",
+    VAPID_PUBLIC_KEY: "synthetic-public", VAPID_PRIVATE_KEY: "synthetic-private",
+    TWILIO_ACCOUNT_SID: "synthetic-account", TWILIO_AUTH_TOKEN: "synthetic-token", TWILIO_PHONE_NUMBER: "+15550001111",
+  });
+  assert.equal(assertProductionConfig(configuredMessaging), true);
+  for (const name of ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_PHONE_NUMBER"]) {
+    const missing = structuredClone(configuredMessaging);
+    missing.services.api.environment[name] = "";
+    assert.throws(() => assertProductionConfig(missing), /CSR .* configuration/);
+  }
   const unapprovedTuyaHost = structuredClone(configuredOrderLight);
   unapprovedTuyaHost.services.api.environment.TUYA_API_BASE_URL = "https://example.test/";
   assert.throws(() => assertProductionConfig(unapprovedTuyaHost), /not approved/);
