@@ -1,3 +1,4 @@
+import { BackToSpeedOrder } from "@/components/speed-order-navigation";
 import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { Component, type ErrorInfo, type ReactNode, useState, useEffect, useCallback } from "react";
 import { useGetCurrentUser, type Order, type OrderItem } from "@workspace/api-client-react";
@@ -1768,9 +1769,12 @@ function CustomerServiceRepQueueContent() {
             Start shift, manage inventory, track cash bank &amp; orders
           </p>
         </div>
-        <Button variant="ghost" size="icon" className="h-9 w-9 rounded-xl" onClick={refresh} title="Refresh">
-          <RefreshCw size={16} />
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <BackToSpeedOrder />
+          <Button variant="ghost" size="icon" className="h-9 w-9 rounded-xl" onClick={refresh} title="Refresh">
+            <RefreshCw size={16} />
+          </Button>
+        </div>
       </div>
 
       {/* Task #12: realtime CSR alert banner — CSR roles only */}
