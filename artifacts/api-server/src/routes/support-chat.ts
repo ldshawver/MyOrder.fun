@@ -97,6 +97,49 @@ async function transcript(threadId: string) {
   return rows.reverse();
 }
 
+// The Concierge and embedded cart share one customer conversation. Legacy
+// general/checkout threads remain distinct, readable and resumable; do not
+// rewrite or combine transcripts (which could change order of CSR ownership).
+function sharedCustomerScope(tenantId: number, customerId: number) {
+  return and(eq(supportThreads.tenantId, tenantId), eq(supportThreads.customerId, customerId),
+    or(eq(supportThreads.contextKey, "general"), eq(supportThreads.contextKey, "checkout")));
+}
+
+const sharedQuery = z.strictObject({ threadId: threadIdSchema.optional() });
+
+router.get(prefix + "/customer/shared", async (req, res) => {
+  const input = sharedQuery.safeParse(req.query);
+  if (!input.success) { res.status(400).json({ error: "Invalid chat history request" }); return; }
+  const scope = sharedCustomerScope(req.authorizedTenantId!, req.dbUser!.id);
+  const history = await db.select().from(supportThreads).where(scope)
+    .orderBy(desc(ne(supportThreads.state, "closed")), desc(supportThreads.updatedAt), desc(supportThreads.id)).limit(50);
+  const [selected] = input.data.threadId ? await db.select().from(supportThreads)
+    .where(and(scope, eq(supportThreads.id, input.data.threadId))).limit(1) : history;
+  if (input.data.threadId && !selected) { res.status(404).json({ error: "Chat unavailable" }); return; }
+  res.json({ thread: selected ? chatView(selected) : null, messages: selected ? await transcript(selected.id) : [],
+    history: history.map(thread => chatView(thread)) });
+});
+
+router.post(prefix + "/customer/shared", writeLimiter, async (req, res) => {
+  if (!empty.safeParse(req.body).success) { res.status(400).json({ error: "Invalid chat context" }); return; }
+  const tenantId = req.authorizedTenantId!;
+  const customerId = req.dbUser!.id;
+  const scope = sharedCustomerScope(tenantId, customerId);
+  const thread = await db.transaction(async tx => {
+    // Serialize first-message activation across both surfaces/tabs.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`zappy-customer-shared:${tenantId}:${customerId}`}, 0))`);
+    const active = () => tx.select().from(supportThreads)
+      .where(and(scope, ne(supportThreads.state, "closed")))
+      .orderBy(desc(supportThreads.updatedAt), desc(supportThreads.id)).limit(1);
+    const [existing] = await active();
+    if (existing) return existing;
+    await tx.insert(supportThreads).values({ tenantId, customerId, subject: "general", contextKey: "general" }).onConflictDoNothing();
+    return (await active())[0];
+  });
+  if (!thread) { res.status(409).json({ error: "Chat changed. Refresh and try again." }); return; }
+  res.json({ thread: chatView(thread) });
+});
+
 router.get(prefix + "/customer", async (req, res) => {
   const input = contextSchema.safeParse(req.query);
   if (!input.success) { res.status(400).json({ error: "Invalid chat context" }); return; }

@@ -185,6 +185,56 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
     }
     expect((await sending).body.messages.map((entry: { sender: string }) => entry.sender)).toEqual(["customer"]);
   });
+  it("shares Concierge/cart activation and history without exposing or creating another customer's chat", async () => {
+    const { db, supportThreads, pool } = database!;
+    const owner = actors.get("otherCustomer")!;
+    const providerCalls = provider.mock.calls.length;
+    const streamCalls = stream.mock.calls.length;
+    const threadCount = () => pool.query("SELECT count(*)::int AS count FROM support_threads WHERE tenant_id=$1 AND customer_id=$2", [tenantIds[0], owner.id]);
+    await http.get(api + "/customer/shared").expect(401);
+    await get("pending", "/customer/shared").expect(403);
+    expect((await get("otherCustomer", "/customer/shared").expect(200)).body).toEqual({ thread: null, messages: [], history: [] });
+    expect((await threadCount()).rows[0].count).toBe(0);
+    expect(provider.mock.calls.length).toBe(providerCalls);
+    expect(stream.mock.calls.length).toBe(streamCalls);
+    await post("otherCustomer", "/customer/shared").send({ customerId: actors.get("customer")!.id }).expect(400);
+    // Simulate first message from both surfaces/tabs. The server serializes
+    // activation and never invokes the model from the ensure call.
+    const first = await Promise.all([
+      post("otherCustomer", "/customer/shared").send({}).expect(200),
+      post("otherCustomer", "/customer/shared").send({}).expect(200),
+    ]);
+    const thread = first[0].body.thread;
+    expect(first[1].body.thread.id).toBe(thread.id);
+    expect((await threadCount()).rows[0].count).toBe(1);
+    expect(stream.mock.calls.length).toBe(streamCalls);
+    stream.mockImplementationOnce(async function* () { yield "Shared response."; });
+    await post("otherCustomer", `/customer/${thread.id}/messages/stream`).send({requestId:randomUUID(),body:"Hello from Concierge"}).expect(200);
+    const cart = (await get("otherCustomer", "/customer/shared").expect(200)).body;
+    expect(cart.thread.id).toBe(thread.id);
+    expect(cart.messages.map((message: { body: string }) => message.body)).toEqual(["Hello from Concierge", "Shared response."]);
+    expect(stream.mock.calls.length).toBe(streamCalls + 1);
+    await get("customer", `/customer/shared?threadId=${thread.id}`).expect(404);
+    await get("otherCsr", `/customer/shared?threadId=${thread.id}`).expect(404);
+    expect((await get("customer", "/customer/shared").expect(200)).body.history.every((entry: { id: string }) => entry.id !== thread.id)).toBe(true);
+
+    // An older checkout-specific thread is not silently discarded or merged.
+    await db.update(supportThreads).set({ state: "closed" }).where(eq(supportThreads.id, thread.id));
+    const legacy = (await post("otherCustomer", "/customer").send({subject:"checkout"}).expect(200)).body.thread;
+    stream.mockImplementationOnce(async function* () { yield "Checkout help."; });
+    await post("otherCustomer", `/customer/${legacy.id}/messages/stream`).send({requestId:randomUUID(),body:"My older checkout question"}).expect(200);
+    const shared = (await get("otherCustomer", "/customer/shared").expect(200)).body;
+    expect(shared.thread.id).toBe(legacy.id);
+    expect(shared.history.map((entry: {id:string}) => entry.id)).toEqual([legacy.id, thread.id]);
+    expect((await post("otherCustomer", "/customer/shared").send({}).expect(200)).body.thread.id).toBe(legacy.id);
+    const history = (await get("otherCustomer", `/customer/shared?threadId=${thread.id}`).expect(200)).body;
+    expect(history.thread.state).toBe("closed");
+    expect(history.messages.map((message: {body:string}) => message.body)).toEqual(["Hello from Concierge", "Shared response."]);
+    await post("otherCustomer", `/customer/${legacy.id}/handoff`).send({}).expect(200);
+    expect((await get("otherCustomer", "/customer/shared").expect(200)).body.thread.state).toBe("queued");
+    expect((await threadCount()).rows[0].count).toBe(2);
+  });
+
   it("queues one deduplicated alert cycle per genuine return-to-Zappy then CSR handoff", async () => {
     const { db, supportThreads, pool } = database!;
     await db.update(supportThreads).set({ state: "closed" }).where(and(eq(supportThreads.tenantId, tenantIds[0]), eq(supportThreads.customerId, actors.get("customer")!.id)));
