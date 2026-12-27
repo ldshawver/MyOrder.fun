@@ -216,7 +216,7 @@ const DEFAULTS: AdminSettings = {
   customerDisclaimerVersion: 1,
 };
 
-export default function AdminSettingsPage() {
+export default function AdminSettingsPage({ showCrawlerSettings = false }: { showCrawlerSettings?: boolean }) {
   const { getToken } = useAuth();
   const [settings, setSettings] = useState<AdminSettings>(DEFAULTS);
   const [loading, setLoading] = useState(true);
@@ -648,6 +648,7 @@ export default function AdminSettingsPage() {
 
       <a href="/admin/settings/holiday-decorations" className="mr-4 text-sm font-semibold text-primary underline">Holiday Decorations</a>
       <a href="/admin/settings/store-closures" className="text-sm font-semibold text-primary underline">Store Closures</a>
+      {showCrawlerSettings && <a href="/admin/settings/crawler-visibility" className="ml-4 text-sm font-semibold text-primary underline">Crawler Policy</a>}
       <Tabs defaultValue="business">
         <TabsList className="rounded-xl bg-muted/30 border border-border/40 mb-2 flex flex-wrap h-auto justify-start">
           <TabsTrigger value="business" className="rounded-lg text-xs">Business</TabsTrigger>

@@ -18,7 +18,7 @@ import NdaModal from "@/components/nda-modal";
 import SessionWatermark from "@/components/session-watermark";
 import Layout from "@/components/layout";
 import { normalizeNotificationRole } from "@/hooks/usePushNotifications";
-import { canAccessStaffRoute, normalizeApplicationRole } from "@/lib/routingPolicy";
+import { canAccessStaffRoute, normalizeApplicationRole, canAccessCrawlerSettings } from "@/lib/routingPolicy";
 import { getAccountApprovalScreenStatus } from "@/lib/accountApprovalError";
 import ProfileCompletion from "@/components/ProfileCompletion";
 
@@ -67,10 +67,9 @@ import AdminFeedback from "@/pages/admin/feedback";
 import AdminConciergeSettings from "@/pages/admin/concierge-settings";
 import AdminCredits from "@/pages/admin/credits";
 import AdminReports from "@/pages/admin/reports";
-import AdminWebEditor from "@/pages/admin/web-editor";
 import AdminVisualEditor from "@/pages/admin/visual-editor";
 import AdminRolesPermissions from "@/pages/admin/roles-permissions";
-import { GlobalCrawlerVisibility, TenantCrawlerVisibility } from "@/pages/crawler-visibility";
+import { CrawlerSettingsPage } from "@/pages/crawler-visibility";
 
 const clerkPubKey = import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
 const isClerkDevelopmentInstance = clerkPubKey?.startsWith("pk_test_");
@@ -570,6 +569,10 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
           {isStaff && <Route path="/staff/speed-order">{() => protect(<SpeedOrder />)}</Route>}
           {isStaff && <Route path="/staff">{() => protect(<StaffQueue />)}</Route>}
 
+          {canAccessCrawlerSettings(user.role) &&
+            <Route path="/admin/settings/crawler-visibility">{() => protect(<CrawlerSettingsPage globalAdmin={appRole === "global_admin"} tenantId={user.tenantId} />)}</Route>}
+          {appRole === "global_admin" &&
+            <Route path="/global-admin/crawler-visibility"><Redirect to="/admin/settings/crawler-visibility" /></Route>}
           {appRole === "global_admin" && (
             <>
               <Route path="/global-admin" component={GlobalAdmin} />
@@ -577,14 +580,11 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
               <Route path="/global-admin/tenants" component={GlobalAdminTenants} />
               <Route path="/global-admin/audit" component={GlobalAdminAudit} />
               <Route path="/global-admin/integrations" component={GlobalAdminIntegrations} />
-              <Route path="/global-admin/crawler-visibility" component={GlobalCrawlerVisibility} />
             </>
           )}
 
           {isStaff && <Route path="/admin/inventory">{() => protect(<AdminInventory />)}</Route>}
           {isStaff && <Route path="/admin/catalogue-products">{() => protect(<AdminCatalogueProducts />)}</Route>}
-          {["global_admin", "admin", "tenant_admin"].includes(user.role?.trim().toLowerCase().replace(/[\s-]+/g, "_") ?? "") &&
-            <Route path="/admin/settings/crawler-visibility">{() => protect(<TenantCrawlerVisibility />)}</Route>}
 
           {["global_admin", "admin", "supervisor"].includes(appRole) &&
             <Route path="/admin/settings/holiday-decorations">{() => protect(<HolidaySettings />)}</Route>}
@@ -598,7 +598,7 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
               <Route path="/admin/roles-permissions">{() => protect(<AdminRolesPermissions />)}</Route>
               <Route path="/admin/mfa" component={MfaSetup} />
               <Route path="/admin/import" component={AdminImport} />
-              <Route path="/admin/settings">{() => protect(<AdminSettingsPage />)}</Route>
+              <Route path="/admin/settings">{() => protect(<AdminSettingsPage showCrawlerSettings={canAccessCrawlerSettings(user.role)} />)}</Route>
               <Route path="/admin/order-notifications">{() => protect(<OrderNotifications />)}</Route>
               <Route path="/admin/edit-catalog" component={AdminEditCatalog} />
               <Route path="/admin/receipts">{() => protect(<AdminReceipts />)}</Route>
@@ -606,7 +606,6 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
               <Route path="/admin/feedback" component={AdminFeedback} />
               <Route path="/admin/credits" component={AdminCredits} />
               <Route path="/admin/reports">{() => protect(<AdminReports />)}</Route>
-              <Route path="/admin/web-editor" component={AdminWebEditor} />
 
               {canUseVisualEditor(user.role) && (
                 <>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_GLOBAL_CRAWLER_SETTINGS, DEFAULT_TENANT_CRAWLER_SETTINGS, resolveCrawlerPolicy, tenantCrawlerSettings } from "../crawlerPolicy";
+import { DEFAULT_GLOBAL_CRAWLER_SETTINGS, DEFAULT_TENANT_CRAWLER_SETTINGS, resolveCrawlerPolicy, crawlerPolicyPermissionCeiling, tenantCrawlerSettings } from "../crawlerPolicy";
 
 describe("crawler visibility policy", () => {
   it("fails closed for missing settings, non-production, and private routes", () => {
@@ -20,6 +20,16 @@ describe("crawler visibility policy", () => {
     const tenant = { ...DEFAULT_TENANT_CRAWLER_SETTINGS, searchIndexingEnabled: true, searchFollowingEnabled: true, imageIndexingEnabled: true, searchPreviewsEnabled: true, publicSitemapEnabled: true };
     expect(resolveCrawlerPolicy({ isPublicStorefront: true, environment: "production", settingsAvailable: true, global: globallyAllowed, tenant }).searchIndexingEnabled).toBe(true);
     expect(resolveCrawlerPolicy({ isPublicStorefront: true, environment: "production", settingsAvailable: true, global: { ...globallyAllowed, searchIndexingEnabled: false }, tenant }).searchIndexingEnabled).toBe(false);
+  });
+
+  it("exposes an opt-in ceiling separately from actual tenant policy without changing precedence", () => {
+    const global = { ...DEFAULT_GLOBAL_CRAWLER_SETTINGS, searchIndexingEnabled: true, imageIndexingEnabled: true, deindexingEnabled: false };
+    const input = { isPublicStorefront: true, environment: "production", settingsAvailable: true, global };
+    expect(resolveCrawlerPolicy(input).searchIndexingEnabled).toBe(false);
+    expect(crawlerPolicyPermissionCeiling(input)).toMatchObject({ searchIndexingEnabled: true, imageIndexingEnabled: true, aiTrainingCrawlingEnabled: false });
+    expect(crawlerPolicyPermissionCeiling({ ...input, settingsAvailable: false })).toEqual(DEFAULT_TENANT_CRAWLER_SETTINGS);
+    expect(crawlerPolicyPermissionCeiling({ ...input, global: { ...global, fullCrawlerRestrictionEnabled: true } })).toEqual(DEFAULT_TENANT_CRAWLER_SETTINGS);
+    expect(crawlerPolicyPermissionCeiling({ ...input, environment: "staging" })).toEqual(DEFAULT_TENANT_CRAWLER_SETTINGS);
   });
 
   it("normalizes untrusted tenant envelopes to secure defaults", () => {

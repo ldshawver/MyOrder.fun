@@ -32,7 +32,6 @@ import {
   Store,
   Wifi,
   Zap,
-  Palette,
   PanelsTopLeft,
   PlugZap,
 } from "lucide-react";
@@ -40,7 +39,7 @@ import { normalizeNotificationRole, usePushNotifications } from "@/hooks/usePush
 import { FloatingFeedbackButton } from "@/components/FloatingFeedbackButton";
 import { useListNotifications, getListNotificationsQueryKey } from "@workspace/api-client-react";
 import { shouldShowGeneralQueueBanner } from "@/lib/queueVisibility";
-import { canAccessStaffRoute } from "@/lib/routingPolicy";
+import { canAccessStaffRoute, canAccessCrawlerSettings } from "@/lib/routingPolicy";
 import { speedOrderEntry, useSpeedOrderEntry, useOrderAttention } from "@/components/speed-order-navigation";
 import { isRegisterRoute, isShiftControlledCsr, useRegisterMode } from "@/components/register-mode";
 
@@ -195,6 +194,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
             { href: "/admin/settings/store-closures", label: "Store Closures", icon: Settings, roles: ["global_admin", "admin", "supervisor"] },
             { href: "/admin/receipts", label: "Receipts & Printers", icon: ReceiptText, roles: ["global_admin", "admin"] },
             { href: "/admin/order-notifications", label: "New Order Alerts", icon: Settings, roles: ["global_admin", "admin"] },
+            ...(canAccessCrawlerSettings(user.role) && userRole !== "global_admin" ? [{ href: "/admin/settings/crawler-visibility", label: "Crawler Policy", icon: ShieldAlert, roles: ["admin"] }] : []),
           ],
         },
         {
@@ -226,9 +226,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
         { href: "/admin/roles-permissions", label: "Roles & Permissions", icon: UserCheck, roles: ["global_admin", "admin"] },
         { href: "/global-admin", label: "Emergency Kill Switch", icon: Zap, roles: ["global_admin", "admin"] },
         { href: "/global-admin/integrations", label: "Platform Integrations", icon: PlugZap, roles: ["global_admin"] },
-            { href: "/global-admin/crawler-visibility", label: "Crawler Policy", icon: ShieldAlert, roles: ["global_admin"] },
         { href: "/admin/feedback", label: "Feedback", icon: MessageSquare, roles: ["global_admin", "admin", "supervisor"] },
-        { href: "/admin/web-editor", label: "Web Editor", icon: Palette, roles: ["global_admin", "admin"] },
         {
           href: "/admin/settings",
           label: "Admin Settings",
@@ -238,6 +236,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
             { href: "/admin/receipts", label: "Receipts & Printers", icon: ReceiptText, roles: ["global_admin"] },
             { href: "/admin/import", label: "Import Menu", icon: Upload, roles: ["global_admin"] },
             { href: "/admin/credits", label: "Customer Credit", icon: BadgeDollarSign, roles: ["global_admin"] },
+            { href: "/admin/settings/crawler-visibility", label: "Crawler Policy", icon: ShieldAlert, roles: ["global_admin"] },
             { href: "/admin/roles-permissions", label: "Roles & Permissions", icon: ShieldAlert, roles: ["global_admin"] },
           ],
         },
