@@ -1,6 +1,6 @@
 import { Router, type IRouter, type Request } from "express";
 import { z } from "zod";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { requireAuth, loadDbUser, requireDbUser, requireApproved, writeAuditLog } from "../lib/auth";
 import { hasPermission } from "../lib/roles";
 import { createBusinessSettingsPatchSchema } from "../config/configSchemas";
@@ -84,12 +84,16 @@ router.get("/settings/crawler-visibility", async (req, res): Promise<void> => {
   if (!tenantId) return void res.status(403).json({ error: "Tenant-scoped crawler settings require an assigned tenant" });
   if (!(await hasPermission(req.dbUser, "settings.view", tenantId))) return void res.status(403).json({ error: "Forbidden: missing permission", permission: "settings.view" });
   const { auditLogsTable, db, tenantsTable } = await import("@workspace/db");
-  const { getTenantCrawlerPolicy, tenantCrawlerSettings } = await import("../lib/crawlerPolicy");
-  const effective = await getTenantCrawlerPolicy(tenantId);
+  const { getGlobalCrawlerSettings, resolveCrawlerPolicy, crawlerPolicyPermissionCeiling, tenantCrawlerSettings } = await import("../lib/crawlerPolicy");
+  const global = await getGlobalCrawlerSettings();
   const [tenant] = await db.select({ settings: tenantsTable.settings }).from(tenantsTable).where(eq(tenantsTable.id, tenantId)).limit(1);
+  const tenantPolicy = tenantCrawlerSettings(tenant?.settings);
+  const policyInput = { isPublicStorefront: true, settingsAvailable: global.available && !!tenant, global: global.settings };
+  const effective = resolveCrawlerPolicy({ ...policyInput, tenant: tenantPolicy });
+  const permissionCeiling = crawlerPolicyPermissionCeiling(policyInput);
   const [lastModified] = await db.select({ actorEmail: auditLogsTable.actorEmail, actorId: auditLogsTable.actorId, createdAt: auditLogsTable.createdAt })
-    .from(auditLogsTable).where(eq(auditLogsTable.resourceType, "tenant_crawler_settings")).orderBy(desc(auditLogsTable.createdAt)).limit(1);
-  res.json({ tenant: tenantCrawlerSettings(tenant?.settings), effective, lastModified: lastModified ?? null });
+    .from(auditLogsTable).where(and(eq(auditLogsTable.resourceType, "tenant_crawler_settings"), eq(auditLogsTable.tenantId, tenantId))).orderBy(desc(auditLogsTable.createdAt)).limit(1);
+  res.json({ tenant: tenantPolicy, effective, permissionCeiling, lastModified: lastModified ?? null });
 });
 
 router.patch("/settings/crawler-visibility", async (req, res): Promise<void> => {
