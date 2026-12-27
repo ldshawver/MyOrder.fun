@@ -10,12 +10,12 @@ describe("Zappy campaign validation",()=>{
     expect(containsProhibitedConciergeLanguage(DEFAULT_CONCIERGE_STEPS)).toBe(false);
   });
   it("restricts intro to finite repetitions and announcement to a dated window",()=>{
-    const base={requestId:"1a70842d-f8ba-4d6f-8270-efdf1b0d85f6",kind:"intro",startsLocal:"2026-12-28T09:30",endsLocal:null,repeatCount:1};
+    const base={requestId:"1a70842d-f8ba-4d6f-8270-efdf1b0d85f6",kind:"intro",startsLocal:"2026-12-28T09:30",endsLocal:null,repeatCount:1,introDraft:DEFAULT_CONCIERGE_STEPS};
     expect(campaignInputSchema.safeParse(base).success).toBe(true);
     expect(campaignInputSchema.safeParse({...base,repeatCount:null}).success).toBe(false);
     expect(campaignInputSchema.safeParse({...base,repeatCount:4}).success).toBe(false);
-    expect(campaignInputSchema.safeParse({...base,kind:"announcement",repeatCount:null,announcement:DEFAULT_CONCIERGE_STEPS[0]}).success).toBe(false);
-    expect(campaignInputSchema.safeParse({...base,kind:"announcement",endsLocal:"2026-12-30T09:30",repeatCount:null,announcement:DEFAULT_CONCIERGE_STEPS[0]}).success).toBe(true);
+    expect(campaignInputSchema.safeParse({...base,kind:"announcement",introDraft:undefined,repeatCount:null,announcement:DEFAULT_CONCIERGE_STEPS[0]}).success).toBe(false);
+    expect(campaignInputSchema.safeParse({...base,kind:"announcement",introDraft:undefined,endsLocal:"2026-12-30T09:30",repeatCount:null,announcement:DEFAULT_CONCIERGE_STEPS[0]}).success).toBe(true);
   });
   it("uses tenant timezone, rejects impossible calendar and DST gap/fold",()=>{
     expect(resolveCampaignLocalTime("2026-12-28T09:30","America/Los_Angeles")?.toISOString()).toBe("2026-12-28T17:30:00.000Z");

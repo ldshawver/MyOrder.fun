@@ -376,6 +376,7 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
     return () => { cancelled = true; };
   }, [authTokenReady, getToken, setBranding, user]);
 
+  const [disclaimerFor, setDisclaimerFor] = useState<string | null>(null);
   const [disclaimer, setDisclaimer] = useState<{ text: string; version: number; required: boolean } | null>(null);
   const [disclaimerLoading, setDisclaimerLoading] = useState(false);
   const [disclaimerAccepting, setDisclaimerAccepting] = useState(false);
@@ -404,6 +405,7 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
 
   useEffect(() => {
     let cancelled = false;
+    setDisclaimerFor(null);
     if (!user || normalizeAppRole(user.role) !== "user") {
       setDisclaimer(null);
       return;
@@ -416,11 +418,11 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
         if (!res.ok) throw new Error((await res.json().catch(() => null))?.error ?? "Failed to load disclaimer");
         return res.json() as Promise<{ text: string; version: number; required: boolean }>;
       })
-      .then((data) => { if (!cancelled) setDisclaimer(data.required ? data : null); })
+      .then((data) => { if (!cancelled) { setDisclaimer(data.required ? data : null);setDisclaimerFor(`${user.id}:${sessionId??""}`); } })
       .catch((err) => { if (!cancelled) setDisclaimerError(err instanceof Error ? err.message : "Failed to load disclaimer"); })
       .finally(() => { if (!cancelled) setDisclaimerLoading(false); });
     return () => { cancelled = true; };
-  }, [getToken, user]);
+  }, [getToken, user, sessionId]);
 
   async function acceptDisclaimer() {
     if (!disclaimer) return;
@@ -540,7 +542,7 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
   return (
     <>
       {disclaimer && <NdaModal userEmail={user.email} text={disclaimer.text} version={disclaimer.version} accepting={disclaimerAccepting} error={disclaimerError} onAccept={acceptDisclaimer} />}
-      {!disclaimer && !disclaimerError && sessionId && user.tenantId && <ZappyLoginCampaign key={`${sessionId}:${user.id}:${user.tenantId}`} scope={`${sessionId}:${user.id}:${user.tenantId}`} />}
+      {!disclaimer && !disclaimerError && (appRole !== "user" || disclaimerFor === `${user.id}:${sessionId??""}`) && sessionId && user.tenantId && <ZappyLoginCampaign key={`${sessionId}:${user.id}:${user.tenantId}`} scope={`${sessionId}:${user.id}:${user.tenantId}`} />}
       <SessionWatermark email={user.email} />
       <RegisterOrderAttention key={attentionScope} scope={attentionScope}>
       <RegisterModeProvider user={user} sessionId={sessionId} clerkUserId={clerkUser?.id} orgId={orgId} getToken={getToken} activation={registerActivation}>

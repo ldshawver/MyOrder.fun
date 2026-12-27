@@ -66,13 +66,16 @@ router.post("/admin/zappy-campaigns", ...admin, async (req,res) => {
   try {
     const tenantId=req.authorizedTenantId!;
     const zone=await timezone(tenantId);
-    const {requestId,kind,startsLocal,endsLocal,repeatCount,announcement}=parsed.data;
+    const {requestId,kind,startsLocal,endsLocal,repeatCount,announcement,introDraft}=parsed.data;
     const startsAt=resolveCampaignLocalTime(startsLocal,zone);
     const endsAt=endsLocal?resolveCampaignLocalTime(endsLocal,zone):null;
     if(!startsAt || (endsLocal && !endsAt) || (endsAt && endsAt<=startsAt) || (endsAt && endsAt<=new Date())) {
       res.status(400).json({error:`Choose a valid, unambiguous schedule in ${zone}; end must follow start and still be upcoming.`});return;
     }
     const steps = kind==="intro"?parseSteps((await getOrCreateSettings({tenantId})).conciergeIntroSteps):[announcement!];
+    if(kind==="intro" && JSON.stringify(steps)!==JSON.stringify(introDraft)) {
+      res.status(409).json({error:"The saved intro changed. Reload and review the draft before scheduling."});return;
+    }
     if(containsProhibitedConciergeLanguage(steps)) {res.status(400).json({error:"Campaign contains unsafe or prohibited marketplace language."});return;}
     const campaign=await createCampaign({campaignId:requestId,tenantId,actorId:req.dbUser!.id,kind,steps,startsAt,endsAt,repeatCount});
     if(!campaign) {res.status(409).json({error:"Campaign request already exists with different content. Refresh and review scheduled campaigns."});return;}
