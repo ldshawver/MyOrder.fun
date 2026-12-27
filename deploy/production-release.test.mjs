@@ -32,6 +32,11 @@ import {
   campaignMigrationSchemaSql,
   releaseRepresentativeCountsSql,
   assertLegacySmsRollbackBoundary,
+  assertPaymentReleaseNotificationContinuity,
+  assertNoPaymentReleaseMigration,
+  loadDigitalCheckoutDowngradeGuard,
+  verifyDigitalCheckoutDowngradeBeforeRestart,
+  DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256,
   assertCsrNotificationConfig,
   verifyCsrSmsProviderReadiness,
   assertProductionConfig,
@@ -1959,4 +1964,64 @@ test("isolated database restore waits for final TCP SQL readiness, never tempora
   assert.throws(()=>waitForIsolatedRecoveryPostgres("recovery-test",{
     attempts:2,sleep:()=>{},spawn:()=>({status:0,stdout:"temporary-server"})
   }),/final TCP listener did not become ready/);
+});
+
+
+test("reviewed checkout payment release permits only complete no-migration lineage",()=>{
+  assert.equal(assertNoPaymentReleaseMigration("applied"),true);
+  for (const unexpected of ["pending","unknown",undefined])
+    assert.throws(()=>assertNoPaymentReleaseMigration(unexpected),/exact 74-row ledger; no migrations permitted/);
+});
+
+test("payment rollback and forward runtime preserve exact active CSR channels and Tuya identity",()=>{
+  const keys=createECDH("prime256v1");keys.generateKeys();
+  const env={...syntheticSmsConfig, PUSH_ENABLED:"true",
+    VAPID_PUBLIC_KEY:keys.getPublicKey().toString("base64url"),
+    VAPID_PRIVATE_KEY:Buffer.from(keys.getPrivateKey().toString("hex").padStart(64,"0"),"hex").toString("base64url"),
+    VAPID_SUBJECT:"mailto:support@myorder.fun", TUYA_TENANT_ID:"10", TUYA_CLIENT_ID:"test",TUYA_CLIENT_SECRET:"test",
+    TUYA_API_BASE_URL:"https://openapi.tuyaus.com/",TUYA_DEVICE_ID:"synthetic-device"};
+  assert.equal(assertPaymentReleaseNotificationContinuity(env,structuredClone(env)),true);
+  assert.throws(()=>assertPaymentReleaseNotificationContinuity({...env,SMS_ENABLED:"false"},env),/requires active CSR/);
+  assert.throws(()=>assertPaymentReleaseNotificationContinuity(env,{...env,TUYA_DEVICE_ID:"other"}),/notification configuration differs/);
+  assert.throws(()=>assertPaymentReleaseNotificationContinuity(env,{...env,TWILIO_AUTH_TOKEN:"c".repeat(32)}),/notification configuration differs/);
+});
+
+test("downgrade guard checks exact source and refuses missing/tampered/symlink scripts",()=>{
+  const root=path.resolve(".");
+  const source=loadDigitalCheckoutDowngradeGuard(root);
+  assert.equal(createHash("sha256").update(source).digest("hex"),DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256);
+  const temp=mkdtempSync(path.join(tmpdir(),"reviewed-downgrade-"));
+  try {
+    mkdirSync(path.join(temp,"scripts/release"),{recursive:true});
+    const filename=path.join(temp,"scripts/release/assert-digital-checkout-downgrade-safe.sql");
+    assert.throws(()=>loadDigitalCheckoutDowngradeGuard(temp));
+    writeFileSync(filename,"SELECT 1;");
+    assert.throws(()=>loadDigitalCheckoutDowngradeGuard(temp),/checksum mismatch/);
+    rmSync(filename);symlinkSync(path.join(root,"scripts/release/assert-digital-checkout-downgrade-safe.sql"),filename);
+    assert.throws(()=>loadDigitalCheckoutDowngradeGuard(temp),/symlink/);
+  } finally {rmSync(temp,{recursive:true,force:true});}
+});
+
+test("downgrade executes only after writer quiescence, exact SQL, and fails closed without raw rows",()=>{
+  const compose={args:["compose","--project-name","deploy"],releaseRoot:path.resolve("."),
+    config:{services:{db:{environment:{POSTGRES_USER:"alavont_user"}}}}};
+  const baseline=new Map();
+  const calls=[];
+  const verifyInventory=actual=>{assert.equal(actual,compose);calls.push("inventory");return baseline;};
+  const verifyStopped=(actual,inventory)=>{assert.equal(actual,compose);assert.equal(inventory,baseline);calls.push("stopped");};
+  const spawn=(command,args,options)=>{
+    assert.equal(command,"docker");
+    assert.deepEqual(args,["compose","--project-name","deploy","exec","-T","db","psql","-X","-v","ON_ERROR_STOP=1","-U","alavont_user","-d","alavont","-f","-"]);
+    assert.equal(createHash("sha256").update(options.input).digest("hex"),DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256);
+    assert.equal(options.timeout,30000);calls.push("guard");return {status:0};
+  };
+  assert.equal(verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory,verifyStopped,spawn}),true);
+  assert.deepEqual(calls,["inventory","stopped","guard"]);
+  assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory:()=>new Map([["unknown",{}]]),verifyStopped:()=>assert.fail("changed inventory"),spawn:()=>assert.fail("changed inventory")}),/inventory changed/);
+  assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{
+    verifyInventory,verifyStopped:()=>{throw Error("client connections remain")},spawn:()=>assert.fail("SQL before writer stop")
+  }),/client connections remain/);
+  assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory,verifyStopped,spawn:()=>({status:1,stderr:"DIGITAL_CHECKOUT_DOWNGRADE_BLOCKED: 2 unresolved reviewed attempts; 1 unresolved credit holds; PRIVATE-ROW"})}),error=>error.message.includes("unresolved reviewed attempts or credit holds")&&!error.message.includes("PRIVATE-ROW"));
+  assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory,verifyStopped,spawn:()=>({status:1,stderr:"PRIVATE-ROW"})}),error=>error.message.includes("could not be verified")&&!error.message.includes("PRIVATE-ROW"));
+  assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory,verifyStopped,spawn:()=>({status:null,error:Error("timeout")})}),/could not be verified/);
 });

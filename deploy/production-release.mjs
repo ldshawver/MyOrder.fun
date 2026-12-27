@@ -1398,27 +1398,69 @@ export function assertLegacySmsRollbackBoundary({ workerEnabled, smsEnabledTenan
   return true;
 }
 
-function assertLiveApiNotificationRollback(compose, container, approved = false, restarting = false) {
+// This no-migration payment candidate and its exact rollback baseline both
+// understand migration 0098/0099 and active claim escalation. Preserve the
+// effective runtime configuration instead of treating that baseline as the
+// pre-0098 legacy notification worker.
+export function assertPaymentReleaseNotificationContinuity(runtime, candidate) {
+  assertCsrNotificationConfig(runtime, {requireActivation:true});
+  assertCsrNotificationConfig(candidate, {requireActivation:true});
+  for (const name of ["PUSH_ENABLED","SMS_ENABLED","ORDER_NOTIFICATION_WORKER_ENABLED","TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_PHONE_NUMBER","VAPID_PUBLIC_KEY","VAPID_PRIVATE_KEY","VAPID_SUBJECT",
+    "TUYA_TENANT_ID","TUYA_CLIENT_ID","TUYA_CLIENT_SECRET","TUYA_API_BASE_URL","TUYA_DEVICE_ID"]) {
+    if ((runtime[name] ?? "") !== (candidate[name] ?? ""))
+      throw new Error("Runtime notification configuration differs from validated payment candidate");
+  }
+  return true;
+}
+
+function assertLiveApiNotificationRollback(compose, container) {
   const env = Object.fromEntries((container.Config?.Env ?? []).map(item => {
     const pos = item.indexOf("=");
     return [item.slice(0,pos),item.slice(pos+1)];
   }));
-  const candidate = compose.config.services.api.environment;
-  if (approved) {
-    assertCsrNotificationConfig(env, {requireActivation:true});
-    for (const name of ["PUSH_ENABLED","SMS_ENABLED","ORDER_NOTIFICATION_WORKER_ENABLED","TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_PHONE_NUMBER","VAPID_PUBLIC_KEY","VAPID_PRIVATE_KEY","VAPID_SUBJECT"]) {
-      if ((env[name] ?? "") !== (candidate[name] ?? ""))
-        throw new Error("Approved runtime notification configuration differs from validated candidate");
-    }
-    return;
+  assertPaymentReleaseNotificationContinuity(env, compose.config.services.api.environment);
+}
+
+export const DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256 = "172ca865c0eb6fba2bbc01f74e0f07d42a87db9dde6db3bb87f8088466c25927";
+
+/** Use the exact reviewed candidate script, not a weaker equivalent query. */
+export function loadDigitalCheckoutDowngradeGuard(releaseRoot) {
+  const sourcePath = path.join(releaseRoot, "scripts/release/assert-digital-checkout-downgrade-safe.sql");
+  assertRealFilesystemPath(sourcePath, "file");
+  const source = readFileSync(sourcePath);
+  if (createHash("sha256").update(source).digest("hex") !== DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256)
+    throw new Error("Reviewed digital checkout downgrade guard checksum mismatch");
+  return source;
+}
+
+export function assertNoPaymentReleaseMigration(migrationState) {
+  if (migrationState !== "applied")
+    throw new Error("Payment release requires the complete exact 74-row ledger; no migrations permitted");
+  return true;
+}
+
+/** Execute immediately before restoring an unreviewed-v1 writer.
+ * Caller must prove all database writers and ingress are stopped; never
+ * automatically cancel attempts, change payment state or release holds. */
+export function verifyDigitalCheckoutDowngradeBeforeRestart(compose, containerBaseline, {
+  verifyInventory = verifyWriterSet, verifyStopped = stopAndVerifyWriters, spawn = spawnSync,
+} = {}) {
+  if (!sameWriterInventory(verifyInventory(compose), containerBaseline))
+    throw new Error("Production writer inventory changed before legacy restart");
+  verifyStopped(compose, containerBaseline);
+  const source = loadDigitalCheckoutDowngradeGuard(compose.releaseRoot);
+  const result = spawn("docker", [
+    ...compose.args, "exec", "-T", "db", "psql", "-X", "-v", "ON_ERROR_STOP=1",
+    "-U", String(compose.config.services.db.environment.POSTGRES_USER), "-d", PRODUCTION.database, "-f", "-",
+  ], { input: source, env: releaseComposeEnvironment(), timeout: 30000, encoding:"utf8" });
+  if (result.error || result.status !== 0) {
+    // The SQL's only custom error is an aggregate count; other SQL errors
+    // can contain private values. Do not surface any raw output.
+    if (typeof result.stderr === "string" && /DIGITAL_CHECKOUT_DOWNGRADE_BLOCKED: \d+ unresolved reviewed attempts; \d+ unresolved credit holds/.test(result.stderr))
+      throw new Error("DIGITAL_CHECKOUT_DOWNGRADE_BLOCKED: unresolved reviewed attempts or credit holds; no legacy writer restarted");
+    throw new Error("Digital checkout downgrade guard could not be verified; no legacy writer restarted");
   }
-  const count = query(compose,"SELECT count(*) FROM order_notification_settings WHERE sms_enabled IS TRUE");
-  const rows = query(compose,"SELECT count(*) FROM drizzle.__drizzle_migrations");
-  const jobs = query(compose,"SELECT count(*) FROM order_notification_jobs WHERE notification_type IN ('csr_claim_push','csr_claim_sms')");
-  if (![count,rows,jobs].every(value => /^\d+$/.test(value)))
-    throw new Error("Cannot verify legacy tenant SMS state and claim ledger for rollback");
-  assertLegacySmsRollbackBoundary({workerEnabled:env.ORDER_NOTIFICATION_WORKER_ENABLED,smsEnabledTenantCount:Number(count),
-    candidateSmsEnabled:candidate.SMS_ENABLED,ledgerRows:Number(rows),newClaimJobs:Number(jobs),willRun:restarting || container.State?.Running === true});
+  return true;
 }
 
 function verifyWriterSet(compose) {
@@ -1468,7 +1510,7 @@ function verifyWriterSet(compose) {
   if (!apiIsBaseline && !apiIsApproved)
     throw new Error("Current production API is not the exact recorded rollback or approved image");
   const notificationRuntime=JSON.parse(run("docker",["inspect",api.id]))[0];
-  assertLiveApiNotificationRollback(compose,notificationRuntime,apiIsApproved);
+  assertLiveApiNotificationRollback(compose,notificationRuntime);
   const platform = idsByService.get("platform");
   const platformIsBaseline =
     platform?.imageId === PRODUCTION_BASELINE.platformImage &&
@@ -2923,7 +2965,9 @@ async function main() {
     },
     "validate-lineage": async () => {
       verifyMigrationSourceChecksums(compose.releaseRoot);
+      loadDigitalCheckoutDowngradeGuard(compose.releaseRoot);
       migrationState = validatePendingLineage(compose);
+      assertNoPaymentReleaseMigration(migrationState);
       const runtimeAlreadyAdvanced = ["api", "platform"].some((service) => {
         const current = containerBaseline.get(service);
         return (
@@ -2975,14 +3019,8 @@ async function main() {
       return restoreSnapshotInIsolation(snapshot.value);
     },
     migrate: async () => {
-      if (migrationState === "applied") {
-        console.log("production resume: exact 74-row migration lineage is already applied");
-        return;
-      }
-      migrationStarted = true;
-      run("docker", [...compose.args, "run", "--pull", "never", "--rm", "--no-deps", "migrate"], {
-        env: releaseComposeEnvironment(),
-      });
+      assertNoPaymentReleaseMigration(migrationState);
+      console.log("production payment release: exact 74-row migration lineage already applied; no migration executed");
     },
     "verify-migration": async () => verifyMigration(compose),
     "start-api": async () => {
@@ -3174,10 +3212,13 @@ async function main() {
         throw new Error(
           "Pre-migration failure: original production ingress identity could not be verified; services remain stopped",
         );
-      // Restore only the unchanged, pre-0098 legacy worker and DB before
-      // starting a migration/replacement. Never fall back to legacy alert
-      // delivery after a claim migration or any new escalation job exists.
-      assertLiveApiNotificationRollback(compose, inspected, false, true);
+      // The rollback image understands 0098/0099, but not the reviewed-v1
+      // checkout snapshot. Quiesce again and run the exact read-only guard
+      // before any restart; unresolved attempts/holds are a hard stop.
+      assertLiveApiNotificationRollback(compose, inspected);
+      if (!inspected.State?.Running) {
+        verifyDigitalCheckoutDowngradeBeforeRestart(compose, containerBaseline);
+      }
       if (!inspected.State?.Running) run("docker", ["start", priorApiId]);
       if (!priorNginx.State?.Running) run("docker", ["start", priorNginxId]);
       await waitFor("http://127.0.0.1:8081/api/healthz", PRODUCTION_BASELINE.apiRevision);
