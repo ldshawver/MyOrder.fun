@@ -2098,6 +2098,27 @@ export async function loadPreservedSnapshot(backupRoot) {
   };
 }
 
+/** A PostgreSQL image first starts a temporary Unix-socket-only server to
+ * initialize the database, then stops it and starts the final server. A
+ * socket readiness probe can succeed against that temporary server. Require
+ * an actual SQL connection to the final TCP listener inside the network-none
+ * recovery container, with a bounded wait. */
+export function waitForIsolatedRecoveryPostgres(name, {
+  spawn = spawnSync,
+  sleep = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000),
+  attempts = 90,
+} = {}) {
+  for (let i = 0; i < attempts; i++) {
+    const check = spawn("docker", [
+      "exec", name, "psql", "-h", "127.0.0.1", "-U", "postgres",
+      "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc", "SELECT 1",
+    ], { encoding: "utf8", timeout: 5000 });
+    if (!check.error && check.status === 0 && check.stdout?.trim() === "1") return true;
+    if (i + 1 < attempts) sleep();
+  }
+  throw new Error("Isolated recovery database final TCP listener did not become ready");
+}
+
 function restoreSnapshotInIsolation(snapshot) {
   const name = `myorder-release1-restore-${process.pid}-${Date.now()}`;
   if (spawnSync("docker", ["inspect", name], { stdio: "ignore" }).status === 0)
@@ -2121,29 +2142,7 @@ function restoreSnapshotInIsolation(snapshot) {
   ]);
   const started = true;
   try {
-    let ready = false;
-    for (let i = 0; i < 45; i++) {
-      const check = spawnSync(
-        "docker",
-        [
-          "exec",
-          name,
-          "pg_isready",
-          "-U",
-          "postgres",
-          "-d",
-          "alavont_recovery",
-        ],
-        { stdio: "ignore" },
-      );
-      if (check.status === 0) {
-        ready = true;
-        break;
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
-    }
-    if (!ready)
-      throw new Error("Isolated recovery database did not become ready");
+    waitForIsolatedRecoveryPostgres(name);
     const fd = openSync(snapshot.archive, "r");
     const result = spawnSync(
       "docker",
@@ -2152,6 +2151,8 @@ function restoreSnapshotInIsolation(snapshot) {
         "-i",
         name,
         "pg_restore",
+        "-h",
+        "127.0.0.1",
         "-U",
         "postgres",
         "-d",

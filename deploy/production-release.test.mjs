@@ -49,6 +49,7 @@ import {
   inspectAndExtractPrintAssetArchive,
   loadPreservedSnapshot,
   mayRestoreRollbackApi,
+  waitForIsolatedRecoveryPostgres,
   preReleaseSchemaDiagnosticSql,
   preservePrintAssetTree,
   hasExactPersistentPrintAssetMount,
@@ -1924,4 +1925,29 @@ test("production public catalogue smoke counts one product per Woo product, matc
   assert.match(PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, /GROUP BY ci\.woo_product_id/);
   assert.match(PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, /woo_variation_id IS NULL AND NOT published/);
   assert.match(PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, /is_available=true AND published/);
+});
+
+
+test("isolated database restore waits for final TCP SQL readiness, never temporary socket",()=>{
+  const calls=[];
+  let waits=0;
+  assert.equal(waitForIsolatedRecoveryPostgres("recovery-test",{
+    attempts:3,
+    sleep:()=>{waits++},
+    spawn:(command,args,options)=>{
+      calls.push({command,args,options});
+      return calls.length < 3 ? {status:1,stdout:""} : {status:0,stdout:"1\n"};
+    },
+  }),true);
+  assert.equal(waits,2);
+  assert.equal(calls.length,3);
+  for(const {command,args,options} of calls){
+    assert.equal(command,"docker");
+    assert.deepEqual(args.slice(0,7),["exec","recovery-test","psql","-h","127.0.0.1","-U","postgres"]);
+    assert.equal(args.at(-1),"SELECT 1");
+    assert.equal(options.timeout,5000);
+  }
+  assert.throws(()=>waitForIsolatedRecoveryPostgres("recovery-test",{
+    attempts:2,sleep:()=>{},spawn:()=>({status:0,stdout:"temporary-server"})
+  }),/final TCP listener did not become ready/);
 });
