@@ -19,17 +19,17 @@ jobs:
     env:
       # Build only the exact combined release candidate. Immutable
       # registry images are release evidence, not a production deployment.
-      SOURCE_SHA: c9559f963e4560cea309dbbfbd8acd8020f5fcc3
-      SOURCE_TREE: 24c4d436f4c9cf79b7b1a0075188e069964f966e
+      SOURCE_SHA: a90ad4663f03cb395f98761d114912775caaa6ed
+      SOURCE_TREE: 6042f79e5e7f884c14f010e5257f9b1af272406e
       CLERK_PROXY_URL: https://myorder.fun/api/__clerk
-      API_IMAGE_TAG: ghcr.io/ldshawver/myorder-api:production-c9559f963e4560cea309dbbfbd8acd8020f5fcc3-${{ github.run_id }}-${{ github.run_attempt }}
-      MIGRATE_IMAGE_TAG: ghcr.io/ldshawver/myorder-migrate:production-c9559f963e4560cea309dbbfbd8acd8020f5fcc3-${{ github.run_id }}-${{ github.run_attempt }}
-      PLATFORM_IMAGE_TAG: ghcr.io/ldshawver/myorder-platform:production-c9559f963e4560cea309dbbfbd8acd8020f5fcc3-${{ github.run_id }}-${{ github.run_attempt }}
+      API_IMAGE_TAG: ghcr.io/ldshawver/myorder-api:production-a90ad4663f03cb395f98761d114912775caaa6ed-${{ github.run_id }}-${{ github.run_attempt }}
+      MIGRATE_IMAGE_TAG: ghcr.io/ldshawver/myorder-migrate:production-a90ad4663f03cb395f98761d114912775caaa6ed-${{ github.run_id }}-${{ github.run_attempt }}
+      PLATFORM_IMAGE_TAG: ghcr.io/ldshawver/myorder-platform:production-a90ad4663f03cb395f98761d114912775caaa6ed-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - name: Checkout frozen candidate source
         uses: actions/checkout@v4
         with:
-          ref: c9559f963e4560cea309dbbfbd8acd8020f5fcc3
+          ref: a90ad4663f03cb395f98761d114912775caaa6ed
           fetch-depth: 1
 
       - name: Verify frozen source identity and production key
