@@ -17,13 +17,13 @@ let eventHook: SupportEscalationEventHook | undefined;
 export function setSupportEscalationEventHook(hook: SupportEscalationEventHook | undefined) { eventHook = hook; }
 
 async function finish(pool: pg.Pool, job: Job, state: "succeeded" | "skipped" | "cancelled" | "uncertain" | "failed", reference?: string) {
-  await pool.query("UPDATE support_escalation_jobs SET state=$2,provider_reference=$3,updated_at=now() WHERE id=$1", [job.id, state, reference ?? null]);
+  await pool.query("UPDATE support_escalation_jobs SET state=$2,provider_reference=$3,updated_at=now() WHERE id=$1 AND state='processing'", [job.id, state, reference ?? null]);
 }
 
 export async function processOneSupportEscalation(pool: pg.Pool): Promise<boolean> {
   const claimed = await pool.query<Job>(`UPDATE support_escalation_jobs SET state='processing',attempts=attempts+1,updated_at=now()
     WHERE id=(SELECT j.id FROM support_escalation_jobs j JOIN support_threads t ON t.id=j.thread_id AND t.tenant_id=j.tenant_id
-      WHERE j.state='queued' AND j.next_attempt_at<=now() AND t.state='WAITING_FOR_CSR'
+      WHERE j.state='queued' AND j.next_attempt_at<=now() AND t.state='queued'
       ORDER BY j.next_attempt_at,j.id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *`);
   const job = claimed.rows[0];
   if (!job) return false;
@@ -32,7 +32,7 @@ export async function processOneSupportEscalation(pool: pg.Pool): Promise<boolea
       FROM support_escalation_jobs j JOIN support_threads t ON t.id=j.thread_id AND t.tenant_id=j.tenant_id
       JOIN lab_tech_shifts s ON s.id=j.recipient_shift_id AND s.tenant_id=j.tenant_id AND s.tech_id=j.recipient_user_id
       JOIN users u ON u.id=s.tech_id AND u.tenant_id=s.tenant_id
-      WHERE j.id=$1 AND t.state='WAITING_FOR_CSR' AND s.status='active' AND s.clocked_out_at IS NULL
+      WHERE j.id=$1 AND j.state='processing' AND t.state='queued' AND s.status='active' AND s.clocked_out_at IS NULL
         AND s.box_assignment_id IN ('sales-box-1','sales-box-2') FOR SHARE`, [job.id])).rows[0];
     if (!recipient || !recipient.is_active || recipient.status !== "approved" || !defaultHasPermission(recipient.role, "queue.claim")) {
       await finish(pool, job, "skipped"); return true;

@@ -1,23 +1,7 @@
--- Preserve existing conversation IDs and transcripts while making handoff
--- state explicit for the ADI/CSR boundary.
-ALTER TABLE support_threads DROP CONSTRAINT support_threads_state_valid;
---> statement-breakpoint
-UPDATE support_threads SET state = CASE state
-  WHEN 'assistant' THEN 'AI_ACTIVE'
-  WHEN 'queued' THEN 'WAITING_FOR_CSR'
-  WHEN 'claimed' THEN 'CSR_ACTIVE'
-  WHEN 'closed' THEN 'RESOLVED'
-  ELSE state END;
---> statement-breakpoint
+-- Additive migration: keep the established assistant/queued/claimed/closed
+-- wire values, default, constraint, unique active-context index and historical
+-- transcripts. The previous application can still read/write after rollback.
 ALTER TABLE support_threads ADD COLUMN escalation_reason text;
---> statement-breakpoint
-ALTER TABLE support_threads ADD CONSTRAINT support_threads_state_valid
-  CHECK (state IN ('AI_ACTIVE','WAITING_FOR_CSR','CSR_ACTIVE','RESOLVED'));
---> statement-breakpoint
-DROP INDEX support_threads_active_context;
---> statement-breakpoint
-CREATE UNIQUE INDEX support_threads_active_context ON support_threads (tenant_id,customer_id,context_key)
-  WHERE state <> 'RESOLVED';
 --> statement-breakpoint
 CREATE TABLE support_escalation_jobs (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

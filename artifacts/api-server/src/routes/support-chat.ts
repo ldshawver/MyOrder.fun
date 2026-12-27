@@ -60,8 +60,8 @@ function chatView(thread: typeof supportThreads.$inferSelect, customer = true) {
 }
 
 async function queueEscalation(tx: typeof db, thread: typeof supportThreads.$inferSelect, reason: string) {
-  await tx.update(supportThreads).set({ state: "WAITING_FOR_CSR", escalationReason: reason, updatedAt: new Date() })
-    .where(and(eq(supportThreads.id, thread.id), eq(supportThreads.state, "AI_ACTIVE")));
+  await tx.update(supportThreads).set({ state: "queued", escalationReason: reason, updatedAt: new Date() })
+    .where(and(eq(supportThreads.id, thread.id), eq(supportThreads.state, "assistant")));
   // The active-shift relationship is server-derived, tenant-scoped, and is
   // deliberately not taken from a browser or model instruction.
   await tx.execute(sql`INSERT INTO support_escalation_jobs
@@ -100,7 +100,7 @@ router.get(prefix + "/customer", async (req, res) => {
   const [thread] = await db.select().from(supportThreads).where(and(
     eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.customerId, req.dbUser!.id),
     eq(supportThreads.contextKey, orderId === null ? subject : `order:${orderId}`),
-  )).orderBy(desc(ne(supportThreads.state, "RESOLVED")), desc(supportThreads.updatedAt)).limit(1);
+  )).orderBy(desc(ne(supportThreads.state, "closed")), desc(supportThreads.updatedAt)).limit(1);
   res.json({ thread: thread ? chatView(thread) : null, messages: thread ? await transcript(thread.id) : [] });
 });
 
@@ -118,7 +118,7 @@ router.post(prefix + "/customer", writeLimiter, async (req, res) => {
   await db.insert(supportThreads).values({ tenantId, customerId, orderId, subject, contextKey }).onConflictDoNothing();
   const [thread] = await db.select().from(supportThreads).where(and(
     eq(supportThreads.tenantId, tenantId), eq(supportThreads.customerId, customerId),
-    eq(supportThreads.contextKey, contextKey), ne(supportThreads.state, "RESOLVED"),
+    eq(supportThreads.contextKey, contextKey), ne(supportThreads.state, "closed"),
   )).limit(1);
   if (!thread) { res.status(409).json({ error: "Chat changed. Refresh and try again." }); return; }
   res.json({ thread: chatView(thread) });
@@ -130,11 +130,11 @@ router.post(prefix + "/customer/:id/handoff", writeLimiter, async (req, res) => 
   const scope = ownedThread(req.authorizedTenantId!, req.dbUser!.id, id.data);
   const [row] = await db.transaction(async tx => {
     const [thread] = await tx.select().from(supportThreads).where(scope).for("update");
-    if (thread?.state === "AI_ACTIVE") { await queueEscalation(tx, thread, "customer_requested_human"); await auditTransition(tx, req, "SUPPORT_CHAT_ESCALATED", thread, { reason: "customer_requested_human" }); }
+    if (thread?.state === "assistant") { await queueEscalation(tx, thread, "customer_requested_human"); await auditTransition(tx, req, "SUPPORT_CHAT_ESCALATED", thread, { reason: "customer_requested_human" }); }
     return tx.select().from(supportThreads).where(scope);
   });
   if (!row) { res.status(404).json({ error: "Chat unavailable" }); return; }
-  if (row.state === "RESOLVED") { res.status(409).json({ error: "Chat is resolved" }); return; }
+  if (row.state === "closed") { res.status(409).json({ error: "Chat is resolved" }); return; }
   res.json({ thread: chatView(row) });
 });
 
@@ -148,7 +148,7 @@ router.post(prefix + "/customer/:id/messages", writeLimiter, async (req, res) =>
 
   const saved = await db.transaction(async tx => {
     const [thread] = await tx.select().from(supportThreads).where(scope).for("update");
-    if (!thread || thread.state === "RESOLVED") return null;
+    if (!thread || thread.state === "closed") return null;
     const [message] = await tx.insert(supportMessages).values({ ...input.data, threadId: thread.id, sender: "customer" })
       .onConflictDoNothing().returning({ id: supportMessages.id });
     if (message) await tx.update(supportThreads).set({ updatedAt: new Date() }).where(scope);
@@ -156,7 +156,7 @@ router.post(prefix + "/customer/:id/messages", writeLimiter, async (req, res) =>
   });
   if (!saved) { res.status(404).json({ error: "Chat unavailable" }); return; }
 
-  if (saved.message && saved.thread.state === "AI_ACTIVE") {
+  if (saved.message && saved.thread.state === "assistant") {
     const history = await transcript(saved.thread.id);
     const [order] = saved.thread.orderId === null ? [] : await scopedOrder(tenantId, customerId, saved.thread.orderId);
     let answer: string | undefined;
@@ -180,7 +180,7 @@ router.post(prefix + "/customer/:id/messages", writeLimiter, async (req, res) =>
     const messageId = saved.message.id;
     await db.transaction(async tx => {
       const [thread] = await tx.select().from(supportThreads).where(scope).for("update");
-      if (thread?.state !== "AI_ACTIVE") return;
+      if (thread?.state !== "assistant") return;
       const [latest] = await tx.select({ id: supportMessages.id }).from(supportMessages)
         .where(eq(supportMessages.threadId, thread.id)).orderBy(desc(supportMessages.id)).limit(1);
       if (latest?.id !== messageId) return;
@@ -207,7 +207,7 @@ router.post(prefix + "/customer/:id/messages/stream", writeLimiter, async (req, 
   const tenantId = req.authorizedTenantId!; const customerId = req.dbUser!.id; const scope = ownedThread(tenantId, customerId, id.data);
   const saved = await db.transaction(async tx => {
     const [thread] = await tx.select().from(supportThreads).where(scope).for("update");
-    if (!thread || thread.state === "RESOLVED") return null;
+    if (!thread || thread.state === "closed") return null;
     const [message] = await tx.insert(supportMessages).values({ ...input.data, threadId: thread.id, sender: "customer" }).onConflictDoNothing().returning({ id: supportMessages.id });
     if (message) await tx.update(supportThreads).set({ updatedAt: new Date() }).where(scope);
     return { thread, message };
@@ -217,23 +217,40 @@ router.post(prefix + "/customer/:id/messages/stream", writeLimiter, async (req, 
   const emit = (event: string, value: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`);
   const controller = new AbortController(); res.on("close", () => controller.abort());
   let answer = "";
-  if (saved.message && saved.thread.state === "AI_ACTIVE") {
+  let completed = false;
+  if (saved.message && saved.thread.state === "assistant") {
     try {
       const history = await transcript(saved.thread.id); const [order] = saved.thread.orderId === null ? [] : await scopedOrder(tenantId, customerId, saved.thread.orderId);
       for await (const chunk of streamChatCompletion({ max_tokens: 280, messages: [
         { role: "system", content: "You are Zappy, MyOrder customer support. Answer briefly from verified context only. You cannot change a cart, order, account or payment. Never request credentials or payment details. Output exactly NEEDS_CSR when the customer asks for staff, the answer needs facts you lack, or the customer reports a dispute. Do not guess. " + (order ? `Verified order status: ${order.status}. Verified payment status: ${order.paymentStatus}.` : "There is no verified order attached.") + "\n" + renderKnowledgeForPrompt(buildKnowledgeRegistry()) },
         ...history.slice(-8).filter(message => message.sender !== "staff").map(message => ({ role: message.sender === "customer" ? "user" : "assistant", content: message.body })),
-      ] }, controller.signal)) { answer = (answer + chunk).slice(0, 2000); emit("token", { content: chunk }); }
+      ] }, controller.signal)) {
+        // A handoff/claim may happen while the provider is still generating.
+        // Lock the current row before emitting and suppress stale chunks.
+        const current = await db.transaction(async tx => {
+          const [thread] = await tx.select().from(supportThreads).where(scope).for("update");
+          if (thread?.state !== "assistant" || controller.signal.aborted) return false;
+          const [latest] = await tx.select({ id: supportMessages.id }).from(supportMessages).where(eq(supportMessages.threadId, thread.id)).orderBy(desc(supportMessages.id)).limit(1);
+          if (latest?.id !== saved.message!.id) return false;
+          const bounded = chunk.slice(0, Math.max(0, 2000 - answer.length));
+          answer += bounded;
+          if (bounded) emit("token", { content: bounded });
+          return true;
+        });
+        if (!current) { controller.abort(); break; }
+      }
+      completed = !controller.signal.aborted;
     } catch { logger.warn({ event: "zappy_support_stream_unavailable" }); }
+    if (!completed) answer = "";
     await db.transaction(async tx => {
-      const [thread] = await tx.select().from(supportThreads).where(scope).for("update"); if (thread?.state !== "AI_ACTIVE") return;
+      const [thread] = await tx.select().from(supportThreads).where(scope).for("update"); if (thread?.state !== "assistant") return;
       const [latest] = await tx.select({ id: supportMessages.id }).from(supportMessages).where(eq(supportMessages.threadId, thread.id)).orderBy(desc(supportMessages.id)).limit(1);
       if (latest?.id !== saved.message!.id) return;
       if (!answer || /NEEDS_CSR/i.test(answer)) { await queueEscalation(tx, thread, !answer ? "adi_unavailable" : "ai_requires_human_authorization"); await auditTransition(tx, req, "SUPPORT_CHAT_ESCALATED", thread, { reason: !answer ? "adi_unavailable" : "ai_requires_human_authorization" }); }
       else await tx.insert(supportMessages).values({ threadId: thread.id, requestId: randomUUID(), sender: "assistant", body: answer });
     });
   }
-  const [thread] = await db.select().from(supportThreads).where(scope); emit("conversation", thread ? { thread: chatView(thread), messages: await transcript(thread.id) } : { thread: null, messages: [] }); res.end();
+  if (!res.destroyed && !res.writableEnded) { const [thread] = await db.select().from(supportThreads).where(scope); emit("conversation", thread ? { thread: chatView(thread), messages: await transcript(thread.id) } : { thread: null, messages: [] }); res.end(); }
 });
 
 router.get(prefix + "/staff", staffAccess, async (req, res) => {
@@ -241,8 +258,8 @@ router.get(prefix + "/staff", staffAccess, async (req, res) => {
   const tenantId = req.authorizedTenantId!;
   const staffId = req.dbUser!.id;
   const threads = await db.select().from(supportThreads).where(and(eq(supportThreads.tenantId, tenantId), or(
-    or(eq(supportThreads.state, "AI_ACTIVE"), eq(supportThreads.state, "WAITING_FOR_CSR")),
-    and(eq(supportThreads.state, "CSR_ACTIVE"), eq(supportThreads.claimantId, staffId)),
+    or(eq(supportThreads.state, "assistant"), eq(supportThreads.state, "queued")),
+    and(eq(supportThreads.state, "claimed"), eq(supportThreads.claimantId, staffId)),
   ))).orderBy(asc(supportThreads.updatedAt), asc(supportThreads.id)).limit(100);
   res.json({ threads: threads.map(thread => chatView(thread, false)) });
 });
@@ -252,7 +269,7 @@ router.get(prefix + "/staff/:id", staffAccess, async (req, res) => {
   if (!id.success) { res.status(400).json({ error: "Invalid chat" }); return; }
   const [thread] = await db.select().from(supportThreads).where(and(
     eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.id, id.data),
-    eq(supportThreads.claimantId, req.dbUser!.id), eq(supportThreads.state, "CSR_ACTIVE"),
+    eq(supportThreads.claimantId, req.dbUser!.id), eq(supportThreads.state, "claimed"),
   ));
   if (!thread) { res.status(404).json({ error: "Chat unavailable" }); return; }
   res.json({ thread: chatView(thread, false), messages: await transcript(thread.id) });
@@ -265,7 +282,7 @@ router.post(prefix + "/staff/:id/claim", staffAccess, writeLimiter, async (req, 
   const [thread] = await db.transaction(async tx => {
     const [activeShift] = await tx.select({ id: labTechShiftsTable.id }).from(labTechShiftsTable).where(and(eq(labTechShiftsTable.tenantId, req.authorizedTenantId!), eq(labTechShiftsTable.techId, staffId), eq(labTechShiftsTable.status, "active"), sql`${labTechShiftsTable.clockedOutAt} IS NULL`, sql`${labTechShiftsTable.boxAssignmentId} IN ('sales-box-1','sales-box-2')`)).limit(1).for("update");
     if (!activeShift) return [];
-    const rows = await tx.update(supportThreads).set({ state: "CSR_ACTIVE", claimantId: staffId, updatedAt: new Date() }).where(and(eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.id, id.data), or(eq(supportThreads.state, "AI_ACTIVE"), eq(supportThreads.state, "WAITING_FOR_CSR"), and(eq(supportThreads.state, "CSR_ACTIVE"), eq(supportThreads.claimantId, staffId))))).returning();
+    const rows = await tx.update(supportThreads).set({ state: "claimed", claimantId: staffId, updatedAt: new Date() }).where(and(eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.id, id.data), or(eq(supportThreads.state, "assistant"), eq(supportThreads.state, "queued"), and(eq(supportThreads.state, "claimed"), eq(supportThreads.claimantId, staffId))))).returning();
     if (rows[0]) { await cancelEscalation(tx, rows[0].id); await auditTransition(tx, req, "SUPPORT_CHAT_CSR_CLAIMED", rows[0], { shiftId: activeShift.id }); }
     return rows;
   });
@@ -278,7 +295,7 @@ router.post(prefix + "/staff/:id/messages", staffAccess, writeLimiter, async (re
   const input = messageSchema.safeParse(req.body);
   if (!id.success || !input.success) { res.status(400).json({ error: "Invalid message" }); return; }
   const scope = and(eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.id, id.data),
-    eq(supportThreads.claimantId, req.dbUser!.id), eq(supportThreads.state, "CSR_ACTIVE"));
+    eq(supportThreads.claimantId, req.dbUser!.id), eq(supportThreads.state, "claimed"));
   const saved = await db.transaction(async tx => {
     const [thread] = await tx.select().from(supportThreads).where(scope).for("update");
     if (!thread) return false;
@@ -297,10 +314,10 @@ router.post(prefix + "/staff/:id/:action", staffAccess, writeLimiter, async (req
   if (!id.success || !empty.safeParse(req.body).success || (action !== "close" && action !== "release")) {
     res.status(400).json({ error: "Invalid chat action" }); return;
   }
-  const state = action === "close" ? "RESOLVED" : "AI_ACTIVE";
+  const state = action === "close" ? "closed" : "assistant";
   const [thread] = await db.transaction(async tx => {
-    const rows = await tx.update(supportThreads).set({ state, claimantId: null, ...(state === "AI_ACTIVE" ? { escalationReason: null } : {}), updatedAt: new Date() }).where(and(eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.id, id.data), eq(supportThreads.claimantId, req.dbUser!.id), eq(supportThreads.state, "CSR_ACTIVE"))).returning();
-    if (rows[0]) { await cancelEscalation(tx, rows[0].id); await auditTransition(tx, req, state === "RESOLVED" ? "SUPPORT_CHAT_RESOLVED" : "SUPPORT_CHAT_RETURNED_TO_AI", rows[0]); }
+    const rows = await tx.update(supportThreads).set({ state, claimantId: null, ...(state === "assistant" ? { escalationReason: null } : {}), updatedAt: new Date() }).where(and(eq(supportThreads.tenantId, req.authorizedTenantId!), eq(supportThreads.id, id.data), eq(supportThreads.claimantId, req.dbUser!.id), eq(supportThreads.state, "claimed"))).returning();
+    if (rows[0]) { await cancelEscalation(tx, rows[0].id); await auditTransition(tx, req, state === "closed" ? "SUPPORT_CHAT_RESOLVED" : "SUPPORT_CHAT_RETURNED_TO_AI", rows[0]); }
     return rows;
   });
   if (!thread) { res.status(404).json({ error: "Chat unavailable" }); return; }

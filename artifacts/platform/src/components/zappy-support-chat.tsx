@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Input } from "@/components/ui/input";
 
 type Context = { subject: "general" | "checkout" } | { subject: "order"; orderId: number };
-type Thread = { id: string; state: "AI_ACTIVE" | "WAITING_FOR_CSR" | "CSR_ACTIVE" | "RESOLVED"; subject: Context["subject"]; orderId: number | null; escalationReason?: string | null };
+type Thread = { id: string; state: "assistant" | "queued" | "claimed" | "closed"; subject: Context["subject"]; orderId: number | null; escalationReason?: string | null };
 type Message = { id: number; sender: "customer" | "assistant" | "staff"; body: string };
 type Conversation = { thread: Thread | null; messages: Message[] };
 
@@ -99,7 +99,7 @@ export function CustomerSupportChat({ context }: { context: Context }) {
   });
   const thread = conversation.data?.thread;
   async function ensureThread() {
-    if (thread && thread.state !== "RESOLVED") return thread.id;
+    if (thread && thread.state !== "closed") return thread.id;
     const result = await request<{ thread: Thread }>("/customer", context);
     return result.thread.id;
   }
@@ -128,12 +128,12 @@ export function CustomerSupportChat({ context }: { context: Context }) {
         {conversation.isPending && <p role="status">Loading conversation…</p>}
         {conversation.data && <>
           <p role="status" className="text-sm font-medium">
-            {thread?.state === "WAITING_FOR_CSR" ? "Waiting for an active CSR" : thread?.state === "CSR_ACTIVE" ? "A CSR has joined" :
-              thread?.state === "RESOLVED" ? "Conversation resolved. Send a message to start a new one." : "Ask Zappy or request a CSR."}
+            {thread?.state === "queued" ? "Waiting for an active CSR" : thread?.state === "claimed" ? "A CSR has joined" :
+              thread?.state === "closed" ? "Conversation resolved. Send a message to start a new one." : "Ask Zappy or request a CSR."}
           </p>
           <MessageList messages={conversation.data.messages} />
           <Composer pending={send.isPending || handoff.isPending} onSend={send.mutateAsync} />
-          {(!thread || thread.state === "AI_ACTIVE" || thread.state === "RESOLVED") && (
+          {(!thread || thread.state === "assistant" || thread.state === "closed") && (
             <Button type="button" variant="outline" disabled={send.isPending || handoff.isPending}
               onClick={() => handoff.mutate()}>Talk to a CSR</Button>
           )}
@@ -182,7 +182,7 @@ export function StaffSupportInbox({ orderId, active = true }: { orderId?: number
     },
   });
   const threads = inbox.data?.threads.filter(thread => orderId == null || thread.orderId === orderId);
-  const waiting = threads?.filter(thread => thread.state === "WAITING_FOR_CSR" || thread.state === "AI_ACTIVE").length ?? 0;
+  const waiting = threads?.filter(thread => thread.state === "queued" || thread.state === "assistant").length ?? 0;
 
   return (
       <section aria-label="Zappy Chat" className="min-w-0 space-y-2 rounded-xl border border-fuchsia-600/35 bg-card p-3">
@@ -195,8 +195,8 @@ export function StaffSupportInbox({ orderId, active = true }: { orderId?: number
           {threads?.map(thread => (
             <li key={thread.id} className="flex items-center justify-between gap-2 rounded-lg border p-2">
               <span className="text-sm">{thread.orderId ? `Order #${thread.orderId}` : descriptions[thread.subject]}</span>
-              {thread.state === "WAITING_FOR_CSR" || thread.state === "AI_ACTIVE" ? (
-                <Button type="button" disabled={claim.isPending} onClick={() => claim.mutate(thread.id)}>{thread.state === "AI_ACTIVE" ? "Take over" : "Claim"}</Button>
+              {thread.state === "queued" || thread.state === "assistant" ? (
+                <Button type="button" disabled={claim.isPending} onClick={() => claim.mutate(thread.id)}>{thread.state === "assistant" ? "Take over" : "Claim"}</Button>
               ) : <Button type="button" variant="outline" onClick={() => setSelected(thread.id)}>Open chat</Button>}
             </li>
           ))}

@@ -43,7 +43,7 @@ logs, Docker build arguments, or browser variables.
    TMP="$(mktemp /home/serveradmin/.myorder-secrets/.zappy-env.XXXXXX)"
    trap 'rm -f "$TMP"; unset TOKEN' EXIT
    awk -F= '!/^(ZAPPY_AI_BASE_URL|ZAPPY_AI_MODEL|ZAPPY_AI_API_KEY)=/' "$ENV" >"$TMP"
-   printf '%s\n' 'ZAPPY_AI_BASE_URL=http://100.106.162.47:VERIFIED_PORT/v1' 'ZAPPY_AI_MODEL=qwen2.5:7b' >>"$TMP"
+   printf '%s\n' 'ZAPPY_AI_BASE_URL=https://VERIFIED_PRIVATE_ADI_HOST:VERIFIED_PORT/v1' 'ZAPPY_AI_MODEL=VERIFIED_ADI_MODEL' >>"$TMP"
    printf 'ZAPPY_AI_API_KEY=%s\n' "$TOKEN" >>"$TMP"
    chmod 600 "$TMP"
    mv -f "$TMP" "$ENV"
@@ -52,7 +52,7 @@ logs, Docker build arguments, or browser variables.
    trap - EXIT
    ```
 
-Replace `VERIFIED_PORT` only after ADI Codex confirms the authenticated gateway
+Replace the verified private endpoint and model placeholders only after ADI Codex confirms the authenticated gateway
 endpoint. Before guarded staging deployment, verify permissions and only the
 presence—not values—of the three keys.
 

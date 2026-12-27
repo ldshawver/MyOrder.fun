@@ -73,6 +73,7 @@ services:
       # Zappy AI: ADI Core private gateway. Its dedicated adi-myorder key is
       # server-side only (never a build arg or VITE_ variable). Missing config
       # fails closed to the CSR queue; it never selects an external fallback.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       ZAPPY_AI_BASE_URL: ${ZAPPY_AI_BASE_URL:-}
       ZAPPY_AI_MODEL: ${ZAPPY_AI_MODEL:-}
       ZAPPY_AI_API_KEY: ${ZAPPY_AI_API_KEY:-}

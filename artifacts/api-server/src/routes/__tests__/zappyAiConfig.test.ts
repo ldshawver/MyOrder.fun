@@ -125,6 +125,16 @@ describe("Zappy provider configuration and isolation", () => {
     expect(await postChatCompletion({ tools: [] })).toEqual({ choices: [{ message }] });
   });
 
+  it("rejects a truncated SSE stream and uses a bounded combined signal", async () => {
+    adi();
+    const incomplete = 'data: {"choices":[{"delta":{"content":"Incomplete reply"}}]}\n\n';
+    fetchSpy.mockResolvedValue(new Response(incomplete, { headers: { "Content-Type": "text/event-stream" } }));
+    const signal = new AbortController().signal;
+    await expect((async () => { for await (const chunk of streamChatCompletion({ messages: [] }, signal)) { expect(chunk).toBe("Incomplete reply"); } })()).rejects.toThrow("AI provider returned an incomplete completion");
+    expect(fetchSpy.mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+    expect(fetchSpy.mock.calls[0][1].signal).not.toBe(signal);
+  });
+
   it("streams only bounded OpenAI-compatible SSE deltas from the configured ADI gateway", async () => {
     adi();
     const stream = new ReadableStream<Uint8Array>({ start(controller) {

@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import express, { type RequestHandler } from "express";
 import supertest from "supertest";
 import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 const provider = vi.hoisted(() => vi.fn());
-vi.mock("../../lib/zappyAiProvider", () => ({ postChatCompletion: provider }));
+const stream = vi.hoisted(() => vi.fn());
+vi.mock("../../lib/zappyAiProvider", () => ({ postChatCompletion: provider, streamChatCompletion: stream }));
 
 type Actor = NonNullable<Express.Request["dbUser"]>;
 const actors = new Map<string, Actor>();
@@ -44,7 +46,7 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
     process.env.DATABASE_URL = databaseUrl;
     process.env.DB_SSL = "false";
     database = await import("@workspace/db");
-    const { db, tenantsTable, usersTable } = database;
+    const { db, tenantsTable, usersTable, labTechShiftsTable } = database;
     const [store, otherStore] = await db.insert(tenantsTable).values([
       { name: "Zappy chat fixture", slug: `chat-${randomUUID()}`, status: "active" },
       { name: "Zappy other tenant", slug: `chat-${randomUUID()}`, status: "active" },
@@ -60,6 +62,9 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
     ] as const) {
       const [actor] = await db.insert(usersTable).values({ clerkId: `test_${randomUUID()}`, role, tenantId, status }).returning();
       actors.set(name, actor);
+      if (name === "csr" || name === "secondCsr") {
+        await db.insert(labTechShiftsTable).values({ techId: actor.id, tenantId, status: "active", boxAssignmentId: name === "csr" ? "sales-box-1" : "sales-box-2" });
+      }
     }
     app.use(express.json());
     app.use("/api", (await import("../support-chat")).default);
@@ -67,11 +72,54 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
 
   afterAll(async () => {
     if (!database || !tenantIds.length) return;
-    const { db, supportThreads, usersTable, tenantsTable, pool } = database;
+    const { db, supportThreads, usersTable, tenantsTable, labTechShiftsTable, auditLogsTable, pool } = database;
     await db.delete(supportThreads).where(inArray(supportThreads.tenantId, tenantIds));
+    await db.delete(auditLogsTable).where(inArray(auditLogsTable.tenantId, tenantIds));
+    await db.delete(labTechShiftsTable).where(inArray(labTechShiftsTable.tenantId, tenantIds));
     await db.delete(usersTable).where(inArray(usersTable.tenantId, tenantIds));
     await db.delete(tenantsTable).where(inArray(tenantsTable.id, tenantIds));
     await pool.end();
+  });
+
+  it("applies only the additive 0100 migration after actual 0097/0098/0099 SQL, preserving old chat SQL and histories", async () => {
+    const conn = await database!.pool.connect();
+    const schema = "zappy_migration_" + randomUUID().replaceAll("-", "");
+    const migration = (tag: string) => readFileSync(new URL(`../../../../../lib/db/drizzle/${tag}.sql`, import.meta.url), "utf8");
+    try {
+      await conn.query("BEGIN");
+      await conn.query(`CREATE SCHEMA ${schema}; SET LOCAL search_path TO ${schema},public`);
+      await conn.query(`CREATE TABLE tenants(id integer PRIMARY KEY);
+        CREATE TABLE users(id integer PRIMARY KEY, tenant_id integer NOT NULL REFERENCES tenants(id), UNIQUE(tenant_id,id));
+        CREATE TABLE orders(id integer PRIMARY KEY);
+        CREATE TABLE lab_tech_shifts(id integer PRIMARY KEY, tenant_id integer NOT NULL REFERENCES tenants(id), UNIQUE(tenant_id,id));
+        CREATE TABLE order_notification_jobs(id serial PRIMARY KEY,tenant_id integer,recipient_user_id integer,notification_type text,state text,next_attempt_at timestamptz DEFAULT now(),
+          CONSTRAINT order_notification_jobs_notification_type_check CHECK(notification_type IN('tuya_on','staff_sms')),
+          CONSTRAINT order_notification_jobs_state_check CHECK(state IN('queued','processing','succeeded','skipped','failed','uncertain')));
+        INSERT INTO tenants VALUES(1); INSERT INTO users VALUES(1,1),(2,1); INSERT INTO orders VALUES(1); INSERT INTO lab_tech_shifts VALUES(1,1);`);
+      for (const tag of ["0097_zappy_support_chat","0098_csr_claim_alerts","0099_zappy_scheduled_campaigns"]) await conn.query(migration(tag));
+      await conn.query(`INSERT INTO order_notification_jobs(tenant_id,recipient_user_id,recipient_shift_id,notification_type,state) VALUES(1,2,1,'csr_claim_push','claim_queued');
+        INSERT INTO zappy_campaigns(tenant_id,kind,steps,starts_at,repeat_count,created_by_user_id) VALUES(1,'intro','[{"title":"Fixture"}]',now(),1,2);
+        INSERT INTO support_threads(tenant_id,customer_id,subject,context_key,state) VALUES(1,1,'general','general','closed'),(1,1,'general','general','closed'),(1,1,'checkout','checkout','queued'),(1,1,'general','general','assistant');
+        INSERT INTO support_messages(thread_id,request_id,sender,body) SELECT id,gen_random_uuid(),'customer','Fixture transcript' FROM support_threads;`);
+      const before = await conn.query("SELECT id,state,context_key FROM support_threads ORDER BY id");
+      const transcriptBefore = await conn.query("SELECT thread_id,body FROM support_messages ORDER BY id");
+      await conn.query(migration("0100_zappy_adi_csr_handoff"));
+      expect((await conn.query("SELECT id,state,context_key FROM support_threads ORDER BY id")).rows).toEqual(before.rows);
+      expect((await conn.query("SELECT thread_id,body FROM support_messages ORDER BY id")).rows).toEqual(transcriptBefore.rows);
+      expect((await conn.query("SELECT count(*)::int AS n FROM zappy_campaigns")).rows[0].n).toBe(1);
+      expect((await conn.query("SELECT state FROM order_notification_jobs")).rows[0].state).toBe("claim_queued");
+      // Legacy #455 SQL can still create/claim/close and reopen a thread,
+      // including with two old closed histories for the same context.
+      await conn.query("UPDATE support_threads SET state='claimed',claimant_id=2 WHERE context_key='general' AND state='assistant'");
+      await conn.query("UPDATE support_threads SET state='closed',claimant_id=NULL WHERE context_key='general' AND state='claimed'");
+      const reopened = await conn.query("INSERT INTO support_threads(tenant_id,customer_id,subject,context_key) VALUES(1,1,'general','general') RETURNING id,state");
+      expect(reopened.rows[0].state).toBe("assistant");
+      await conn.query("SAVEPOINT duplicate");
+      await expect(conn.query("INSERT INTO support_threads(tenant_id,customer_id,subject,context_key) VALUES(1,1,'general','general')")).rejects.toMatchObject({code:"23505"});
+      await conn.query("ROLLBACK TO SAVEPOINT duplicate");
+      await conn.query("INSERT INTO support_escalation_jobs(tenant_id,thread_id,recipient_user_id,recipient_shift_id,channel) VALUES(1,$1,2,1,'push')", [reopened.rows[0].id]);
+      expect((await conn.query("SELECT count(*)::int AS n FROM support_escalation_jobs")).rows[0].n).toBe(1);
+    } finally { await conn.query("ROLLBACK"); conn.release(); }
   });
 
   it("persists one thread, hands off on AI outage, and keeps the CSR reply in the customer transcript", async () => {
@@ -87,6 +135,10 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
     const message = { requestId: randomUUID(), body: "Can someone help me finish checkout?" };
     const sent = await post("customer", `/customer/${thread.id}/messages`).send(message).expect(200);
     expect(sent.body.thread.state).toBe("queued");
+    const outbox = await database!.pool.query("SELECT tenant_id,recipient_user_id,channel,extract(epoch FROM next_attempt_at-created_at)::int AS delay FROM support_escalation_jobs WHERE thread_id=$1 ORDER BY channel", [thread.id]);
+    expect(outbox.rows).toHaveLength(4);
+    expect(outbox.rows.every(row => row.tenant_id === tenantIds[0] && [actors.get("csr")!.id, actors.get("secondCsr")!.id].includes(row.recipient_user_id))).toBe(true);
+    expect(outbox.rows.filter(row => row.channel === "sms").every(row => row.delay === 120)).toBe(true);
     const replay = await post("customer", `/customer/${thread.id}/messages`).send(message).expect(200);
     expect(replay.body.messages).toHaveLength(1);
     await post("otherCustomer", `/customer/${thread.id}/messages`).send(message).expect(404);
@@ -99,6 +151,7 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
     expect(claims.map(({ response }) => response.status).sort()).toEqual([200, 409]);
     const winner = claims.find(({ response }) => response.status === 200)!.actor;
     const loser = claims.find(({ response }) => response.status === 409)!.actor;
+    expect((await database!.pool.query("SELECT state FROM support_escalation_jobs WHERE thread_id=$1", [thread.id])).rows.every(row => row.state === "cancelled")).toBe(true);
     await get(loser, `/staff/${thread.id}`).expect(404);
     const reply = { requestId: randomUUID(), body: "I can help with that." };
     await post(winner, `/staff/${thread.id}/messages`).send(reply).expect(200);
@@ -132,4 +185,24 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
     }
     expect((await sending).body.messages.map((entry: { sender: string }) => entry.sender)).toEqual(["customer"]);
   });
+  it("streams a complete assistant message and never persists a partial or late answer", async () => {
+    const { db, supportThreads } = database!;
+    await db.update(supportThreads).set({ state: "closed" }).where(and(eq(supportThreads.tenantId, tenantIds[0]), eq(supportThreads.customerId, actors.get("customer")!.id)));
+    const { body: { thread } } = await post("customer", "/customer").send({ subject: "checkout" }).expect(200);
+    stream.mockImplementationOnce(async function* () { yield "Hello "; yield "there."; });
+    const sent = await post("customer", `/customer/${thread.id}/messages/stream`).send({ requestId: randomUUID(), body: "Hello?" }).expect(200);
+    expect(sent.text).toContain("event: token");
+    expect(sent.text).toContain("Hello ");
+    expect(sent.text).toContain("event: conversation");
+    expect((await get("customer","/customer?subject=checkout").expect(200)).body.messages.map((m: {sender:string;body:string}) => [m.sender,m.body])).toEqual([["customer","Hello?"],["assistant","Hello there."]]);
+    const other = await post("otherCustomer", `/customer/${thread.id}/messages/stream`).send({requestId:randomUUID(),body:"Not my thread"});
+    expect(other.status).toBe(404);
+
+    stream.mockImplementationOnce(async function* () { yield "Partial"; throw new Error("synthetic interruption"); });
+    await post("customer", `/customer/${thread.id}/messages/stream`).send({requestId:randomUUID(),body:"Question two"}).expect(200);
+    const afterPartial = (await get("customer","/customer?subject=checkout").expect(200)).body;
+    expect(afterPartial.thread.state).toBe("queued");
+    expect(afterPartial.messages.filter((m: {sender:string}) => m.sender === "assistant")).toHaveLength(1);
+  });
+
 });

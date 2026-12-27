@@ -104,7 +104,7 @@ export async function* streamChatCompletion(body: Record<string, unknown>, signa
   const config = loadZappyAiConfig();
   let response: Response;
   try {
-    response = await fetch(config.endpoint, { method: "POST", redirect: "error", signal,
+    response = await fetch(config.endpoint, { method: "POST", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       headers: { Accept: "text/event-stream", "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` },
       body: JSON.stringify({ ...body, model: config.model, stream: true }),
     });
@@ -125,5 +125,7 @@ export async function* streamChatCompletion(body: Record<string, unknown>, signa
         if (typeof content === "string" && content) yield content;
       }
     }
+    // Do not persist a partial answer if a gateway disconnects mid-stream.
+    throw new Error("AI provider returned an incomplete completion");
   } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
 }
