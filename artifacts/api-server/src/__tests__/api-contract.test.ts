@@ -138,6 +138,32 @@ import app from "../app";
 import { db } from "@workspace/db";
 
 describe("API contract — /api/* always returns JSON (real assembled app)", () => {
+  it("enforces the browser origin policy in the real assembled app before proxy, auth or parsing", async () => {
+    const trusted = "http://localhost:5173"; // NODE_ENV=test uses explicit dev origins.
+    const health = await supertest(app).get("/api/health");
+    expect(health.status).toBe(200);
+    expect(health.headers["access-control-allow-origin"]).toBeUndefined();
+    const trustedHealth = await supertest(app).get("/api/health").set("Origin", trusted);
+    expect(trustedHealth.status).toBe(200);
+    expect(trustedHealth.headers["access-control-allow-origin"]).toBe(trusted);
+    expect(trustedHealth.headers["access-control-allow-credentials"]).toBe("true");
+    const foreign = "https://untrusted-example.invalid";
+    for (const response of [
+      await supertest(app).get("/api/health").set("Origin", foreign),
+      await supertest(app).options("/api/orders").set("Origin", foreign).set("Access-Control-Request-Method", "POST").set("Access-Control-Request-Headers", "content-type,authorization"),
+      await supertest(app).post("/api/__clerk/v1/client/sessions/synthetic/touch").set("Origin", foreign).set("Cookie", "__session=synthetic").send({}),
+      await supertest(app).post("/api/__contract/sync-throw").set("Cookie", "__session=synthetic").set("Content-Type", "application/json").send("{not valid json"),
+    ]) {
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ error: "BROWSER_ORIGIN_NOT_ALLOWED" });
+      expect(response.headers["access-control-allow-origin"]).toBeUndefined();
+      expect(response.headers["access-control-allow-credentials"]).toBeUndefined();
+    }
+    // A trusted origin still reaches the original body-parser contract.
+    const trustedMutation = await supertest(app).post("/api/__contract/sync-throw").set("Origin", trusted).set("Cookie", "__session=synthetic").set("Content-Type", "application/json").send("{not valid json");
+    expect(trustedMutation.status).toBe(400);
+  });
+
   it("accepts a valid provider signature on the exact WooCommerce POST without a Clerk session", async () => {
     clerkBoundaryControl.reject = true;
     vi.mocked(db.execute).mockClear();

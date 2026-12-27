@@ -1,5 +1,5 @@
 import express, { type Express, type ErrorRequestHandler, type Request, type Response, type NextFunction } from "express";
-import cors from "cors";
+import { browserOriginPolicy } from "./middlewares/browserOriginPolicy";
 import cookieParser from "cookie-parser";
 import pinoHttp from "pino-http";
 import rateLimit from "express-rate-limit";
@@ -41,6 +41,9 @@ app.use(
     },
   }),
 );
+
+// ── Browser origin and cookie-mutation boundary (before Clerk proxy) ──────────
+app.use(browserOriginPolicy());
 
 // ── Clerk proxy (must come before body parsers — streams raw bytes) ──────────
 app.use(CLERK_PROXY_PATH, clerkProxyMiddleware());
@@ -94,9 +97,6 @@ app.use((req, res, next) => {
   }
   next();
 });
-
-// ── CORS ────────────────────────────────────────────────────────────────────
-app.use(cors({ credentials: true, origin: true }));
 
 // ── Raw body for Clerk webhooks (must precede the JSON parser) ───────────────
 app.use("/api/webhooks/clerk", express.raw({ type: "application/json" }));
