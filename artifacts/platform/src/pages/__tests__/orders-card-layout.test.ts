@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 const source = readFileSync(new URL("../orders.tsx", import.meta.url), "utf8");
+const customer = readFileSync(new URL("../../components/CustomerOrders.tsx", import.meta.url), "utf8");
 
 describe("CSR Orders card layout", () => {
   it("renders the restored compact responsive card grid instead of a desktop table", () => {
@@ -12,8 +13,9 @@ describe("CSR Orders card layout", () => {
 
   it("keeps customer tracking isolated from the CSR card workspace", () => {
     expect(source).toContain("if (isCustomer)");
-    expect(source).toContain("<CustomerOrderStage order={liveOrder} />");
-    expect(source).toContain("The API enforces tenant and ownership scoping");
+    expect(source).toContain("<CustomerOrders key={user.id} user={user} />");
+    expect(customer).toContain("data.activeOrders.map");
+    expect(customer).toContain("/api/orders/customer-status");
   });
 
   it("loads the plural CSR workspace from the staff-only queue API and keeps actions server-authorized", () => {

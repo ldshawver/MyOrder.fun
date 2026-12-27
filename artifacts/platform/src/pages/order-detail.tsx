@@ -31,6 +31,8 @@ import { normalizeNotificationRole, usePushNotifications } from "@/hooks/usePush
 import { CatalogNotice } from "@/components/CatalogNotice";
 import { PayPalCheckoutButton } from "@/components/PayPalCheckoutButton";
 import { isOrderAccessFailure } from "@/lib/orderLoadState";
+import { customerOrderStatusLabel, isCustomerOrderClosed } from "@/lib/orderTracker";
+import { canAccessStaffRoute } from "@/lib/routingPolicy";
 
 type OrderWithTracking = Order & {
   serverNow?: string;
@@ -237,40 +239,11 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
-const STATUS_MESSAGES: Record<string, string> = {
-  submitted: "Your order has been received and is awaiting processing by our team.",
-  pending: "Your order has been received and is awaiting processing by our lab team.",
-  in_progress: "A customer service rep has claimed your order.",
-  preparing: "Your order is being prepared.",
-  processing: "Our lab technicians are actively working on your order.",
-  ready: "Your order is ready! Please proceed to collect it.",
-  completed: "Your order has been completed.",
-  delivered: "Your order has been successfully delivered.",
-  cancelled: "This order has been cancelled.",
-};
-
-const FULFILLMENT_STAGE_MESSAGES: Record<string, string> = {
-  submitted: "Order received — waiting for a customer service rep to pick it up.",
-  in_progress: "Claimed — a customer service rep has accepted your order.",
-  accepted: "Claimed — a customer service rep has accepted your order.",
-  preparing: "Your order is being packaged discreetly for pickup.",
-  ready: "Your order is ready for pickup or delivery.",
-  completed: "Your order has been completed. Thanks for shopping with us!",
-  cancelled: "This order has been cancelled.",
-};
-
-function stageMessageFor(order: { fulfillmentStatus?: string | null; status: string }): string {
-  if (order.fulfillmentStatus && FULFILLMENT_STAGE_MESSAGES[order.fulfillmentStatus]) {
-    return FULFILLMENT_STAGE_MESSAGES[order.fulfillmentStatus];
-  }
-  return STATUS_MESSAGES[order.status] ?? "";
-}
-
 export default function OrderDetail() {
   const params = useParams();
   const id = parseInt(params.id || "0", 10);
   const queryClient = useQueryClient();
-  const speedOrderEntry = useSpeedOrderEntry();
+  const entry = useSpeedOrderEntry();
   const { markViewed } = useOrderAttention();
 
   const [noteContent, setNoteContent] = useState("");
@@ -297,6 +270,7 @@ export default function OrderDetail() {
   const { data: user } = useGetCurrentUser({ query: { queryKey: ["getCurrentUser"] } });
   const { getToken } = useAuth();
   const userRole = normalizeNotificationRole(user?.role);
+  const speedOrderEntry = canAccessStaffRoute(user?.role) ? entry : undefined;
   const canEditStatus = userRole === "global_admin" || userRole === "admin" || userRole === "csr";
   const canManageRouting = ["global_admin", "admin", "supervisor"].includes(userRole);
   const canRefund = userRole === "global_admin" || userRole === "admin" || userRole === "supervisor";
@@ -308,7 +282,12 @@ export default function OrderDetail() {
 
   const { data: order, isLoading: isOrderLoading, isError: isOrderError, error: orderError, refetch: refetchOrder, isFetching: isOrderFetching } = useGetOrder(
     id,
-    { query: { enabled: !!id, queryKey: getGetOrderQueryKey(id) } }
+    { query: {
+      enabled: !!id, queryKey: getGetOrderQueryKey(id),
+      refetchInterval: query => isCustomer && !isCustomerOrderClosed(query.state.data?.status ?? "") ? 8000 : false,
+      refetchOnWindowFocus: isCustomer,
+      refetchOnReconnect: isCustomer,
+    } }
   );
 
   const recordedTender = order?.paymentStatus === OrderPaymentStatus.paid
@@ -490,10 +469,6 @@ export default function OrderDetail() {
     }
   };
 
-  const isActiveFulfillment = !!order && order.status !== "closed_for_payment_review" && !["cancelled", "voided", "refunded", "archived"].includes(order.fulfillmentStatus ?? order.status);
-  const isReady = order?.status === "ready";
-  const isDelivered = order?.status === "delivered";
-
   if (isOrderLoading) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh]">
@@ -503,14 +478,18 @@ export default function OrderDetail() {
   }
 
   if (isOrderError) {
-    const deniedOrMissing = isOrderAccessFailure(orderError);
+    const deniedOrMissing = isOrderAccessFailure(orderError)
+      || (typeof orderError === "object" && orderError !== null && "status" in orderError && Number(orderError.status) === 401);
     return (
       <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
         <Package size={32} className="text-muted-foreground mb-4" />
+        {isCustomer && !deniedOrMissing && order && <div className="mb-3 space-y-1">
+          <h2 className="font-semibold">Order #{order.id}: {customerOrderStatusLabel(order)}</h2>
+          <p className="text-xs text-muted-foreground">Last confirmed status. Refresh before traveling or attempting payment.</p>
+        </div>}
         <p className="text-muted-foreground" role="alert" data-testid="order-load-error">{deniedOrMissing ? "This order could not be found or you do not have access to it." : "The order could not be loaded. Your access has not been denied; this may be a temporary service error."}</p>
-        {deniedOrMissing
-          ? <Link href="/orders" className="text-primary hover:underline text-sm mt-2">Back to orders</Link>
-          : <Button className="mt-3" variant="outline" disabled={isOrderFetching} onClick={() => void refetchOrder()}>{isOrderFetching ? "Retrying…" : "Retry"}</Button>}
+        {!deniedOrMissing && <Button className="mt-3" variant="outline" disabled={isOrderFetching} onClick={() => void refetchOrder()}>{isOrderFetching ? "Retrying…" : "Retry"}</Button>}
+        <Link href={speedOrderEntry ? "/staff/orders" : "/orders"} state={speedOrderEntry} className="text-primary hover:underline text-sm mt-2">Back to orders</Link>
       </div>
     );
   }
@@ -520,7 +499,7 @@ export default function OrderDetail() {
       <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
         <Package size={32} className="text-muted-foreground mb-4" />
         <p className="text-muted-foreground">This order could not be found or you do not have access to it.</p>
-        <Link href="/orders" className="text-primary hover:underline text-sm mt-2">Back to orders</Link>
+        <Link href={speedOrderEntry ? "/staff/orders" : "/orders"} state={speedOrderEntry} className="text-primary hover:underline text-sm mt-2">Back to orders</Link>
       </div>
     );
   }
@@ -545,7 +524,7 @@ export default function OrderDetail() {
         </Link>
         {isStaffCloseout && <BackToSpeedOrder />}
         <div className="sm:ml-auto flex items-center gap-3">
-          <StatusBadge status={order.status} />
+          {!isCustomer && <StatusBadge status={order.status} />}
 
         </div>
       </div>
@@ -567,33 +546,12 @@ export default function OrderDetail() {
 
 
 
-      {order.status === "closed_for_payment_review" && <div role="status" className="rounded-xl border border-amber-500/40 p-4">Closed for payment review. The payment remains unresolved. Please contact the store about this order. Its original payment and order history have been retained.</div>}
+      {!isCustomer && order.status === "closed_for_payment_review" && <div role="status" className="rounded-xl border border-amber-500/40 p-4">Closed for payment review. The payment remains unresolved. Please contact the store about this order. Its original payment and order history have been retained.</div>}
       {/* ── Customer waiting view: Hourglass with ETA countdown ────── */}
-      {isCustomer && isActiveFulfillment && (
-        <CustomerOrderStage order={order as OrderWithTracking} />
-      )}
+      {isCustomer && <CustomerOrderStage order={order as OrderWithTracking} />}
 
       {canManageRouting && order.status !== "closed_for_payment_review" && (
         <SupervisorRoutingPanel order={order as OrderWithTracking} getToken={getToken} onMutated={() => queryClient.invalidateQueries({ queryKey: getGetOrderQueryKey(id) })} />
-      )}
-
-      {/* ── Ready / Delivered banner ───────────────────────────────── */}
-      {isCustomer && (isReady || isDelivered) && (
-        <div className={`rounded-2xl p-5 border flex items-center gap-4 ${
-          isReady
-            ? "bg-emerald-500/10 border-emerald-500/25"
-            : "bg-primary/5 border-primary/20"
-        }`}>
-          <CheckCircle2 size={24} className={isReady ? "text-emerald-400 shrink-0" : "text-primary shrink-0"} />
-          <div>
-            <div className={`font-semibold text-sm ${isReady ? "text-emerald-400" : "text-primary"}`}>
-              {isReady ? "Your Order is Ready!" : "Order Delivered"}
-            </div>
-            <div className="text-xs text-muted-foreground mt-0.5">
-              {stageMessageFor(order)}
-            </div>
-          </div>
-        </div>
       )}
 
       <CatalogNotice />

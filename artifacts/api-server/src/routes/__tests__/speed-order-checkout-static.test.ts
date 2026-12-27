@@ -18,6 +18,17 @@ describe("Speed Order member checkout boundary", () => {
     expect(speedOrder).toContain("browseEligible(tenantId), eq(browseCategory, category), gt(catalogItemsTable.id, Number(after))");
   });
 
+  it("limits button designs to authorized tenant pin managers and audits the changed position", () => {
+    const designRoute = speedOrder.slice(speedOrder.indexOf('router.put("/speed-order/design/:slot"'), speedOrder.indexOf('router.put("/speed-order/pins"'));
+    expect(designRoute).toContain('requirePermission("speed_order.pin")');
+    expect(designRoute).toContain("req.authorizedTenantId!");
+    expect(designRoute).toContain("parseSpeedOrderDesign(req.body)");
+    expect(designRoute).toContain("WHERE id = ${tenantId}");
+    expect(designRoute).toContain('action: "speed_order.design_updated"');
+    expect(designRoute).toContain("jsonb_build_object");
+    expect(designRoute).not.toContain("loadSellable");
+  });
+
   it("requires Speed Order and customer-view permissions before delegation", () => {
     expect(orders).toContain('hasPermission(staff, "speed_order.use", tenantId)');
     expect(orders).toContain('hasPermission(staff, "customers.view", tenantId)');

@@ -1,4 +1,5 @@
 import { BackToSpeedOrder } from "@/components/speed-order-navigation";
+import { registerShiftQueryKey } from "@/components/register-mode";
 import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { Component, type ErrorInfo, type ReactNode, useState, useEffect, useCallback } from "react";
 import { useGetCurrentUser, type Order, type OrderItem } from "@workspace/api-client-react";
@@ -68,6 +69,7 @@ type TemplateRow = {
 type InventorySnapshot = { templateItemId: number; quantityStart: number };
 type CsrBoxOption = { id: string; label: string };
 type ShiftLocationOption = { id: string; label: string; address?: string; pickupInstructionId?: string; deliveryOptionId?: string };
+type PickupInstructionOption = { id: string; label: string; instructions: string };
 type DeliveryOption = { id: string; label: string; instructions?: string; separatePaymentRequired?: boolean };
 type PrinterNetworkConfig = { onsiteMode: string; ssid: string; passwordSet?: boolean; raspberryPiBluetooth?: boolean; approvedSsids?: string[] };
 type ShiftSetup = {
@@ -276,6 +278,7 @@ function ClockInPanel({ onClockIn, getToken }: {
   const [boxes, setBoxes] = useState<CsrBoxOption[]>(CLOCK_IN_DEFAULT_BOXES);
   const [boxAssignmentId, setBoxAssignmentId] = useState("sales-box-1");
   const [shiftLocations, setShiftLocations] = useState<ShiftLocationOption[]>([]);
+  const [pickupInstructions, setPickupInstructions] = useState<PickupInstructionOption[]>([]);
   const [deliveryOptions, setDeliveryOptions] = useState<DeliveryOption[]>([]);
   const [printerNetworkConfig, setPrinterNetworkConfig] = useState<PrinterNetworkConfig | null>(null);
   const [shiftLocationId, setShiftLocationId] = useState("sales-box-1");
@@ -329,6 +332,7 @@ function ClockInPanel({ onClockIn, getToken }: {
           const nextShiftLocations = safeArray<ShiftLocationOption>(data.shiftLocationOptions);
           const nextDeliveryOptions = safeArray<DeliveryOption>(data.deliveryOptions);
           setShiftLocations(nextShiftLocations);
+          setPickupInstructions(safeArray<PickupInstructionOption>(data.pickupInstructionOptions));
           setDeliveryOptions(nextDeliveryOptions);
           setPrinterNetworkConfig(data.printerNetworkConfig ?? null);
           setBoxAssignmentId(prev => boxOptions.some(box => box.id === prev) ? prev : (boxOptions[0]?.id ?? "sales-box-1"));
@@ -356,6 +360,10 @@ function ClockInPanel({ onClockIn, getToken }: {
   }, [getToken, boxAssignmentId]);
 
   const mandatoryChecksComplete = wifiReady && printerReady && locationReady;
+  const matchingLocations = shiftLocations.filter(location => location.id === shiftLocationId);
+  const matchingInstructions = matchingLocations.length === 1 && matchingLocations[0]?.pickupInstructionId
+    ? pickupInstructions.filter(instruction => instruction.id === matchingLocations[0]?.pickupInstructionId) : [];
+  const selectedPickup = matchingInstructions.length === 1 ? matchingInstructions[0] : undefined;
   const safeApprovedSsids = safeArray<string>(printerNetworkConfig?.approvedSsids);
 
   const handleSubmit = async () => {
@@ -558,6 +566,16 @@ function ClockInPanel({ onClockIn, getToken }: {
               <input type="radio" name="shift-delivery-mode" value="uber" checked={deliveryMode === "uber"} onChange={() => setDeliveryMode("uber")} className="mt-0.5 size-4 accent-primary" data-testid="radio-delivery-uber" />
               <span className="text-xs">Uber delivers this shift.</span>
             </label>
+          </div>
+
+          {/* The location determines the tenant-approved customer pickup instructions.
+              Show the CSR the exact option before they confirm the shift. */}
+          <div className="md:col-span-3 rounded-xl border border-border/40 bg-background/50 px-4 py-3 text-sm" data-testid="clock-in-pickup-instructions">
+            <div className="font-medium">Customer pickup instructions</div>
+            {selectedPickup?.instructions?.trim() ? <>
+              <p className="mt-1 text-xs font-semibold">{selectedPickup.label}</p>
+              <p className="mt-1 text-xs text-muted-foreground whitespace-pre-wrap">{selectedPickup.instructions}</p>
+            </> : <p className="mt-1 text-xs text-muted-foreground">No configured pickup instructions for the selected location. Add a customer pickup note below or ask an admin to set them.</p>}
           </div>
 
           {/* Custom pickup note */}
@@ -1682,6 +1700,7 @@ function CustomerServiceRepQueueContent() {
       setShift(normalizeActiveShift(responseData.shift as RawShift));
     }
     await refetchShift();
+    await queryClient.invalidateQueries({ queryKey: registerShiftQueryKey });
   };
 
   const handleClockOutConfirm = async (data: {
@@ -1699,6 +1718,7 @@ function CustomerServiceRepQueueContent() {
     setClosedShiftId(response?.shift?.id ?? shift?.id ?? null);
     setShift(null);
     setShowClockOutModal(false);
+    await queryClient.invalidateQueries({ queryKey: registerShiftQueryKey });
   };
 
   // All roles that can clock in — must match SHIFT_OPERATOR_ROLES in shifts.ts

@@ -47,9 +47,7 @@ export const holidaySettingsBody = preferences.extend({ version: z.number().int(
 export type HolidayPreferences = z.infer<typeof preferences>;
 const defaults: HolidayPreferences = { automatic: true, animated: true, disabled: [], manual: null };
 
-export function resolveHoliday(settings: HolidayPreferences, timezone: string, now = new Date()): Holiday | null {
-  if (settings.manual) return settings.manual;
-  if (!settings.automatic) return null;
+function tenantCalendarDate(timezone: string, now: Date) {
   let formatter: Intl.DateTimeFormat;
   const options = { year: "numeric", month: "numeric", day: "numeric" } as const;
   try {
@@ -60,8 +58,22 @@ export function resolveHoliday(settings: HolidayPreferences, timezone: string, n
   }
   const parts = formatter.formatToParts(now);
   const value = (type: string) => Number(parts.find(part => part.type === type)?.value);
-  const year = value("year");
-  const today = date(year, value("month"), value("day")).getTime();
+  return { year: value("year"), month: value("month"), day: value("day") };
+}
+
+// New Year's Day still celebrates the year that just arrived; every other
+// date (including an out-of-season manual preview) looks toward the next one.
+export function newYearDisplayYears(timezone: string, now = new Date()) {
+  const { year, month, day } = tenantCalendarDate(timezone, now);
+  const upcoming = month === 1 && day === 1 ? year : year + 1;
+  return { current: upcoming - 1, upcoming };
+}
+
+export function resolveHoliday(settings: HolidayPreferences, timezone: string, now = new Date()): Holiday | null {
+  if (settings.manual) return settings.manual;
+  if (!settings.automatic) return null;
+  const { year, month, day } = tenantCalendarDate(timezone, now);
+  const today = date(year, month, day).getTime();
   let nearest = Infinity;
   let selected: Holiday | null = null;
   for (const id of ids) {
@@ -95,5 +107,7 @@ export async function loadHolidaySettings(tenantId: number, executor: Pick<typeo
 
 export async function holidayDisplay(tenantId: number) {
   const { settings, timezone } = await loadHolidaySettings(tenantId);
-  return { theme: resolveHoliday(settings, timezone), animated: settings.animated };
+  const now = new Date();
+  const theme = resolveHoliday(settings, timezone, now);
+  return { theme, animated: settings.animated, ...(theme === "newyear" ? { newYear: newYearDisplayYears(timezone, now) } : {}) };
 }

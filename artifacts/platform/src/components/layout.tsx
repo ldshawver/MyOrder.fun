@@ -40,6 +40,9 @@ import { normalizeNotificationRole, usePushNotifications } from "@/hooks/usePush
 import { FloatingFeedbackButton } from "@/components/FloatingFeedbackButton";
 import { useListNotifications, getListNotificationsQueryKey } from "@workspace/api-client-react";
 import { shouldShowGeneralQueueBanner } from "@/lib/queueVisibility";
+import { canAccessStaffRoute } from "@/lib/routingPolicy";
+import { speedOrderEntry, useSpeedOrderEntry, useOrderAttention } from "@/components/speed-order-navigation";
+import { isRegisterRoute, isShiftControlledCsr, useRegisterMode } from "@/components/register-mode";
 
 type NavItem = {
   href: string;
@@ -64,6 +67,9 @@ function roleCanSee(roles: string[], userRole: string): boolean {
 
 export default function Layout({ children, user }: { children: ReactNode, user: UserProfile }) {
   const [location] = useLocation();
+  const registerEntry = useSpeedOrderEntry();
+  const registerMode = useRegisterMode();
+  const { unreadIds } = useOrderAttention();
   const { signOut } = useClerk();
   const { getToken } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -303,19 +309,29 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
     );
   }
 
-  if (location === "/staff/speed-order") {
-    return (
-      <main className="h-dvh overflow-y-auto bg-background text-foreground" aria-label="Speed Order register">
-        {children}
-      </main>
-    );
-  }
+  const speedScreen = location === "/staff/speed-order";
+  const shiftControlled = isShiftControlledCsr(user);
+  const automaticRegister = shiftControlled && registerMode.active && isRegisterRoute(location);
+  // Administrators, supervisors and the configured owner retain the original
+  // explicitly selected Speed Order mode. A CSR needs a verified active shift.
+  const manualRegister = !shiftControlled && canAccessStaffRoute(user.role)
+    && (speedScreen || (!!registerEntry && (/^\/staff\/orders\/?$/.test(location) || /^\/orders\/\d+\/?$/.test(location))));
+  const register = automaticRegister || manualRegister;
+  const registerLabel = speedScreen ? "Speed Order register" : location === "/staff" ? "Shift register" : location.startsWith("/csr-settings") ? "Register settings" : "Register orders";
+  const registerLinks = [
+    { href: "/staff/speed-order", label: "Speed Order" },
+    { href: "/staff/orders", label: "Orders" },
+    { href: "/staff", label: "Shift Info" },
+    { href: "/csr-settings", label: "CSR Settings" },
+  ];
 
+  // Keep the page subtree mounted when shift verification changes the chrome.
+  // In particular, clock-out must not discard the just-completed receipt view.
   return (
     <div className="min-h-[100dvh] bg-background text-foreground flex font-sans">
 
       {/* ── Desktop Sidebar ──────────────────────────────────────────── */}
-      <aside className="w-64 border-r border-border/50 bg-sidebar flex-col hidden md:flex shrink-0">
+      {!register && <aside className="w-64 border-r border-border/50 bg-sidebar flex-col hidden md:flex shrink-0">
         {/* Logo */}
         <div className="p-5 border-b border-border/40">
           <Link href="/catalog" className="flex items-center gap-3 group">
@@ -385,10 +401,10 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
             <span>Sign Out</span>
           </button>
         </div>
-      </aside>
+      </aside>}
 
       {/* ── Mobile Slide-over Menu ───────────────────────────────────── */}
-      {mobileMenuOpen && (
+      {!register && mobileMenuOpen && (
         <div className="md:hidden fixed inset-0 z-50 flex">
           <div
             className="absolute inset-0 bg-black/60 backdrop-blur-sm"
@@ -463,7 +479,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
       <div className="flex-1 flex flex-col h-[100dvh] overflow-hidden bg-background min-w-0">
 
         {/* Mobile top bar */}
-        <header className="md:hidden flex items-center justify-between px-4 py-3 border-b border-border/40 bg-sidebar/80 backdrop-blur shrink-0">
+        {!register && <header className="md:hidden flex items-center justify-between px-4 py-3 border-b border-border/40 bg-sidebar/80 backdrop-blur shrink-0">
           <button
             onClick={() => setMobileMenuOpen(true)}
             className="text-muted-foreground hover:text-foreground p-1.5 rounded-lg hover:bg-sidebar-accent/60 transition-colors"
@@ -483,12 +499,25 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
               <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-destructive border-2 border-sidebar" data-testid="badge-notif-dot-mobile" />
             )}
           </Link>
-        </header>
+        </header>}
+
+        {automaticRegister && !speedScreen && (
+          <nav aria-label="Register navigation" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/50 bg-background px-4 py-2">
+            {registerLinks.map(({ href, label }) => {
+              const active = href === "/staff/orders" ? location === "/orders" || location === href || /^\/orders\/\d+\/?$/.test(location)
+                : href === "/csr-settings" ? location === href || location.startsWith(href + "/") : location === href;
+              return <Link key={href} href={href} state={speedOrderEntry} aria-current={active ? "page" : undefined}
+                className={`rounded-lg border px-4 py-2 text-sm font-semibold ${active ? "border-primary/50 bg-primary/15 text-primary" : "border-border text-foreground hover:bg-muted"}`}>
+                {label}{href === "/staff/orders" && unreadIds.length > 0 && <span className="ml-2 rounded-full bg-cyan-200 px-2 text-xs font-bold text-slate-900">{unreadIds.length} new</span>}
+              </Link>;
+            })}
+          </nav>
+        )}
 
         {/* Page content with animated transitions */}
-        <main className="flex-1 overflow-y-auto relative">
+        <main className="flex-1 min-h-0 overflow-y-auto relative" aria-label={register ? registerLabel : undefined}>
           {/* Electric flash overlay — fires on every route change */}
-          <motion.div
+          {!register && <motion.div
             key={`flash-${location}`}
             className="absolute inset-0 pointer-events-none"
             style={{
@@ -498,18 +527,18 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
             initial={{ opacity: 1 }}
             animate={{ opacity: 0 }}
             transition={{ duration: 0.5, ease: "easeOut" }}
-          />
+          />}
 
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={location}
-              className="p-4 md:p-8 max-w-7xl mx-auto pb-24 md:pb-8"
-              initial={{ opacity: 0, y: 18, scale: 0.99 }}
+              className={register ? speedScreen ? "min-h-full" : "p-4 md:p-6 min-h-full" : "p-4 md:p-8 max-w-7xl mx-auto pb-24 md:pb-8"}
+              initial={register ? false : { opacity: 0, y: 18, scale: 0.99 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -10, scale: 1.01 }}
-              transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
+              exit={register ? undefined : { opacity: 0, y: -10, scale: 1.01 }}
+              transition={register ? { duration: 0 } : { duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
             >
-              {shouldShowGeneralQueueBanner({
+              {!register && shouldShowGeneralQueueBanner({
                 canManageQueue: showOperationalQueueStatus,
                 isCustomer,
                 hasQueueStatus: Boolean(queueStatus),
@@ -535,10 +564,10 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
         </main>
 
         {/* Floating Feedback button — sits above the mobile tab bar */}
-        <FloatingFeedbackButton />
+        {!register && <FloatingFeedbackButton />}
 
         {/* ── Mobile Bottom Tab Bar ────────────────────────────────── */}
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-sidebar/95 backdrop-blur-xl border-t border-border/50 bottom-nav-safe z-40">
+        {!register && <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-sidebar/95 backdrop-blur-xl border-t border-border/50 bottom-nav-safe z-40">
           <div className="flex items-center justify-around px-2 py-2">
             {mobileNavItems.map((item) => {
               const active = isActive(item.href);
@@ -570,7 +599,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
               <span className="text-[10px] font-medium">Account</span>
             </Link>
           </div>
-        </nav>
+        </nav>}
       </div>
     </div>
   );

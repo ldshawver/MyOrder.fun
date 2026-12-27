@@ -46,11 +46,12 @@ describe("Uber Direct security boundaries", () => {
       return new Response(JSON.stringify({ id: "dqt_synthetic_fixture", fee: 1099, expires: "2026-11-02T18:15:00.000Z", dropoff_eta: "2026-11-02T19:00:00.000Z" }), { status: 200 });
     });
     try {
-      await createUberDeliveryQuote({ pickupAddress: "100 Synthetic Pickup Way, Fixture City, CA 90001", dropoffAddress: "200 Synthetic Dropoff Way, Fixture City, CA 90002", pickupLatitude: 34.000001, pickupLongitude: -118.000001, pickupReadyAt: new Date("2026-11-02T18:00:00.000Z"), pickupDeadlineAt: new Date("2026-11-02T18:20:00.000Z"), dropoffReadyAt: new Date("2026-11-02T18:20:00.000Z"), dropoffDeadlineAt: new Date("2026-11-02T19:20:00.000Z"), pickupPhoneNumber: "+15555550101", dropoffPhoneNumber: "+15555550102", manifestTotalValue: 4321, externalStoreId: "synthetic-store-fixture-917" }, { tenantId: 917, environment: "sandbox", customerId: "synthetic-customer-fixture", clientId: "synthetic-client-fixture", clientSecret: "synthetic-secret-fixture" });
+      await createUberDeliveryQuote({ pickupAddress: "100 Synthetic Pickup Way, Fixture City, CA 90001", dropoffAddress: "200 Synthetic Dropoff Way, Fixture City, CA 90002", pickupLatitude: 34.000001, pickupLongitude: -118.000001, pickupReadyAt: new Date("2026-11-02T18:00:00.000Z"), pickupDeadlineAt: new Date("2026-11-02T18:20:00.000Z"), dropoffReadyAt: new Date("2026-11-02T18:20:00.000Z"), dropoffDeadlineAt: new Date("2026-11-02T19:20:00.000Z"), pickupPhoneNumber: "(555) 555-0101", dropoffPhoneNumber: "1 555 555 0102", manifestTotalValue: 4321, externalStoreId: "synthetic-store-fixture-917" }, { tenantId: 917, environment: "sandbox", customerId: "synthetic-customer-fixture", clientId: "synthetic-client-fixture", clientSecret: "synthetic-secret-fixture" });
       expect(calls).toHaveLength(1);
       expect(calls[0].url).toContain("/v1/customers/synthetic-customer-fixture/delivery_quotes");
       expect(calls[0].url).not.toContain("/deliveries/");
       expect(calls[0].body.manifest_total_value).toBe(4321);
+      expect(calls[0].body).toMatchObject({ pickup_phone_number: "+15555550101", dropoff_phone_number: "+15555550102" });
     } finally { fetchSpy.mockRestore(); }
   });
   it("normalizes a complete plain-text delivery address into provider fields", () => {
@@ -107,10 +108,10 @@ describe("Uber Direct security boundaries", () => {
     });
     try {
       const address = normalizeUberAddress("500 Test Street, Testville, CA 94105");
-      await createUberDelivery({ quoteId: "dqt_synthetic", externalOrderReference: "myorder-917-42", pickupAddress: address, pickupName: "Test Shop", pickupPhoneNumber: "+15555550111", dropoffAddress: address, dropoffName: "Test Customer", dropoffPhoneNumber: "+15555550222", manifestItems: [{ name: "Test Item", quantity: 1 }] }, config);
+      await createUberDelivery({ quoteId: "dqt_synthetic", externalOrderReference: "myorder-917-42", pickupAddress: address, pickupName: "Test Shop", pickupPhoneNumber: "(555) 555-0111", dropoffAddress: address, dropoffName: "Test Customer", dropoffPhoneNumber: "555.555.0222", manifestItems: [{ name: "Test Item", quantity: 1 }] }, config);
       const createCall = calls.find(call => call.init.method === "POST" && !call.url.includes("/cancel") && !call.url.includes("/oauth/"));
       expect(createCall?.url).toContain("/customers/synthetic%2Fcustomer/deliveries");
-      expect(JSON.parse(String(createCall?.init.body))).toMatchObject({ external_id: "myorder-917-42", quote_id: "dqt_synthetic" });
+      expect(JSON.parse(String(createCall?.init.body))).toMatchObject({ external_id: "myorder-917-42", quote_id: "dqt_synthetic", pickup_phone_number: "+15555550111", dropoff_phone_number: "+15555550222" });
       expect(JSON.parse(String(createCall?.init.body))).not.toHaveProperty("external_order_id");
       expect((await listUberDeliveries(config)).deliveries).toHaveLength(1);
       expect((await getUberDelivery("del_synthetic", config)).external_id).toBe("myorder-917-42");
