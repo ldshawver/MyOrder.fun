@@ -1,6 +1,7 @@
 import { Link } from "wouter";
 import { speedOrderEntry, useOrderAttention } from "@/components/speed-order-navigation";
 import "./speed-order.css";
+import { DEFAULT_REGISTER_DESIGN, RegisterDesignEditor, RegisterTileContent, registerButtonColors, type RegisterDesign } from "@/components/speed-order-button-design";
 import { StaffSupportInbox } from "@/components/zappy-support-chat";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -11,9 +12,9 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Input } from "@/components/ui/input";
 import { useStorefrontClosure } from "@/components/StorefrontClosureNotice";
 
-type Slot = { slot: number; source: "pin" | "rank" | "empty"; catalogItemId: number | null; units: number; name: string | null; price: number | null; imageUrl: string | null };
+type Slot = { slot: number; source: "pin" | "rank" | "empty"; catalogItemId: number | null; units: number; name: string | null; price: number | null; imageUrl: string | null; design?: RegisterDesign | null };
 
-type RegisterProduct = { id: number; name: string; price: number };
+type RegisterProduct = { id: number; name: string; price: number; imageUrl?: string | null; design?: RegisterDesign | null };
 
 type Member = { id: number; name: string; terms?: { text: string; version: number } };
 type PickupLocation = { locationId: number; locationName: string; configured: boolean; immediateAvailable: boolean; slots: Array<{ at: string; label: string }>; message: string };
@@ -39,6 +40,7 @@ export default function SpeedOrder() {
   const { data: activeClosure } = useStorefrontClosure();
   const [canPin, setCanPin] = useState(false);
   const [editSlot, setEditSlot] = useState<number | null>(null);
+  const [draftDesign, setDraftDesign] = useState<RegisterDesign>(DEFAULT_REGISTER_DESIGN);
   const [term, setTerm] = useState("");
   const [saving, setSaving] = useState(false);
   const [editError, setEditError] = useState("");
@@ -158,8 +160,8 @@ export default function SpeedOrder() {
     getNextPageParam: page => page.nextCursor ?? undefined,
   });
   const products = category === null
-    ? slots.flatMap(({ catalogItemId, name, price }) =>
-      catalogItemId !== null && name !== null && price !== null ? [{ id: catalogItemId, name, price }] : [])
+    ? slots.flatMap(({ catalogItemId, name, price, imageUrl, design }) =>
+      catalogItemId !== null && name !== null && price !== null ? [{ id: catalogItemId, name, price, imageUrl, design }] : [])
     : categoryItems.data?.pages.flatMap(page => page.items) ?? [];
 
   const loadTopTwelve = useCallback(async () => {
@@ -339,6 +341,7 @@ export default function SpeedOrder() {
 
   function edit(slot: number | null) {
     setEditSlot(slot); setTerm(""); setEditError("");
+    setDraftDesign(slots.find(s => s.slot === slot)?.design ?? DEFAULT_REGISTER_DESIGN);
   }
   async function saveSlot(id: number | null) {
     if (!canPin || editSlot === null || saving || itemCount || busy) return;
@@ -354,6 +357,19 @@ export default function SpeedOrder() {
       setEditError(error instanceof Error ? error.message : "Could not save Top Sellers.");
     } finally { setSaving(false); }
   }
+
+  async function saveDesign() {
+    if (!canPin || editSlot === null || saving || itemCount || busy) return;
+    setSaving(true); setEditError("");
+    try {
+      await request(`/api/speed-order/design/${editSlot}`, { method: "PUT", body: JSON.stringify(draftDesign) });
+      edit(null);
+      await loadTopTwelve();
+    } catch (error) {
+      setEditError(error instanceof Error ? error.message : "Could not save button design.");
+    } finally { setSaving(false); }
+  }
+  const editingProduct = slots.find(s => s.slot === editSlot);
 
   if (success) return <section className="mx-auto max-w-lg py-8" data-testid="speed-order-success"><div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-6 text-center"><CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" /><h1 className="mt-3 text-2xl font-bold">Order complete</h1><p className="mt-2">Order #{success.orderId} · ${success.total.toFixed(2)}</p><p className="text-sm text-muted-foreground">Change due: ${success.change.toFixed(2)}</p><Button className="mt-5 w-full min-h-12" onClick={() => setSuccess(null)}>Start another Speed Order</Button></div></section>;
 
@@ -511,6 +527,13 @@ export default function SpeedOrder() {
             : <p>No matching items.</p>)}
           {slots.some(s => s.slot === editSlot && s.source === "pin") &&
             <Button variant="outline" onClick={() => void saveSlot(null)}>Use automatic ranking</Button>}
+          <RegisterDesignEditor key={editSlot} design={draftDesign} onChange={setDraftDesign}
+            name={editingProduct?.name ?? "Product name"} price={editingProduct?.price ?? null}
+            imageUrl={editingProduct?.imageUrl ?? null} />
+          <div className="flex flex-wrap gap-2">
+            <Button type="button" disabled={saving || !!busy || !!itemCount} onClick={() => void saveDesign()}>Save button design</Button>
+            <Button type="button" variant="outline" onClick={() => setDraftDesign(DEFAULT_REGISTER_DESIGN)}>Reset design</Button>
+          </div>
           {editError && <p role="alert">{editError}</p>}
         </fieldset>
       ) : (
@@ -522,9 +545,9 @@ export default function SpeedOrder() {
                   setSaleProducts(current => ({ ...current, [product.id]: product }));
                   changeQuantity(product.id, 1);
                 }}
+                style={registerButtonColors(product.design?.color)}
                 className="flex min-h-24 touch-manipulation flex-col justify-between gap-2 rounded-xl border border-teal-600/55 bg-teal-950 p-3 text-left font-semibold text-teal-100 hover:bg-teal-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50">
-                <span className="break-words">{product.name}</span>
-                <span className="text-sm tabular-nums">${product.price.toFixed(2)}</span>
+                <RegisterTileContent name={product.name} price={product.price} imageUrl={product.imageUrl} design={product.design} />
               </button>
             ))}
           </div>
