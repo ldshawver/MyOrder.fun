@@ -50,11 +50,13 @@ export type RoutingDecision = {
   promisedMinutes: number;
 };
 
+type RoutingExecutor = Pick<typeof db, "select" | "execute">;
+
 let shiftRoutingConfigSchemaEnsured = false;
 
-export async function ensureShiftRoutingConfigSchema(): Promise<void> {
+export async function ensureShiftRoutingConfigSchema(executor: RoutingExecutor = db): Promise<void> {
   if (shiftRoutingConfigSchemaEnsured) return;
-  await db.execute(sql`CREATE TABLE IF NOT EXISTS "shift_routing_config" (
+  await executor.execute(sql`CREATE TABLE IF NOT EXISTS "shift_routing_config" (
     "id" serial PRIMARY KEY,
     "tenant_id" integer NOT NULL REFERENCES "tenants"("id"),
     "allow_multiple_active_shifts" boolean NOT NULL DEFAULT false,
@@ -65,21 +67,21 @@ export async function ensureShiftRoutingConfigSchema(): Promise<void> {
     "created_at" timestamp with time zone NOT NULL DEFAULT now(),
     "updated_at" timestamp with time zone NOT NULL DEFAULT now()
   )`);
-  await db.execute(sql`CREATE INDEX IF NOT EXISTS "shift_routing_config_tenant_idx" ON "shift_routing_config" ("tenant_id")`);
-  shiftRoutingConfigSchemaEnsured = true;
+  await executor.execute(sql`CREATE INDEX IF NOT EXISTS "shift_routing_config_tenant_idx" ON "shift_routing_config" ("tenant_id")`);
+  if (executor === db) shiftRoutingConfigSchemaEnsured = true;
 }
 
-async function getRoutingSettings(tenantId: number): Promise<{ rule: RoutingRule; defaultEtaMinutes: number }> {
+async function getRoutingSettings(tenantId: number, executor: RoutingExecutor): Promise<{ rule: RoutingRule; defaultEtaMinutes: number }> {
   if (!Number.isSafeInteger(tenantId) || tenantId <= 0) throw new Error("Tenant is required for order routing");
-  const [s] = await db.select().from(adminSettingsTable).where(eq(adminSettingsTable.tenantId, tenantId)).limit(1);
+  const [s] = await executor.select().from(adminSettingsTable).where(eq(adminSettingsTable.tenantId, tenantId)).limit(1);
   const rule = (s?.orderRoutingRule as RoutingRule | undefined) ?? "round_robin";
   const defaultEtaMinutes = s?.defaultEtaMinutes ?? 30;
   return { rule, defaultEtaMinutes };
 }
 
-export async function getApprovedMultiShiftConfig(tenantId: number) {
-  await ensureShiftRoutingConfigSchema();
-  const [config] = await db.select().from(shiftRoutingConfigTable)
+export async function getApprovedMultiShiftConfig(tenantId: number, executor: RoutingExecutor = db) {
+  await ensureShiftRoutingConfigSchema(executor);
+  const [config] = await executor.select().from(shiftRoutingConfigTable)
     .where(eq(shiftRoutingConfigTable.tenantId, tenantId))
     .orderBy(sql`${shiftRoutingConfigTable.approvedAt} DESC NULLS LAST`, sql`${shiftRoutingConfigTable.createdAt} DESC`)
     .limit(1);
@@ -148,8 +150,8 @@ export function isShiftOrderRoutable(shift: {
   return getShiftReadiness(shift).ready;
 }
 
-export async function listActiveCsrs(tenantId?: number): Promise<ActiveCsr[]> {
-  const rows = await db
+export async function listActiveCsrs(tenantId?: number, executor: RoutingExecutor = db): Promise<ActiveCsr[]> {
+  const rows = await executor
     .select({
       userId: labTechShiftsTable.techId,
       shiftId: labTechShiftsTable.id,
@@ -195,8 +197,8 @@ export async function isActiveCsr(userId: number): Promise<boolean> {
   return all.some(c => c.userId === userId);
 }
 
-export async function decideRouting(tenantId: number): Promise<RoutingDecision> {
-  const { rule, defaultEtaMinutes } = await getRoutingSettings(tenantId);
+export async function decideRouting(tenantId: number, executor: RoutingExecutor = db): Promise<RoutingDecision> {
+  const { rule, defaultEtaMinutes } = await getRoutingSettings(tenantId, executor);
   const eta = new Date(Date.now() + defaultEtaMinutes * 60_000);
   // Routing behavior:
   // 1. Find active CSR shifts.
@@ -224,7 +226,7 @@ export async function decideRouting(tenantId: number): Promise<RoutingDecision> 
     promisedMinutes: defaultEtaMinutes,
   };
 
-  const active = await listActiveCsrs(tenantId);
+  const active = await listActiveCsrs(tenantId, executor);
   if (active.length === 0) return { ...baseGeneral, rule };
 
   // Spec: exactly one active CSR → always assign to that CSR regardless of
@@ -247,19 +249,19 @@ export async function decideRouting(tenantId: number): Promise<RoutingDecision> 
     };
   }
 
-  const approved = await getApprovedMultiShiftConfig(tenantId);
+  const approved = await getApprovedMultiShiftConfig(tenantId, executor);
   const configuredStrategy = approved?.routingStrategy ?? rule;
   const routingRule = configuredStrategy === "default_queue" || configuredStrategy === "manual" || configuredStrategy === "supervisor_manual_assignment"
     ? "round_robin" : configuredStrategy;
   let pick: ActiveCsr;
   if (rule === "least_recent_order") {
-    const stats = await db
+    const stats = await executor
       .select({
         userId: ordersTable.assignedCsrUserId,
         last: sql<Date | null>`MAX(${ordersTable.acceptedAt})`,
       })
       .from(ordersTable)
-      .where(sql`${ordersTable.assignedCsrUserId} IS NOT NULL`)
+      .where(and(eq(ordersTable.tenantId, tenantId), sql`${ordersTable.assignedCsrUserId} IS NOT NULL`))
       .groupBy(ordersTable.assignedCsrUserId);
     const lastByUser = new Map<number, number>();
     for (const r of stats) {
@@ -270,13 +272,13 @@ export async function decideRouting(tenantId: number): Promise<RoutingDecision> 
     )[0]!;
   } else {
     // round_robin (default): least-recently routed-to
-    const stats = await db
+    const stats = await executor
       .select({
         userId: ordersTable.assignedCsrUserId,
         last: sql<Date | null>`MAX(${ordersTable.routedAt})`,
       })
       .from(ordersTable)
-      .where(sql`${ordersTable.assignedCsrUserId} IS NOT NULL`)
+      .where(and(eq(ordersTable.tenantId, tenantId), sql`${ordersTable.assignedCsrUserId} IS NOT NULL`))
       .groupBy(ordersTable.assignedCsrUserId);
     const lastByUser = new Map<number, number>();
     for (const r of stats) {
