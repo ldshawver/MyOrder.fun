@@ -15,7 +15,6 @@ import { loadPickupSchedule, pickupOperatingWindow, pickupScheduleInputSchema, v
 import { pushRaspberryPiWifi } from "../lib/raspberryPiWifi";
 
 import { closureSettingsBody, loadStorefrontClosures, STOREFRONT_CLOSURE_LOCK } from "../lib/storefrontClosures";
-import { parseSteps } from "../lib/zappyCampaigns";
 import { holidaySettingsBody, holidayThemes, loadHolidaySettings } from "../lib/holidayDecorations";
 
 const router: IRouter = Router();
@@ -1153,10 +1152,11 @@ router.put("/admin/concierge/promoted", requireRole("global_admin", "admin"), as
 
 // ─── Concierge Intro Steps ────────────────────────────────────────────────────
 
-// GET /api/concierge/intro-steps — any authenticated user
-router.get("/concierge/intro-steps", async (req, res): Promise<void> => {
-  const s = await getOrCreateSettings({ tenantId: req.authorizedTenantId! });
-  res.json(parseSteps(s.conciergeIntroSteps));
+// Legacy clients must not receive an unpublished supervisor draft or bypass
+// campaign schedule/recipient counters. New clients request the login claim.
+router.get("/concierge/intro-steps", async (_req, res): Promise<void> => {
+  res.set("Cache-Control", "no-store");
+  res.json([]);
 });
 
 export { getOrCreateSettings, getDecryptedWooCreds };
