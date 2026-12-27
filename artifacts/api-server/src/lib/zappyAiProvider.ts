@@ -10,7 +10,7 @@ let warnedMissingConfiguration = false;
 function unavailable(): never {
   if (!warnedMissingConfiguration) {
     warnedMissingConfiguration = true;
-    logger.warn("Zappy AI configuration unavailable; using catalog fallback replies");
+    logger.warn("Zappy AI configuration unavailable; support chat will require CSR handoff");
   }
   throw new AiNotConfiguredError();
 }
@@ -32,15 +32,9 @@ export function loadZappyAiConfig(): { endpoint: string; model: string; apiKey?:
   const base = process.env.ZAPPY_AI_BASE_URL?.trim();
   const model = process.env.ZAPPY_AI_MODEL?.trim();
   const key = process.env.ZAPPY_AI_API_KEY?.trim();
-  // Preserve existing installations until an operator explicitly configures
-  // ADI. Once any new setting is supplied, never borrow the OpenAI credential
-  // or silently route an ADI outage back to OpenAI.
-  if (!base && !model && !key) {
-    const legacyKey = process.env.OPENAI_API_KEY?.trim();
-    if (!legacyKey) return unavailable();
-    return { endpoint: "https://api.openai.com/v1/chat/completions", model: "gpt-4o-mini", apiKey: legacyKey };
-  }
-  if (!base || !model || model.length > 200 || Array.from(model).some(char => char.charCodeAt(0) < 32) || (key && /[\r\n]/.test(key))) return unavailable();
+  // Zappy is deliberately ADI-only. An unavailable private gateway triggers
+  // a human handoff; it must never leak a conversation to a paid/public model.
+  if (!base || !model || !key || model.length > 200 || Array.from(model).some(char => char.charCodeAt(0) < 32) || /[\r\n]/.test(key)) return unavailable();
   let url: URL;
   try { url = new URL(base); } catch { return unavailable(); }
   if (url.username || url.password || url.search || url.hash ||
@@ -102,4 +96,34 @@ export async function postChatCompletion(body: Record<string, unknown>): Promise
     // eslint-disable-next-line preserve-caught-error -- Provider errors may contain credentials; do not retain them.
     throw new Error("AI provider request failed");
   }
+}
+
+/** OpenAI-compatible SSE adapter. The caller owns the client disconnect
+ * signal; neither a browser nor a model can choose the destination/model. */
+export async function* streamChatCompletion(body: Record<string, unknown>, signal: AbortSignal): AsyncGenerator<string> {
+  const config = loadZappyAiConfig();
+  let response: Response;
+  try {
+    response = await fetch(config.endpoint, { method: "POST", redirect: "error", signal,
+      headers: { Accept: "text/event-stream", "Content-Type": "application/json", Authorization: `Bearer ${config.apiKey}` },
+      body: JSON.stringify({ ...body, model: config.model, stream: true }),
+    });
+  } catch { throw new Error("AI provider request failed"); }
+  if (!response.ok || !response.body) { await response.body?.cancel().catch(() => undefined); throw new Error(`AI API error: ${response.status}`); }
+  const reader = response.body.getReader(); const decoder = new TextDecoder(); let pending = ""; let size = 0;
+  try {
+    while (true) {
+      const next = await reader.read(); if (next.done) break;
+      size += next.value.byteLength; if (size > 262_144) throw new Error("AI provider returned an invalid completion");
+      pending += decoder.decode(next.value, { stream: true });
+      const lines = pending.split(/\r?\n/); pending = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim(); if (data === "[DONE]") return;
+        let parsed: unknown; try { parsed = JSON.parse(data); } catch { throw new Error("AI provider returned an invalid completion"); }
+        const content = (parsed as { choices?: Array<{ delta?: { content?: unknown } }> }).choices?.[0]?.delta?.content;
+        if (typeof content === "string" && content) yield content;
+      }
+    }
+  } finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
 }
