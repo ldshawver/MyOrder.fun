@@ -50,7 +50,7 @@ export function buildKnowledgeRegistry(opts: { cashDiscount?: CashDiscountSettin
       id: "members_only",
       topic: "Membership and access",
       status: "verified",
-      statement: "This store is members-only. Customers must be signed in with an approved member account to browse, chat with Zappy, or place orders. There is no guest or anonymous checkout. Orders a CSR places on a member's behalf belong to that member's account.",
+      statement: "This store is members-only. Customers must be signed in with an approved member account to browse, chat with Zappy, or place orders. There is no guest or anonymous customer self-service checkout. Staff may use their authorized cash-only guest register flow; customers cannot use it themselves. Orders a CSR places on a member's behalf belong to that member's account.",
       source: "artifacts/api-server/src/lib/auth.ts (requireAuth/requireApproved), routes/orders.ts, routes/ai.ts",
       owner: OWNER, verifiedOn: VERIFIED_ON, verifiedBy: BY_CODE,
       notes: "Production enforcement still to be confirmed in STAGING.",
