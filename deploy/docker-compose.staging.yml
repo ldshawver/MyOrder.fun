@@ -70,10 +70,9 @@ services:
       # Stable staging-only key for tenant credentials at rest. It must be
       # managed outside source control and must not be changed between deploys.
       SETTINGS_ENC_KEY: ${SETTINGS_ENC_KEY:-}
-      # Zappy AI: a separate, restricted staging key from the protected staging
-      # env file. Server-side only (never a build arg or VITE_ variable). Empty
-      # or missing means Zappy answers from the catalog fallback.
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # Zappy AI: ADI Core private gateway. Its dedicated adi-myorder key is
+      # server-side only (never a build arg or VITE_ variable). Missing config
+      # fails closed to the CSR queue; it never selects an external fallback.
       ZAPPY_AI_BASE_URL: ${ZAPPY_AI_BASE_URL:-}
       ZAPPY_AI_MODEL: ${ZAPPY_AI_MODEL:-}
       ZAPPY_AI_API_KEY: ${ZAPPY_AI_API_KEY:-}

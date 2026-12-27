@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { Input } from "@/components/ui/input";
 
 type Context = { subject: "general" | "checkout" } | { subject: "order"; orderId: number };
-type Thread = { id: string; state: "assistant" | "queued" | "claimed" | "closed"; subject: Context["subject"]; orderId: number | null };
+type Thread = { id: string; state: "AI_ACTIVE" | "WAITING_FOR_CSR" | "CSR_ACTIVE" | "RESOLVED"; subject: Context["subject"]; orderId: number | null; escalationReason?: string | null };
 type Message = { id: number; sender: "customer" | "assistant" | "staff"; body: string };
 type Conversation = { thread: Thread | null; messages: Message[] };
 
@@ -32,7 +32,16 @@ function useSupportRequest() {
     }
     return response.json() as Promise<T>;
   }, [getToken]);
-  return { request, sessionId, orgId };
+  const stream = useCallback(async <T,>(path: string, body: object): Promise<T> => {
+    const token = await getToken(); if (!token) throw new Error("Sign in again to use chat.");
+    const response = await fetch(`/api/support-chat${path}`, { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: "text/event-stream" }, body: JSON.stringify(body) });
+    if (!response.ok || !response.body) throw new Error("Chat is temporarily unavailable. Try again.");
+    const reader = response.body.getReader(); const decoder = new TextDecoder(); let pending = ""; let conversation: T | undefined;
+    try { while (true) { const next = await reader.read(); if (next.done) break; pending += decoder.decode(next.value, { stream: true }); const frames = pending.split("\n\n"); pending = frames.pop() ?? ""; for (const frame of frames) { const data = frame.split("\n").find(line => line.startsWith("data:"))?.slice(5).trim(); if (data) { const parsed = JSON.parse(data) as unknown; if (frame.startsWith("event: conversation")) conversation = parsed as T; } } } }
+    finally { await reader.cancel().catch(() => undefined); reader.releaseLock(); }
+    if (!conversation) throw new Error("Chat stream ended before confirmation."); return conversation;
+  }, [getToken]);
+  return { request, stream, sessionId, orgId };
 }
 
 function MessageList({ messages }: { messages: Message[] }) {
@@ -77,7 +86,7 @@ function Composer({ pending, onSend }: { pending: boolean; onSend: (message: { r
 
 export function CustomerSupportChat({ context }: { context: Context }) {
   const [open, setOpen] = useState(false);
-  const { request, sessionId, orgId } = useSupportRequest();
+  const { request, stream, sessionId, orgId } = useSupportRequest();
   const client = useQueryClient();
   const query = new URLSearchParams({ subject: context.subject });
   if (context.subject === "order") query.set("orderId", String(context.orderId));
@@ -90,13 +99,13 @@ export function CustomerSupportChat({ context }: { context: Context }) {
   });
   const thread = conversation.data?.thread;
   async function ensureThread() {
-    if (thread && thread.state !== "closed") return thread.id;
+    if (thread && thread.state !== "RESOLVED") return thread.id;
     const result = await request<{ thread: Thread }>("/customer", context);
     return result.thread.id;
   }
   const send = useMutation({
     mutationFn: async (message: { requestId: string; body: string }) =>
-      request<Conversation>(`/customer/${await ensureThread()}/messages`, message),
+      stream<Conversation>(`/customer/${await ensureThread()}/messages/stream`, message),
     onSuccess: async data => {
       await client.cancelQueries({ queryKey: key });
       client.setQueryData(key, data);
@@ -119,12 +128,12 @@ export function CustomerSupportChat({ context }: { context: Context }) {
         {conversation.isPending && <p role="status">Loading conversation…</p>}
         {conversation.data && <>
           <p role="status" className="text-sm font-medium">
-            {thread?.state === "queued" ? "Waiting for a CSR" : thread?.state === "claimed" ? "A CSR has joined" :
-              thread?.state === "closed" ? "Conversation closed. Send a message to start a new one." : "Ask Zappy or request a CSR."}
+            {thread?.state === "WAITING_FOR_CSR" ? "Waiting for an active CSR" : thread?.state === "CSR_ACTIVE" ? "A CSR has joined" :
+              thread?.state === "RESOLVED" ? "Conversation resolved. Send a message to start a new one." : "Ask Zappy or request a CSR."}
           </p>
           <MessageList messages={conversation.data.messages} />
           <Composer pending={send.isPending || handoff.isPending} onSend={send.mutateAsync} />
-          {(!thread || thread.state === "assistant" || thread.state === "closed") && (
+          {(!thread || thread.state === "AI_ACTIVE" || thread.state === "RESOLVED") && (
             <Button type="button" variant="outline" disabled={send.isPending || handoff.isPending}
               onClick={() => handoff.mutate()}>Talk to a CSR</Button>
           )}
@@ -173,7 +182,7 @@ export function StaffSupportInbox({ orderId, active = true }: { orderId?: number
     },
   });
   const threads = inbox.data?.threads.filter(thread => orderId == null || thread.orderId === orderId);
-  const waiting = threads?.filter(thread => thread.state === "queued").length ?? 0;
+  const waiting = threads?.filter(thread => thread.state === "WAITING_FOR_CSR" || thread.state === "AI_ACTIVE").length ?? 0;
 
   return (
       <section aria-label="Zappy Chat" className="min-w-0 space-y-2 rounded-xl border border-fuchsia-600/35 bg-card p-3">
@@ -186,8 +195,8 @@ export function StaffSupportInbox({ orderId, active = true }: { orderId?: number
           {threads?.map(thread => (
             <li key={thread.id} className="flex items-center justify-between gap-2 rounded-lg border p-2">
               <span className="text-sm">{thread.orderId ? `Order #${thread.orderId}` : descriptions[thread.subject]}</span>
-              {thread.state === "queued" ? (
-                <Button type="button" disabled={claim.isPending} onClick={() => claim.mutate(thread.id)}>Claim</Button>
+              {thread.state === "WAITING_FOR_CSR" || thread.state === "AI_ACTIVE" ? (
+                <Button type="button" disabled={claim.isPending} onClick={() => claim.mutate(thread.id)}>{thread.state === "AI_ACTIVE" ? "Take over" : "Claim"}</Button>
               ) : <Button type="button" variant="outline" onClick={() => setSelected(thread.id)}>Open chat</Button>}
             </li>
           ))}
@@ -202,7 +211,7 @@ export function StaffSupportInbox({ orderId, active = true }: { orderId?: number
           <Button type="button" variant="outline" disabled={send.isPending || resolve.isPending}
             onClick={() => resolve.mutate("close")}>Resolve chat</Button>
           <Button type="button" variant="outline" disabled={send.isPending || resolve.isPending}
-            onClick={() => resolve.mutate("release")}>Return to queue</Button>
+            onClick={() => resolve.mutate("release")}>Return to Zappy</Button>
           {resolve.isError && <p role="alert">{resolve.error.message}</p>}
         </>}
       </section>

@@ -517,7 +517,14 @@
       "idx": 73,
       "version": "7",
       "when": 1799470800000,
-      "tag": "0099_zappy_scheduled_campaigns",
+      "tag": "0099_zappy_adi_csr_handoff",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1799474400000,
+      "tag": "0100_zappy_scheduled_campaigns",
       "breakpoints": true
     }
   ]
