@@ -1550,9 +1550,11 @@ export function loadVerifiedZappyCa() {
   return ca;
 }
 
-function requestZappyModels(ca, apiKey, request=httpsRequest) {
+// A resumed TLS session can omit the peer certificate object even when the
+// TLS socket is valid. Force a fresh handshake for every pin-checked probe.
+export function requestZappyModels(ca, apiKey, request=httpsRequest) {
   return new Promise((resolve,reject)=>{
-    const req=request(ZAPPY_PRIVATE_BASE+"/models",{method:"GET",ca,rejectUnauthorized:true,
+    const req=request(ZAPPY_PRIVATE_BASE+"/models",{method:"GET",ca,rejectUnauthorized:true,agent:false,
       headers:{"Accept":"application/json",...(apiKey?{Authorization:"Bearer "+apiKey}:{})}},response=>{
       try {
         if (response.socket?.authorized!==true || response.socket.getPeerCertificate()?.fingerprint256!==ZAPPY_CA_FINGERPRINT) {

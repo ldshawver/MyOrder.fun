@@ -36,7 +36,7 @@ import {
   assertZappyAiExplicitlyDisabled,
   APPROVED_ZAPPY_AI_MODE,
   ZAPPY_PRIVATE_BASE, ZAPPY_PRIVATE_MODEL, ZAPPY_CA_HOST, ZAPPY_CA_CONTAINER,
-  assertZappyPrivateEnvironment, assertZappyPrivateComposeConfig, verifyZappyPrivateGateway, verifyZappyPrivateRuntime,
+  assertZappyPrivateEnvironment, assertZappyPrivateComposeConfig, verifyZappyPrivateGateway, verifyZappyPrivateRuntime, requestZappyModels,ZAPPY_CA_FINGERPRINT,
   APPROVED_REVIEWED_CHECKOUT_WRITER,
   releaseRepresentativeCountsSql,
   assertLegacySmsRollbackBoundary,
@@ -2137,4 +2137,27 @@ test("exact candidate container checks its own private TLS/auth/model without pr
     assert.equal(options.timeout,15000);return {status:0};
   }}),true);
   assert.throws(()=>verifyZappyPrivateRuntime(compose,{spawn:()=>({status:1,stderr:"PRIVATE-TOKEN"})}),err=>err.message.includes("not verified")&&!err.message.includes("PRIVATE-TOKEN"));
+});
+
+
+test("private CA pin probes require a fresh TLS handshake for both anonymous and authenticated requests",async()=>{
+  const calls=[];
+  const ca=Buffer.from("synthetic cert");
+  function request(url,opts,callback){
+    calls.push({url,opts});
+    const req=new EventEmitter();req.setTimeout=()=>{};req.destroy=()=>{};
+    req.end=()=>{
+      const res=new EventEmitter();res.statusCode=opts.headers.Authorization?200:401;
+      res.socket={authorized:true,getPeerCertificate:()=>({fingerprint256:ZAPPY_CA_FINGERPRINT})};
+      res.destroy=()=>{};callback(res);
+      res.emit("data",Buffer.from(JSON.stringify({data:[{id:ZAPPY_PRIVATE_MODEL}]})));
+      res.emit("end");
+    };return req;
+  }
+  assert.equal((await requestZappyModels(ca,undefined,request)).status,401);
+  assert.equal((await requestZappyModels(ca,"synthetic-token-value-only",request)).status,200);
+  for(const {url,opts} of calls){
+    assert.equal(url,ZAPPY_PRIVATE_BASE+"/models");assert.equal(opts.agent,false);
+    assert.equal(opts.rejectUnauthorized,true);assert.equal(opts.ca,ca);
+  }
 });
