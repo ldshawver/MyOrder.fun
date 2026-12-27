@@ -141,8 +141,8 @@ jobs:
 
       DEPLOY_PATH: /opt/alavont
 
-      RELEASE_BASE_SHA: 0c53d116cae9b44113f0919e1dde8ef2f6c16b66
-      RELEASE_BASE_TREE: 5bf4f69e897ed52a6b0a545c17e0daa72c9d4ae9
+      RELEASE_BASE_SHA: 68bcdf9f776a46a79a65d4a8680534e99e1919fd
+      RELEASE_BASE_TREE: 62b17c618a039694e9208f32b0c5ec61f733d644
       RELEASE_SHA: ${{ inputs.release_sha }}
       RELEASE_TREE: ${{ inputs.release_tree }}
       RELEASE_ACTION: ${{ inputs.release_action }}

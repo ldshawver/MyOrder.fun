@@ -25,8 +25,8 @@ export const FROZEN_RELEASE = Object.freeze({
   // The replacement candidate must descend from the previously approved
   // application candidate; deployment-only successors cannot change it. The
   // former candidate's images are superseded after its audit-integrity fix.
-  sha: "0c53d116cae9b44113f0919e1dde8ef2f6c16b66",
-  tree: "5bf4f69e897ed52a6b0a545c17e0daa72c9d4ae9",
+  sha: "68bcdf9f776a46a79a65d4a8680534e99e1919fd",
+  tree: "62b17c618a039694e9208f32b0c5ec61f733d644",
 });
 export const APPROVED_RELEASE = Object.freeze({
   sha: "0732f5cc38b0f16bcf047a378f7f31bbebdadc8d",
