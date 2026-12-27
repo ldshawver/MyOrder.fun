@@ -56,6 +56,7 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
     for (const [name, role, tenantId, status] of [
       ["customer", "user", store.id, "approved"],
       ["otherCustomer", "user", store.id, "approved"],
+      ["faqCustomer", "user", store.id, "approved"],
       ["pending", "user", store.id, "pending"],
       ["csr", "csr", store.id, "approved"],
       ["secondCsr", "csr", store.id, "approved"],
@@ -63,6 +64,7 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
       ["admin", "admin", store.id, "approved"],
       ["supervisor", "supervisor", store.id, "approved"],
       ["otherAdmin", "admin", otherStore.id, "approved"],
+      ["globalAdmin", "global_admin", store.id, "approved"],
     ] as const) {
       const [actor] = await db.insert(usersTable).values({ clerkId: `test_${randomUUID()}`, role, tenantId, status }).returning();
       actors.set(name, actor);
@@ -361,6 +363,53 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
     const history=await http.get(path+"/"+entry.entryId+"/history").set("x-test-actor","admin").expect(200);
     expect(history.body.versions.map((v:{status:string})=>v.status)).toEqual(["disabled","published","draft","published","draft"]);
     await http.get(path+"/"+entry.entryId+"/history").set("x-test-actor","otherAdmin").expect(404);
+  });
+
+  it("answers owner FAQs without ADI using live cash discount and closure settings",async()=>{
+    const {db,pool,adminSettingsTable}=database!;
+    const tenantId=tenantIds[0];
+    const priorCalls=stream.mock.calls.length;
+    await db.insert(adminSettingsTable).values({tenantId,cashDiscountEnabled:true,cashDiscountType:"percentage",cashDiscountValue:"7.00"});
+    try{
+      await pool.query("INSERT INTO storefront_closures(tenant_id,windows) VALUES($1,$2::jsonb)",[tenantId,JSON.stringify([{startsAt:new Date(Date.now()-60000).toISOString(),endsAt:new Date(Date.now()+60000).toISOString(),message:"Fixture closure"}])]);
+      const active=await post("faqCustomer","/customer/shared").send({}).expect(200);
+      const threadId=active.body.thread.id;
+      const ask=async(body:string)=>{
+        await post("faqCustomer",`/customer/${threadId}/messages/stream`).send({requestId:randomUUID(),body}).expect(200);
+        return String((await get("faqCustomer","/customer/shared").expect(200)).body.messages.at(-1).body);
+      };
+      expect(await ask("Are you open?")).toContain("temporarily closed");
+      const discount=await ask("Is there a cash discount?");
+      expect(discount).toContain("7% off merchandise");
+      expect(discount).toContain("does not eliminate sales tax");
+      const delivery=await ask("How do I get an Uber delivery quote?");
+      expect(delivery).toContain("displayed expiration");
+      expect(delivery).not.toContain("15 minutes");
+      expect(await ask("Is my information secure?")).toContain("no system can guarantee");
+      expect(stream.mock.calls.length).toBe(priorCalls);
+      const settings=(await http.get("/api/admin/zappy-knowledge").set("x-test-actor","admin").expect(200)).body.programmedFaq;
+      expect(settings.find((f:{id:string})=>f.id==="hours").answer).toContain("temporarily closed");
+      expect(settings.find((f:{id:string})=>f.id==="cash_discount").answer).toContain("7% off merchandise");
+    }finally{
+      await pool.query("DELETE FROM storefront_closures WHERE tenant_id=$1",[tenantId]);
+      await db.delete(adminSettingsTable).where(eq(adminSettingsTable.tenantId,tenantId));
+    }
+  });
+
+  it("discovers only authorized Zappy management tenants from server identity",async()=>{
+    const path="/api/admin/zappy-tenant-options";
+    const options=(actor:string)=>http.get(path).set("x-test-actor",actor);
+    await options("customer").expect(403);
+    await options("csr").expect(403);
+    await options("pending").expect(403);
+    const scoped=await options("supervisor").expect(200);
+    expect(scoped.body.ownTenantId).toBe(tenantIds[0]);
+    expect(scoped.body.tenants.map((t:{id:number})=>t.id)).toEqual([tenantIds[0]]);
+    expect((await options("otherAdmin").expect(200)).body.tenants.map((t:{id:number})=>t.id)).toEqual([tenantIds[1]]);
+    const global=await options("globalAdmin").expect(200);
+    expect(global.body.tenants.map((t:{id:number})=>t.id)).toEqual(expect.arrayContaining(tenantIds));
+    await http.get(path+"?tenantId="+tenantIds[1]).set("x-test-actor","supervisor").expect(400);
+    await http.get("/api/admin/zappy-knowledge?tenantId="+tenantIds[1]).set("x-test-actor","supervisor").expect(403);
   });
 
 });
