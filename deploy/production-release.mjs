@@ -147,6 +147,79 @@ const ZAPPY_SUPPORT_MIGRATION = Object.freeze({
   tag: "0097_zappy_support_chat",
   sha256: "afa033fd3f606a7d863e2f18a45e658ec5b34549bab5b293eb61775b96a762a2",
 });
+const CSR_CLAIM_ALERT_MIGRATION = Object.freeze({
+  tag: "0098_csr_claim_alerts",
+  sha256: "f7dd4173290f350f469cd7d5427ce07f291caf1aa2043f3aabfb5bc8a15079ac",
+});
+const ZAPPY_CAMPAIGN_MIGRATION = Object.freeze({
+  tag: "0099_zappy_scheduled_campaigns",
+  sha256: "12c776d528dedcb846dc6a00f0e81d67a8d84bbe96173cc5401e4c782f2cc826",
+});
+const csrClaimSchemaSql = `
+  EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+    AND table_name='order_notification_jobs' AND column_name='recipient_shift_id'
+    AND udt_name='int4' AND is_nullable='YES')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+    AND conname='order_notification_jobs_recipient_shift_fk' AND contype='f' AND convalidated
+    AND confrelid=to_regclass('public.lab_tech_shifts')
+    AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (tenant_id, recipient_shift_id) REFERENCES lab_tech_shifts(tenant_id, id)%')
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+    AND conname IN ('order_notification_jobs_csr_recipient_check','order_notification_jobs_claim_state_check')
+    AND contype='c' AND convalidated)=2
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+    AND conname='order_notification_jobs_notification_type_check' AND contype='c' AND convalidated
+    AND pg_get_constraintdef(oid) LIKE '%csr_claim_push%' AND pg_get_constraintdef(oid) LIKE '%csr_claim_sms%')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+    AND conname='order_notification_jobs_state_check' AND contype='c' AND convalidated
+    AND pg_get_constraintdef(oid) LIKE '%claim_queued%' AND pg_get_constraintdef(oid) LIKE '%claim_processing%')
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.order_notification_jobs_claim_due_idx')
+    AND indrelid=to_regclass('public.order_notification_jobs') AND indisvalid AND indisready
+    AND pg_get_expr(indpred,indrelid) LIKE '%claim_queued%' AND pg_get_expr(indpred,indrelid) LIKE '%claim_processing%')
+`;
+const zappyCampaignSchemaSql = `
+  to_regclass('public.zappy_campaigns') IS NOT NULL AND to_regclass('public.zappy_campaign_recipients') IS NOT NULL
+  AND to_regclass('public.zappy_campaign_impressions') IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM (VALUES
+    ('zappy_campaigns','id','uuid','NO'),('zappy_campaigns','tenant_id','int4','NO'),
+    ('zappy_campaigns','kind','text','NO'),('zappy_campaigns','steps','jsonb','NO'),
+    ('zappy_campaigns','starts_at','timestamptz','NO'),('zappy_campaigns','ends_at','timestamptz','YES'),
+    ('zappy_campaigns','repeat_count','int4','YES'),('zappy_campaigns','cancelled_at','timestamptz','YES'),
+    ('zappy_campaigns','created_at','timestamptz','NO'),('zappy_campaigns','created_by_user_id','int4','NO'),
+    ('zappy_campaign_recipients','tenant_id','int4','NO'),('zappy_campaign_recipients','campaign_id','uuid','NO'),
+    ('zappy_campaign_recipients','user_id','int4','NO'),('zappy_campaign_recipients','show_count','int4','NO'),
+    ('zappy_campaign_recipients','acknowledged_at','timestamptz','YES'),
+    ('zappy_campaign_impressions','tenant_id','int4','NO'),('zappy_campaign_impressions','campaign_id','uuid','NO'),
+    ('zappy_campaign_impressions','user_id','int4','NO'),('zappy_campaign_impressions','session_hash','text','NO'),
+    ('zappy_campaign_impressions','presented_at','timestamptz','NO')
+  ) expected(table_name,column_name,udt_name,is_nullable) WHERE NOT EXISTS (
+    SELECT 1 FROM information_schema.columns c WHERE c.table_schema='public' AND c.table_name=expected.table_name
+      AND c.column_name=expected.column_name AND c.udt_name=expected.udt_name AND c.is_nullable=expected.is_nullable))
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaigns')
+    AND contype='p' AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (id)')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaigns')
+    AND contype='u' AND convalidated AND pg_get_constraintdef(oid)='UNIQUE (tenant_id, id)')
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaigns') AND contype='c' AND convalidated)=5
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaigns') AND contype='f' AND convalidated)=2
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_recipients')
+    AND contype='p' AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (tenant_id, campaign_id, user_id)')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_recipients')
+    AND contype='f' AND convalidated AND confrelid=to_regclass('public.zappy_campaigns') AND confdeltype='c'
+    AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (tenant_id, campaign_id) REFERENCES zappy_campaigns(tenant_id, id)%')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_recipients')
+    AND contype='f' AND convalidated AND confrelid=to_regclass('public.users') AND confdeltype='c'
+    AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id)%')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_recipients') AND contype='c' AND convalidated
+    AND pg_get_constraintdef(oid) LIKE '%show_count >= 0%')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_impressions')
+    AND contype='p' AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (tenant_id, campaign_id, user_id, session_hash)')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_impressions')
+    AND contype='f' AND convalidated AND confrelid=to_regclass('public.zappy_campaign_recipients') AND confdeltype='c'
+    AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (tenant_id, campaign_id, user_id) REFERENCES zappy_campaign_recipients(tenant_id, campaign_id, user_id)%')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_impressions') AND contype='c' AND convalidated
+    AND pg_get_constraintdef(oid) LIKE '%session_hash%' AND pg_get_constraintdef(oid) LIKE '%[0-9a-f]{64}%')
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.zappy_campaigns_window_idx')
+    AND indrelid=to_regclass('public.zappy_campaigns') AND indisvalid AND indisready)
+`;
 const zappySupportSchemaSql = `
   to_regclass('public.support_threads') IS NOT NULL
   AND to_regclass('public.support_messages') IS NOT NULL
@@ -208,7 +281,10 @@ const PRODUCTION_PREDECESSOR_LEDGER_ROWS = 66;
 const PRODUCTION_TARGET_LEDGER_ROWS = 67;
 const PRODUCTION_CURRENT_LEDGER_ROWS = 71;
 const PRODUCTION_ZAPPY_LEDGER_ROWS = 72;
-const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, 65, PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS, PRODUCTION_ZAPPY_LEDGER_ROWS];
+const PRODUCTION_CSR_ALERT_LEDGER_ROWS = 73;
+const PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS = 74;
+const ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS = Object.freeze([PRODUCTION_ZAPPY_LEDGER_ROWS, PRODUCTION_CSR_ALERT_LEDGER_ROWS, PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS]);
+const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, 65, PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS, ...ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS];
 const fulfillmentSchemaSql = [
   "checkout_quotes", "order_fulfillment_groups", "carrier_quotes", "cj_order_fulfillments", "cj_fulfillment_events",
 ].map(table => `to_regclass('public.${table}') IS NOT NULL`).join(" AND ");
@@ -325,6 +401,29 @@ export const PRODUCTION_SMOKE_DOCKER_CHECKS = Object.freeze({
 export const EXPECTED_PRODUCTION_MIGRATIONS = Object.freeze([...FORWARD_MIGRATIONS, STOREFRONT_CLOSURE_MIGRATION, HOLIDAY_DECORATIONS_MIGRATION, STAFF_SESSIONS_MIGRATION, CUSTOMER_DEBT_MIGRATION, SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION].map(migration => migration.tag));
 export const APPLIED_PRODUCTION_MIGRATIONS = Object.freeze([...EXPECTED_PRODUCTION_MIGRATIONS, ...POST_0092_MIGRATIONS.map(migration => migration.tag)]);
 const ZAPPY_PRODUCTION_MIGRATIONS = Object.freeze([...APPLIED_PRODUCTION_MIGRATIONS, ZAPPY_SUPPORT_MIGRATION.tag]);
+const CSR_ALERT_PRODUCTION_MIGRATIONS = Object.freeze([...ZAPPY_PRODUCTION_MIGRATIONS, CSR_CLAIM_ALERT_MIGRATION.tag]);
+const ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS = Object.freeze([...CSR_ALERT_PRODUCTION_MIGRATIONS, ZAPPY_CAMPAIGN_MIGRATION.tag]);
+
+/** Exact 72/73/74 physical boundary; no ledger-only, partially applied, or
+ * unreviewed schema state may qualify. Safe to query read-only on predecessor. */
+export function campaignMigrationSchemaSql(ledgerRows) {
+  if (!ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledgerRows))
+    throw new Error("Unknown Zappy campaign migration predecessor");
+  const csrAbsent = `NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+    AND table_name='order_notification_jobs' AND column_name='recipient_shift_id')
+    AND to_regclass('public.order_notification_jobs_claim_due_idx') IS NULL
+    AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+      AND conname IN ('order_notification_jobs_recipient_shift_fk','order_notification_jobs_csr_recipient_check','order_notification_jobs_claim_state_check'))
+    AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+      AND conname='order_notification_jobs_notification_type_check' AND contype='c' AND convalidated
+      AND pg_get_constraintdef(oid) LIKE '%staff_sms%' AND pg_get_constraintdef(oid) NOT LIKE '%csr_claim_%')
+    AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+      AND conname='order_notification_jobs_state_check' AND contype='c' AND convalidated
+      AND pg_get_constraintdef(oid) LIKE '%queued%' AND pg_get_constraintdef(oid) NOT LIKE '%claim_%')`;
+  const campaignAbsent = `to_regclass('public.zappy_campaigns') IS NULL
+    AND to_regclass('public.zappy_campaign_recipients') IS NULL AND to_regclass('public.zappy_campaign_impressions') IS NULL`;
+  return `(${zappySupportSchemaSql}) AND (${ledgerRows===72?csrAbsent:csrClaimSchemaSql}) AND (${ledgerRows===74?zappyCampaignSchemaSql:campaignAbsent})`;
+}
 
 const preReleaseSchemaInvariants = (ledgerRows) => Object.freeze([
   Object.freeze({ id: "migration_ledger_rows", expected: String(ledgerRows), allowed: /^\d+$/ }),
@@ -416,6 +515,8 @@ export function migrationsForRestoredLedger(ledgerRows) {
     ...(ledgerRows <= 65 ? [[CUSTOMER_DEBT_MIGRATION, `${CUSTOMER_DEBT_MIGRATION.tag}.sql`]] : []),
     ...(ledgerRows <= 66 ? [[SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION, `${SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION.tag}.sql`]] : []),
     ...(ledgerRows === PRODUCTION_CURRENT_LEDGER_ROWS ? [[ZAPPY_SUPPORT_MIGRATION, `${ZAPPY_SUPPORT_MIGRATION.tag}.sql`]] : []),
+    ...(ledgerRows === PRODUCTION_ZAPPY_LEDGER_ROWS ? [[CSR_CLAIM_ALERT_MIGRATION,`${CSR_CLAIM_ALERT_MIGRATION.tag}.sql`]] : []),
+    ...([PRODUCTION_ZAPPY_LEDGER_ROWS,PRODUCTION_CSR_ALERT_LEDGER_ROWS].includes(ledgerRows) ? [[ZAPPY_CAMPAIGN_MIGRATION,`${ZAPPY_CAMPAIGN_MIGRATION.tag}.sql`]] : []),
   ];
 }
 
@@ -636,6 +737,8 @@ export function assertProductionConfig(config, expected) {
     api.LABEL_PRINT_ENABLED !== "false"
   )
     throw new Error("Production printing must remain disabled for this release");
+  if (api.PUSH_ENABLED !== "false" || api.SMS_ENABLED !== "false")
+    throw new Error("CSR push and SMS must remain explicitly disabled pending provider validation");
   if (!["0", "1"].includes(api.ORDER_NOTIFICATION_WORKER_ENABLED))
     throw new Error("Production order notification worker setting is invalid");
   if (api.ORDER_NOTIFICATION_WORKER_ENABLED === "1") {
@@ -1213,6 +1316,29 @@ export function sameWriterInventory(left, right) {
   );
 }
 
+export function assertLegacySmsRollbackBoundary({ workerEnabled, smsEnabledTenantCount }) {
+  if (!["0","1"].includes(workerEnabled) || !Number.isSafeInteger(smsEnabledTenantCount) || smsEnabledTenantCount < 0)
+    throw new Error("Cannot verify original notification worker/legacy SMS state for rollback");
+  if (workerEnabled === "1" && smsEnabledTenantCount !== 0)
+    throw new Error("Legacy worker may deliver SMS on rollback; resolve active tenant SMS settings before this release");
+  return true;
+}
+
+function assertLiveApiNotificationRollback(compose, container, approved = false) {
+  const env = Object.fromEntries((container.Config?.Env ?? []).map(item => {
+    const pos = item.indexOf("=");
+    return [item.slice(0,pos),item.slice(pos+1)];
+  }));
+  if (approved) {
+    if (env.PUSH_ENABLED !== "false" || env.SMS_ENABLED !== "false")
+      throw new Error("Approved runtime may not resume with CSR push/SMS enabled");
+    return;
+  }
+  const count = query(compose,"SELECT count(*) FROM order_notification_settings WHERE sms_enabled IS TRUE");
+  if (!/^\d+$/.test(count)) throw new Error("Cannot verify legacy tenant SMS settings for rollback");
+  assertLegacySmsRollbackBoundary({workerEnabled:env.ORDER_NOTIFICATION_WORKER_ENABLED,smsEnabledTenantCount:Number(count)});
+}
+
 function verifyWriterSet(compose) {
   const rows = run("docker", [
     "ps",
@@ -1259,6 +1385,8 @@ function verifyWriterSet(compose) {
     api?.image === approvedImageReference("api");
   if (!apiIsBaseline && !apiIsApproved)
     throw new Error("Current production API is not the exact recorded rollback or approved image");
+  const notificationRuntime=JSON.parse(run("docker",["inspect",api.id]))[0];
+  assertLiveApiNotificationRollback(compose,notificationRuntime,apiIsApproved);
   const platform = idsByService.get("platform");
   const platformIsBaseline =
     platform?.imageId === PRODUCTION_BASELINE.platformImage &&
@@ -1677,6 +1805,13 @@ function safePrintAssetsCopy(apiId, sharedRoot) {
   }
 }
 
+export function releaseRepresentativeCountsSql(ledgerRows) {
+  let result = "SELECT 'orders='||(SELECT count(*) FROM orders)||';inventory_transaction_log='||(SELECT count(*) FROM inventory_transaction_log)||';inventory_reservations='||(SELECT count(*) FROM inventory_reservations)||';inventory_balances='||(SELECT count(*) FROM inventory_balances)||';catalog_items='||(SELECT count(*) FROM catalog_items)||';order_items='||(SELECT count(*) FROM order_items)";
+  if (ledgerRows >= 72) result += "||';order_notification_jobs='||(SELECT count(*) FROM order_notification_jobs)";
+  if (ledgerRows >= 74) result += "||';zappy_campaigns='||(SELECT count(*) FROM zappy_campaigns)||';zappy_campaign_recipients='||(SELECT count(*) FROM zappy_campaign_recipients)||';zappy_campaign_impressions='||(SELECT count(*) FROM zappy_campaign_impressions)";
+  return result;
+}
+
 function createSnapshot(compose, backupRoot, baseline) {
   const sourceApi = baseline?.get("api");
   const sourcePlatform = baseline?.get("platform");
@@ -1719,13 +1854,13 @@ function createSnapshot(compose, backupRoot, baseline) {
     compose,
     "SELECT id || '|' || hash || '|' || created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
-  if (![PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS, PRODUCTION_ZAPPY_LEDGER_ROWS].includes(ledger.split("\n").length))
+  if (!ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledger.split("\n").length))
     throw new Error(
-      "Expected a recognized production snapshot ledger (66, 67, 71 or 72 rows)",
+      "Expected an exact 72, 73, or 74-row Zappy campaign snapshot ledger",
     );
   const counts = query(
     compose,
-    "SELECT 'orders='||(SELECT count(*) FROM orders)||';inventory_transaction_log='||(SELECT count(*) FROM inventory_transaction_log)||';inventory_reservations='||(SELECT count(*) FROM inventory_reservations)||';inventory_balances='||(SELECT count(*) FROM inventory_balances)||';catalog_items='||(SELECT count(*) FROM catalog_items)||';order_items='||(SELECT count(*) FROM order_items)",
+    releaseRepresentativeCountsSql(ledger.split("\n").length),
   );
   const fd = openSync(partial, "wx", 0o600);
   try {
@@ -2012,6 +2147,10 @@ function restoreSnapshotInIsolation(snapshot) {
       throw new Error("Isolated restore schema diagnostic returned invalid JSON");
     }
     assertPreReleaseSchemaInvariantDiagnostics(invariantRows, ledgerRows);
+    if (ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledgerRows)) {
+      const predecessor = run("docker", ["exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc", `SELECT ${campaignMigrationSchemaSql(ledgerRows)}`]).trim();
+      if (predecessor !== "t") throw new Error("Isolated restore Zappy campaign predecessor schema does not match ledger");
+    }
     const counts = run("docker", [
       "exec",
       name,
@@ -2024,7 +2163,7 @@ function restoreSnapshotInIsolation(snapshot) {
       "-v",
       "ON_ERROR_STOP=1",
       "-Atc",
-      "SELECT 'orders='||(SELECT count(*) FROM orders)||';inventory_transaction_log='||(SELECT count(*) FROM inventory_transaction_log)||';inventory_reservations='||(SELECT count(*) FROM inventory_reservations)||';inventory_balances='||(SELECT count(*) FROM inventory_balances)||';catalog_items='||(SELECT count(*) FROM catalog_items)||';order_items='||(SELECT count(*) FROM order_items)",
+      releaseRepresentativeCountsSql(ledgerRows),
     ]);
     if (counts.trim() !== snapshot.counts.trim())
       throw new Error(
@@ -2119,14 +2258,25 @@ function restoreSnapshotInIsolation(snapshot) {
         AND (${storefrontClosureSchemaSql})
         AND (${holidayDecorationsSchemaSql}) AND (${staffSessionSchemaSql}) AND (${customerDebtSchemaSql}) AND (${shiftInventoryOverrideCodesSchemaSql})
         ${ledgerRows >= PRODUCTION_CURRENT_LEDGER_ROWS ? `AND (${zappySupportSchemaSql})` : ""}
+        ${ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledgerRows) ? `AND (${csrClaimSchemaSql}) AND (${zappyCampaignSchemaSql})` : ""}
         AND (SELECT count(*) FROM drizzle.__drizzle_migrations)=${ledgerRows}`,
     ]).trim();
     if (rehearsalVerified !== "t")
       throw new Error("Isolated production rehearsal schema verification failed");
+    if (ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledgerRows)) {
+      const preservedLedger = run("docker", ["exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc",
+        "SELECT id || '|' || hash || '|' || created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id"]).trim();
+      if (preservedLedger !== recoveredLedger.trim()) throw new Error("Isolated campaign rehearsal altered the preserved ledger");
+      if (ledgerRows < PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS) {
+        const noCampaigns = run("docker", ["exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc",
+          "SELECT NOT EXISTS (SELECT 1 FROM zappy_campaigns) AND NOT EXISTS (SELECT 1 FROM zappy_campaign_recipients) AND NOT EXISTS (SELECT 1 FROM zappy_campaign_impressions)"]).trim();
+        if (noCampaigns !== "t") throw new Error("Zappy campaign migration created unexpected recipient data");
+      }
+    }
     const countsAfterRehearsal = run("docker", [
       "exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery",
       "-X", "-v", "ON_ERROR_STOP=1", "-Atc",
-      "SELECT 'orders='||(SELECT count(*) FROM orders)||';inventory_transaction_log='||(SELECT count(*) FROM inventory_transaction_log)||';inventory_reservations='||(SELECT count(*) FROM inventory_reservations)||';inventory_balances='||(SELECT count(*) FROM inventory_balances)||';catalog_items='||(SELECT count(*) FROM catalog_items)||';order_items='||(SELECT count(*) FROM order_items)",
+      releaseRepresentativeCountsSql(ledgerRows),
     ]).trim();
     if (countsAfterRehearsal !== snapshot.counts.trim())
       throw new Error("Migration 0077-through-0092 rehearsal changed representative production data counts");
@@ -2186,6 +2336,8 @@ function verifyMigrationSourceChecksums(releaseRoot) {
     [SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION, `${SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION.tag}.sql`],
     ...POST_0092_MIGRATIONS.map(migration => [migration, `${migration.tag}.sql`]),
     [ZAPPY_SUPPORT_MIGRATION, `${ZAPPY_SUPPORT_MIGRATION.tag}.sql`],
+    [CSR_CLAIM_ALERT_MIGRATION, `${CSR_CLAIM_ALERT_MIGRATION.tag}.sql`],
+    [ZAPPY_CAMPAIGN_MIGRATION, `${ZAPPY_CAMPAIGN_MIGRATION.tag}.sql`],
   ]) {
     const migrationPath = path.join(releaseRoot, "lib/db/drizzle", filename);
     if (createHash("sha256").update(readFileSync(migrationPath)).digest("hex") !== migration.sha256)
@@ -2199,18 +2351,20 @@ function verifyMigration(compose) {
     "SELECT substring(hash from 1 for 0) || id::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
   const ledgerRows = actual.split("\n").length;
-  if (ledgerRows !== PRODUCTION_ZAPPY_LEDGER_ROWS)
-    throw new Error("Production migration ledger must have 72 applied entries for this release");
+  if (ledgerRows !== PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS)
+    throw new Error("Production migration ledger must have 74 applied entries for this release");
   const journal = JSON.parse(
     readFileSync(
       path.join(compose.releaseRoot, "lib/db/drizzle/meta/_journal.json"),
       "utf8",
     ),
   );
-  if (journal.entries.length !== PRODUCTION_ZAPPY_LEDGER_ROWS ||
-      journal.entries.at(-1)?.tag !== ZAPPY_SUPPORT_MIGRATION.tag ||
-      ZAPPY_PRODUCTION_MIGRATIONS.some(tag => !journal.entries.some(entry => entry.tag === tag))) {
-    throw new Error("Candidate migration journal must contain the reviewed 72-entry Zappy lineage");
+  if (journal.entries.length !== PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS ||
+      journal.entries[71]?.tag !== ZAPPY_SUPPORT_MIGRATION.tag ||
+      journal.entries[72]?.tag !== CSR_CLAIM_ALERT_MIGRATION.tag ||
+      journal.entries[73]?.tag !== ZAPPY_CAMPAIGN_MIGRATION.tag ||
+      ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS.some(tag => !journal.entries.some(entry => entry.tag === tag))) {
+    throw new Error("Candidate migration journal must contain the reviewed ordered 74-entry Zappy campaign lineage");
   }
   verifyMigrationSourceChecksums(compose.releaseRoot);
   const validator = run(
@@ -2229,14 +2383,14 @@ function verifyMigration(compose) {
     ],
     { env: { ...process.env, DEPLOY_SHA: releaseIdentity.sha } },
   );
-  for (const tag of ZAPPY_PRODUCTION_MIGRATIONS)
+  for (const tag of ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS)
     if (!validator.includes(`APPLIED ${tag} `))
       throw new Error(`Post-migration validator did not confirm ${tag}`);
   if (!validator.includes(`APPLIED ${MIGRATION_0077.tag} `))
     throw new Error(`Post-migration validator did not preserve ${MIGRATION_0077.tag}`);
   if (!validator.includes(`APPLIED ${MIGRATION_0078.tag} `))
     throw new Error(`Post-migration validator did not preserve ${MIGRATION_0078.tag}`);
-  if (classifyMigrationLineage(validator, { zappyRelease: true }) !== "applied")
+  if (classifyMigrationLineage(validator, { zappyCampaignRelease: true }) !== "applied")
     throw new Error(
       "Post-migration validator did not confirm the complete candidate migration lineage",
     );
@@ -2244,7 +2398,7 @@ function verifyMigration(compose) {
     SELECT (${fulfillmentSchemaSql}) AND
       (${storefrontClosureSchemaSql}) AND
       (${holidayDecorationsSchemaSql}) AND (${staffSessionSchemaSql}) AND (${customerDebtSchemaSql}) AND (${shiftInventoryOverrideCodesSchemaSql}) AND
-      (${zappySupportSchemaSql}) AND
+      (${zappySupportSchemaSql}) AND (${csrClaimSchemaSql}) AND (${zappyCampaignSchemaSql}) AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='catalogue_options' AND column_name='option_values' AND udt_name='jsonb')
       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='catalog_items' AND column_name='barcode' AND udt_name='text')
       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='order_items' AND column_name='variant_snapshot' AND udt_name='jsonb')
@@ -2415,12 +2569,24 @@ function verifyP0Schema(compose) {
   return true;
 }
 
-export function classifyMigrationLineage(output, { zappyRelease = false } = {}) {
+export function classifyMigrationLineage(output, { zappyRelease = false, zappyCampaignRelease = false } = {}) {
   const expected = EXPECTED_PRODUCTION_MIGRATIONS;
   const applied = APPLIED_PRODUCTION_MIGRATIONS;
   const pending = [
     ...output.matchAll(/\[migration-ledger\] PENDING ([^ ]+)/g),
   ].map((match) => match[1]);
+  if (zappyCampaignRelease) {
+    const summary = [...output.matchAll(/^\[migration-ledger\] recognized lineage preserved: (\d+)\/(\d+)\s*$/gm)];
+    if (summary.length === 1 && summary[0][2] === "74") {
+      const ledgerRows = Number(summary[0][1]);
+      const plan = ledgerRows === 72 ? [ZAPPY_PRODUCTION_MIGRATIONS,[CSR_CLAIM_ALERT_MIGRATION.tag,ZAPPY_CAMPAIGN_MIGRATION.tag]]
+        : ledgerRows === 73 ? [CSR_ALERT_PRODUCTION_MIGRATIONS,[ZAPPY_CAMPAIGN_MIGRATION.tag]]
+        : ledgerRows === 74 ? [ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS,[]] : null;
+      if (plan && JSON.stringify(pending) === JSON.stringify(plan[1]) &&
+          plan[0].every(tag => output.includes(`APPLIED ${tag} `))) return pending.length ? "pending" : "applied";
+    }
+    throw new Error("Production migration state is not the reviewed ordered 72/74, 73/74, or fully applied 74/74 Zappy campaign lineage");
+  }
   if (zappyRelease) {
     if (pending.length === 1 && pending[0] === ZAPPY_SUPPORT_MIGRATION.tag &&
         applied.every(tag => output.includes(`APPLIED ${tag} `)) &&
@@ -2471,7 +2637,11 @@ function validatePendingLineage(compose) {
     ],
     { env: { ...process.env, DEPLOY_SHA: releaseIdentity.sha } },
   );
-  return classifyMigrationLineage(output, { zappyRelease: true });
+  const state=classifyMigrationLineage(output, { zappyCampaignRelease: true });
+  const rows=Number(output.match(/recognized lineage preserved: (72|73|74)\/74/)?.[1]);
+  if (query(compose,`SELECT ${campaignMigrationSchemaSql(rows)}`) !== "t")
+    throw new Error("Production Zappy campaign physical schema does not match the reviewed ledger boundary");
+  return state;
 }
 
 async function waitFor(url, expectedSha, attempts = 45) {
@@ -2678,7 +2848,7 @@ async function main() {
         );
       });
       if (runtimeAlreadyAdvanced && migrationState !== "applied")
-        throw new Error("Approved runtime image cannot be resumed before the exact 72-row migration lineage is applied");
+        throw new Error("Approved runtime image cannot be resumed before the exact 74-row migration lineage is applied");
     },
     "verify-writer-inventory": async () => {
       const current = verifyWriterSet(compose);
@@ -2721,7 +2891,7 @@ async function main() {
     },
     migrate: async () => {
       if (migrationState === "applied") {
-        console.log("production resume: exact 72-row migration lineage is already applied");
+        console.log("production resume: exact 74-row migration lineage is already applied");
         return;
       }
       migrationStarted = true;
@@ -2919,6 +3089,9 @@ async function main() {
         throw new Error(
           "Pre-migration failure: original production ingress identity could not be verified; services remain stopped",
         );
+      // Recheck the original legacy worker's effective setting immediately
+      // before restart; the prior binary predates the new global SMS gate.
+      assertLiveApiNotificationRollback(compose, inspected);
       if (!inspected.State?.Running) run("docker", ["start", priorApiId]);
       if (!priorNginx.State?.Running) run("docker", ["start", priorNginxId]);
       await waitFor("http://127.0.0.1:8081/api/healthz", PRODUCTION_BASELINE.apiRevision);
