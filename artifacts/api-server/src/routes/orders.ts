@@ -705,6 +705,7 @@ const DigitalCheckoutPreparationBody = z.object({
   items: z.array(DeliveryQuoteCartLineInput).min(1),
   paymentMethod: z.enum(["paypal", "paypal_card"]),
   checkoutConversionToken: z.string().min(1),
+  checkoutTaxQuoteToken: z.string().min(1).max(100).optional(),
   checkoutConversionSnapshot: z.unknown(),
   checkoutConfirmation: z.object({
     acceptedAllSalesFinal: z.literal(true),
@@ -1447,8 +1448,30 @@ router.post("/checkout/digital/prepare", async (req, res): Promise<void> => {
     }
     const paymentConfig = await loadTenantPaymentConfig(tenantId);
     if (!paymentConfig.enabled) { res.status(402).json({ error: "Online payments are unavailable" }); return; }
+    // Add alert-only pickup provenance from an unexpired, owned server quote
+    // matching this exact verified cart. No change to financial finalization,
+    // historical attempts, fulfillment routing, fees or capture semantics.
+    const [pickupAlertQuote] = body.data.checkoutTaxQuoteToken ? await db.select().from(checkoutQuotesTable).where(and(
+      eq(checkoutQuotesTable.id, body.data.checkoutTaxQuoteToken),
+      eq(checkoutQuotesTable.tenantId, tenantId),
+      eq(checkoutQuotesTable.customerId, actor.id),
+      eq(checkoutQuotesTable.status, "quoted"),
+      eq(checkoutQuotesTable.cartFingerprint, checkoutFingerprint(verified.lines)),
+      gt(checkoutQuotesTable.expiresAt, new Date()),
+    )).limit(1) : [];
+    const pickupQuoteSnapshot=pickupAlertQuote?.quoteSnapshot as {
+      paymentMethod?:unknown;deliveryMethod?:unknown;deliveryQuoteId?:unknown;carrierQuoteId?:unknown;
+      fulfillmentGroups?: Array<{provider?:unknown;method?:unknown}>;
+    } | undefined;
+    const pickupAlertProvenance=pickupQuoteSnapshot?.deliveryMethod==="pickup"
+      && pickupQuoteSnapshot.paymentMethod===body.data.paymentMethod
+      && pickupQuoteSnapshot.deliveryQuoteId==null && pickupQuoteSnapshot.carrierQuoteId==null
+      && Array.isArray(pickupQuoteSnapshot.fulfillmentGroups) && pickupQuoteSnapshot.fulfillmentGroups.length>0
+      && pickupQuoteSnapshot.fulfillmentGroups.every(g=>g.method==="pickup" && (g.provider==="alavont"||g.provider==="lucifer_direct"))
+      ? "verified_pickup" : null;
     const snapshot = {
       requestHash,
+      ...(pickupAlertProvenance ? {pickupAlertProvenance} : {}),
       conversionToken: body.data.checkoutConversionToken,
       conversionExpiresAt: verified.conversionExpiresAt.toISOString(),
       paymentMethod: body.data.paymentMethod,

@@ -48,7 +48,7 @@ async function drain(t=tenant){while(await processOneCustomerOrderAlert(pool,pro
     [tenant,otherTenant]=(await pool.query("INSERT INTO tenants(name,slug,status) VALUES($1,$2,'active'),($3,$4,'active') RETURNING id",["Customer alerts A",`customer-a-${suffix}`,"Customer alerts B",`customer-b-${suffix}`])).rows.map(r=>r.id);
     async function user(t:number,role:string,label:string){
       const email=`${label}-${suffix}@example.test`;
-      return (await pool.query("INSERT INTO users(clerk_id,email,normalized_email,role,tenant_id,status,is_active,identity_status,provisioning_status,contact_phone,notification_preferences) VALUES($1,$2,$2,$3,$4,'approved',true,'verified','active',$5,$6) RETURNING id",[`synthetic-${label}-${suffix}`,email,role,t,phone,JSON.stringify({smsTexts:true,inAppAlerts:true})])).rows[0]!.id;
+      return (await pool.query("INSERT INTO users(clerk_id,email,normalized_email,role,tenant_id,status,is_active,identity_status,provisioning_status,contact_phone,notification_preferences) VALUES($1,$2,$2,$3,$4,'approved',true,'verified','active',$5,$6) RETURNING id",[`synthetic-${label}-${suffix}`,email,role,t,phone,JSON.stringify({smsTexts:true,pickupReminderSms:true,inAppAlerts:true})])).rows[0]!.id;
     }
     customer=await user(tenant,"user","customer");actor=await user(tenant,"admin","actor");otherCustomer=await user(otherTenant,"user","other");
     await pool.query("INSERT INTO tenant_settings(tenant_id,timezone) VALUES($1,'America/Los_Angeles'),($2,'America/New_York')",[tenant,otherTenant]);
@@ -100,10 +100,13 @@ async function drain(t=tenant){while(await processOneCustomerOrderAlert(pool,pro
     expect((await job(sandbox.id,"pickup_sms")).failure_class).toBe("payment_unverified");
     const unverified=await order({paid:true,capture:true});await ready(unverified.id);await due(unverified.id,"pickup_sms");
     verifySmsContact.mockResolvedValueOnce(false);await drain();expect((await job(unverified.id,"pickup_sms")).failure_class).toBe("phone_not_verified");
+    const defaultOnly=await order({paid:true,capture:true});await ready(defaultOnly.id);await due(defaultOnly.id,"pickup_sms");
+    await pool.query("UPDATE users SET notification_preferences=$2 WHERE id=$1",[customer,JSON.stringify({smsTexts:true,inAppAlerts:true})]);await drain();
+    expect((await job(defaultOnly.id,"pickup_sms")).failure_class).toBe("sms_consent_or_contact_missing");
     const optedOut=await order({paid:true,capture:true});await ready(optedOut.id);await due(optedOut.id,"pickup_sms");
     await pool.query("UPDATE users SET notification_preferences=$2 WHERE id=$1",[customer,JSON.stringify({smsTexts:false,inAppAlerts:true})]);await drain();
     expect((await job(optedOut.id,"pickup_sms")).failure_class).toBe("sms_consent_or_contact_missing");
-    await pool.query("UPDATE users SET notification_preferences=$2 WHERE id=$1",[customer,JSON.stringify({smsTexts:true,inAppAlerts:true})]);
+    await pool.query("UPDATE users SET notification_preferences=$2 WHERE id=$1",[customer,JSON.stringify({smsTexts:true,pickupReminderSms:true,inAppAlerts:true})]);
     const uncertain=await order({paid:true,capture:true});await ready(uncertain.id);await due(uncertain.id,"pickup_sms");
     sms.mockRejectedValueOnce(new NotificationFailure("uncertain"));await drain();await drain();
     expect(sms).toHaveBeenCalledTimes(1);expect((await job(uncertain.id,"pickup_sms")).state).toBe("uncertain");

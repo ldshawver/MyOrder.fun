@@ -81,7 +81,7 @@ export async function processOneCustomerOrderAlert(
       }
     }else if(!options.smsEnabled||!(await client.query<{sms_enabled:boolean}>("SELECT sms_enabled FROM order_notification_settings WHERE tenant_id=$1 FOR SHARE",[job.tenant_id])).rows[0]?.sms_enabled){await finish(client,job,"skipped","sms_disabled");}
     else if(!order.paid_verified){await finish(client,job,"skipped","payment_unverified");}
-    else if(order.notification_preferences?.smsTexts!==true||!order.contact_phone||!/^\+[1-9]\d{7,14}$/.test(order.contact_phone)){
+    else if(order.notification_preferences?.smsTexts!==true||order.notification_preferences?.pickupReminderSms!==true||!order.contact_phone||!/^\+[1-9]\d{7,14}$/.test(order.contact_phone)){
       await finish(client,job,"skipped","sms_consent_or_contact_missing");
     }else if(!await providers.verifySmsContact(order.clerk_id,order.contact_phone)){
       await finish(client,job,"skipped","phone_not_verified");

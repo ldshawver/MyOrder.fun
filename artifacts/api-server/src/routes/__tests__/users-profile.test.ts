@@ -313,6 +313,19 @@ describe("PATCH /api/users/me", () => {
     expect(reload.body.notificationPreferences).toEqual(prefs);
   });
 
+  it("defaults customer pickup SMS consent off and saves explicit own-account opt-in and revocation",async()=>{
+    seedUser({notificationPreferences:{inAppAlerts:true,smsTexts:true,emails:true,inAppAlertMode:"sound"}});
+    const app=buildApp();
+    const initial=await supertest(app).get("/api/users/me");
+    expect(initial.body.notificationPreferences.pickupReminderSms).not.toBe(true);
+    for(const pickupReminderSms of [true,false]){
+      const saved=await supertest(app).patch("/api/users/me").send({notificationPreferences:{inAppAlerts:true,smsTexts:true,emails:true,inAppAlertMode:"sound",pickupReminderSms}});
+      expect(saved.status).toBe(200);expect(saved.body.notificationPreferences.pickupReminderSms).toBe(pickupReminderSms);
+      const reloaded=await supertest(app).get("/api/users/me");
+      expect(reloaded.body.notificationPreferences.pickupReminderSms).toBe(pickupReminderSms);
+    }
+  });
+
   it("rejects unknown notification preference fields", async () => {
     seedUser();
     const res = await supertest(buildApp())

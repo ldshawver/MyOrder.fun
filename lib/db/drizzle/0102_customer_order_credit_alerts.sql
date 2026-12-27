@@ -57,7 +57,10 @@ FOR EACH ROW EXECUTE FUNCTION enqueue_customer_placed_alert();
 -- An actual open, wholly local pickup-ready parent, not a delivery leg or
 -- partial/mixed group. Legacy orders without groups remain eligible.
 CREATE FUNCTION customer_order_is_pickup_ready(o orders) RETURNS boolean LANGUAGE sql STABLE AS $$
-  SELECT coalesce(o.delivery_method='pickup' AND o.status='ready' AND o.fulfillment_status='ready'
+  SELECT coalesce((o.delivery_method='pickup' OR (o.delivery_method IS NULL AND EXISTS(
+    SELECT 1 FROM digital_checkout_attempts d WHERE d.tenant_id=o.tenant_id AND d.customer_id=o.customer_id
+      AND d.finalized_order_id=o.id AND d.state='finalized' AND d.checkout_snapshot->>'pickupAlertProvenance'='verified_pickup'
+  ))) AND o.status='ready' AND o.fulfillment_status='ready'
     AND o.ready_at IS NOT NULL AND o.purged_at IS NULL AND o.completed_at IS NULL
     AND o.cancelled_at IS NULL AND o.voided_at IS NULL AND o.archived_at IS NULL
     AND o.handoff_completed_at IS NULL
