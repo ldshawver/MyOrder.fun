@@ -40,6 +40,8 @@ import { normalizeNotificationRole, usePushNotifications } from "@/hooks/usePush
 import { FloatingFeedbackButton } from "@/components/FloatingFeedbackButton";
 import { useListNotifications, getListNotificationsQueryKey } from "@workspace/api-client-react";
 import { shouldShowGeneralQueueBanner } from "@/lib/queueVisibility";
+import { canAccessStaffRoute } from "@/lib/routingPolicy";
+import { useSpeedOrderEntry } from "@/components/speed-order-navigation";
 
 type NavItem = {
   href: string;
@@ -64,6 +66,7 @@ function roleCanSee(roles: string[], userRole: string): boolean {
 
 export default function Layout({ children, user }: { children: ReactNode, user: UserProfile }) {
   const [location] = useLocation();
+  const registerEntry = useSpeedOrderEntry();
   const { signOut } = useClerk();
   const { getToken } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -306,6 +309,18 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
   if (location === "/staff/speed-order") {
     return (
       <main className="h-dvh overflow-y-auto bg-background text-foreground" aria-label="Speed Order register">
+        {children}
+      </main>
+    );
+  }
+
+  // Register presentation follows the specific history entry, not a persistent
+  // setting. Normal Orders visits and customer orders keep the app navigation.
+  const registerOrders = canAccessStaffRoute(user.role) && !!registerEntry
+    && (/^\/staff\/orders\/?$/.test(location) || /^\/orders\/\d+\/?$/.test(location));
+  if (registerOrders) {
+    return (
+      <main className="h-dvh overflow-y-auto bg-background text-foreground p-4 md:p-6" aria-label="Register orders">
         {children}
       </main>
     );

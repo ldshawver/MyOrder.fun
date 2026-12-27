@@ -31,6 +31,7 @@ import { normalizeNotificationRole, usePushNotifications } from "@/hooks/usePush
 import { CatalogNotice } from "@/components/CatalogNotice";
 import { PayPalCheckoutButton } from "@/components/PayPalCheckoutButton";
 import { isOrderAccessFailure } from "@/lib/orderLoadState";
+import { canAccessStaffRoute } from "@/lib/routingPolicy";
 
 type OrderWithTracking = Order & {
   serverNow?: string;
@@ -270,7 +271,7 @@ export default function OrderDetail() {
   const params = useParams();
   const id = parseInt(params.id || "0", 10);
   const queryClient = useQueryClient();
-  const speedOrderEntry = useSpeedOrderEntry();
+  const entry = useSpeedOrderEntry();
   const { markViewed } = useOrderAttention();
 
   const [noteContent, setNoteContent] = useState("");
@@ -297,6 +298,7 @@ export default function OrderDetail() {
   const { data: user } = useGetCurrentUser({ query: { queryKey: ["getCurrentUser"] } });
   const { getToken } = useAuth();
   const userRole = normalizeNotificationRole(user?.role);
+  const speedOrderEntry = canAccessStaffRoute(user?.role) ? entry : undefined;
   const canEditStatus = userRole === "global_admin" || userRole === "admin" || userRole === "csr";
   const canManageRouting = ["global_admin", "admin", "supervisor"].includes(userRole);
   const canRefund = userRole === "global_admin" || userRole === "admin" || userRole === "supervisor";
@@ -508,9 +510,8 @@ export default function OrderDetail() {
       <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
         <Package size={32} className="text-muted-foreground mb-4" />
         <p className="text-muted-foreground" role="alert" data-testid="order-load-error">{deniedOrMissing ? "This order could not be found or you do not have access to it." : "The order could not be loaded. Your access has not been denied; this may be a temporary service error."}</p>
-        {deniedOrMissing
-          ? <Link href="/orders" className="text-primary hover:underline text-sm mt-2">Back to orders</Link>
-          : <Button className="mt-3" variant="outline" disabled={isOrderFetching} onClick={() => void refetchOrder()}>{isOrderFetching ? "Retrying…" : "Retry"}</Button>}
+        {!deniedOrMissing && <Button className="mt-3" variant="outline" disabled={isOrderFetching} onClick={() => void refetchOrder()}>{isOrderFetching ? "Retrying…" : "Retry"}</Button>}
+        <Link href={speedOrderEntry ? "/staff/orders" : "/orders"} state={speedOrderEntry} className="text-primary hover:underline text-sm mt-2">Back to orders</Link>
       </div>
     );
   }
@@ -520,7 +521,7 @@ export default function OrderDetail() {
       <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
         <Package size={32} className="text-muted-foreground mb-4" />
         <p className="text-muted-foreground">This order could not be found or you do not have access to it.</p>
-        <Link href="/orders" className="text-primary hover:underline text-sm mt-2">Back to orders</Link>
+        <Link href={speedOrderEntry ? "/staff/orders" : "/orders"} state={speedOrderEntry} className="text-primary hover:underline text-sm mt-2">Back to orders</Link>
       </div>
     );
   }
