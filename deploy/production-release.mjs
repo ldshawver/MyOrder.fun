@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { createDecipheriv, createECDH, createHash, scryptSync } from "node:crypto";
+import { createDecipheriv, createECDH, createHash, scryptSync, X509Certificate } from "node:crypto";
 import {
   createReadStream,
   existsSync,
@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { fileURLToPath } from "node:url";
 
 export const FROZEN_RELEASE = Object.freeze({
@@ -944,6 +945,8 @@ export function assertApprovedImageMetadata({ service, reference, image, manifes
     image.Config?.Labels?.["com.myorder.deploy-sha"] !== APPROVED_RELEASE.revisions[service]
   )
     throw new Error(`Approved ${service} image metadata does not match the frozen release`);
+  if (service==="api" && !["","0","0:0","root","root:root"].includes(image.Config?.User??""))
+    throw new Error("Approved API image cannot read the protected private CA at its runtime UID");
   return true;
 }
 
@@ -1497,15 +1500,102 @@ export function assertLegacySmsRollbackBoundary({ workerEnabled, smsEnabledTenan
 // understand migration 0098/0099 and active claim escalation. Preserve the
 // effective runtime configuration instead of treating that baseline as the
 // pre-0098 legacy notification worker.
-// This immutable tooling revision approves FAQ and human CSR handoff only.
- // Private ADI activation requires a separately reviewed TLS/token readiness
- // guard and protected release decision; no paid/public AI fallback is allowed.
-export const APPROVED_ZAPPY_AI_MODE="disabled";
+// This separately approved immutable tooling revision activates only the
+// private ADI gateway. The previous baseline remains intentionally disabled.
+export const APPROVED_ZAPPY_AI_MODE="private";
+export const ZAPPY_PRIVATE_BASE="https://100.106.162.47:9443/v1";
+export const ZAPPY_PRIVATE_MODEL="adi-myorder";
+export const ZAPPY_CA_HOST="/home/serveradmin/.myorder-secrets/zappy-staging.crt";
+export const ZAPPY_CA_CONTAINER="/run/secrets/zappy-adi-ca.crt";
+export const ZAPPY_CA_FINGERPRINT="4A:83:31:FB:4B:DC:35:5C:BC:AE:C9:91:6D:C8:31:BD:8F:D9:C0:F1:67:90:8A:81:06:4F:C9:CF:77:12:D1:31";
 export function assertZappyAiExplicitlyDisabled(api) {
-  if (APPROVED_ZAPPY_AI_MODE!=="disabled" ||
-      ["ZAPPY_AI_BASE_URL","ZAPPY_AI_MODEL","ZAPPY_AI_API_KEY"].some(name=>String(api[name]??"").trim()!=="") ||
+  if (["ZAPPY_AI_BASE_URL","ZAPPY_AI_MODEL","ZAPPY_AI_API_KEY"].some(name=>String(api[name]??"").trim()!=="") ||
       api.NODE_TLS_REJECT_UNAUTHORIZED==="0")
-    throw new Error("This release explicitly requires Zappy AI disabled; unapproved/partial AI or insecure TLS configuration");
+    throw new Error("Original runtime must remain Zappy AI disabled; unapproved/partial AI or insecure TLS configuration");
+  return true;
+}
+
+export function assertZappyPrivateEnvironment(api) {
+  if (APPROVED_ZAPPY_AI_MODE!=="private" || api.ZAPPY_AI_BASE_URL!==ZAPPY_PRIVATE_BASE ||
+      api.ZAPPY_AI_MODEL!==ZAPPY_PRIVATE_MODEL || !/^[A-Za-z0-9._~+/=:-]{20,4096}$/.test(api.ZAPPY_AI_API_KEY??"") ||
+      api.NODE_EXTRA_CA_CERTS!==ZAPPY_CA_CONTAINER || api.NODE_TLS_REJECT_UNAUTHORIZED==="0")
+    throw new Error("Approved private Zappy configuration is missing, partial or insecure");
+  return true;
+}
+
+export function assertZappyPrivateComposeConfig(config) {
+  const api=config.services?.api;
+  assertZappyPrivateEnvironment(api?.environment??{});
+  const mounts=(api.volumes??[]).filter(value=>typeof value==="object" && value.target===ZAPPY_CA_CONTAINER);
+  if (mounts.length!==1 || mounts[0].type!=="bind" || mounts[0].source!==ZAPPY_CA_HOST ||
+      mounts[0].read_only!==true || mounts[0].bind?.create_host_path!==false)
+    throw new Error("Approved private Zappy CA bind must be exact, read-only, and cannot create host paths");
+  return true;
+}
+
+export function loadVerifiedZappyCa() {
+  assertRealFilesystemPath(ZAPPY_CA_HOST,"file");
+  const info=statSync(ZAPPY_CA_HOST);
+  const directory=statSync(path.dirname(ZAPPY_CA_HOST));
+  if ((info.mode&0o777)!==0o600 || info.nlink!==1 || info.uid!==process.getuid() ||
+      (directory.mode&0o777)!==0o700 || directory.uid!==process.getuid())
+    throw new Error("Approved private Zappy CA owner or mode is invalid");
+  const ca=readFileSync(ZAPPY_CA_HOST);
+  let certificate;
+  try {certificate=new X509Certificate(ca);} catch {throw new Error("Approved private Zappy CA is invalid");}
+  const now=Date.now();
+  if (certificate.fingerprint256!==ZAPPY_CA_FINGERPRINT || certificate.checkIP("100.106.162.47")!=="100.106.162.47" ||
+      Date.parse(certificate.validFrom)>now || Date.parse(certificate.validTo)<=now)
+    throw new Error("Approved private Zappy CA fingerprint, IP identity or validity mismatch");
+  return ca;
+}
+
+function requestZappyModels(ca, apiKey, request=httpsRequest) {
+  return new Promise((resolve,reject)=>{
+    const req=request(ZAPPY_PRIVATE_BASE+"/models",{method:"GET",ca,rejectUnauthorized:true,
+      headers:{"Accept":"application/json",...(apiKey?{Authorization:"Bearer "+apiKey}:{})}},response=>{
+      try {
+        if (response.socket?.authorized!==true || response.socket.getPeerCertificate()?.fingerprint256!==ZAPPY_CA_FINGERPRINT) {
+          response.destroy(); reject(new Error("peer verification failed"));return;
+        }
+        const chunks=[];let size=0;
+        response.on("data",data=>{size+=data.length;if(size>65536){response.destroy();reject(new Error("response too large"));}else chunks.push(data);});
+        response.on("error",reject);
+        response.on("end",()=>{try{resolve({status:response.statusCode,body:response.statusCode===200?JSON.parse(Buffer.concat(chunks).toString("utf8")):null});}catch{reject(new Error("invalid model response"));}});
+      } catch {reject(new Error("private TLS verification failed"));}
+    });
+    req.on("error",reject);req.setTimeout(10000,()=>req.destroy(new Error("timeout")));req.end();
+  });
+}
+export async function verifyZappyPrivateGateway(config,{readCa=loadVerifiedZappyCa,probe=requestZappyModels}={}) {
+  assertZappyPrivateComposeConfig(config);
+  const api=config.services.api.environment;
+  try {
+    const ca=readCa();
+    const unauthorized=await probe(ca,undefined);
+    if (unauthorized.status!==401) throw new Error("anonymous gateway access");
+    const authenticated=await probe(ca,api.ZAPPY_AI_API_KEY);
+    if (authenticated.status!==200 || !Array.isArray(authenticated.body?.data) ||
+        !authenticated.body.data.some(model=>model.id===ZAPPY_PRIVATE_MODEL))
+      throw new Error("private model unavailable");
+  } catch {throw new Error("Approved private Zappy TLS/auth/model readiness was not verified");}
+  return true;
+}
+
+/** The newly started exact image must itself trust the read-only CA and use
+ * the intended private gateway. No customer data or completions are sent. */
+export function verifyZappyPrivateRuntime(compose,{spawn=spawnSync}={}) {
+  const script=`(async()=>{const e=process.env; if(e.ZAPPY_AI_BASE_URL!==${JSON.stringify(ZAPPY_PRIVATE_BASE)}||e.ZAPPY_AI_MODEL!==${JSON.stringify(ZAPPY_PRIVATE_MODEL)}||e.NODE_EXTRA_CA_CERTS!==${JSON.stringify(ZAPPY_CA_CONTAINER)}||e.NODE_TLS_REJECT_UNAUTHORIZED==='0'||!e.ZAPPY_AI_API_KEY)process.exit(1);
+    const fs=await import('node:fs');const {X509Certificate}=await import('node:crypto');
+    const cert=new X509Certificate(fs.readFileSync(e.NODE_EXTRA_CA_CERTS));
+    if(cert.fingerprint256!==${JSON.stringify(ZAPPY_CA_FINGERPRINT)}||cert.checkIP('100.106.162.47')!=='100.106.162.47')process.exit(1);
+    const result=await fetch(e.ZAPPY_AI_BASE_URL+'/models',{method:'GET',headers:{Authorization:'Bearer '+e.ZAPPY_AI_API_KEY},redirect:'error',signal:AbortSignal.timeout(10000)});
+    if(result.status!==200||!result.body)process.exit(1);const chunks=[];let size=0;
+    for await(const chunk of result.body){size+=chunk.byteLength;if(size>65536)process.exit(1);chunks.push(chunk);}
+    const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!Array.isArray(data.data)||!data.data.some(m=>m.id===e.ZAPPY_AI_MODEL))process.exit(1);
+  })().catch(()=>process.exit(1));`;
+  const result=spawn("docker",[...compose.args,"exec","-T","api","node","-e",script],{timeout:15000,encoding:"utf8",env:releaseComposeEnvironment()});
+  if(result.error||result.status!==0)throw new Error("Exact private Zappy runtime TLS/auth/model readiness not verified");
   return true;
 }
 
@@ -1525,7 +1615,16 @@ function assertLiveApiNotificationRollback(compose, container) {
     const pos = item.indexOf("=");
     return [item.slice(0,pos),item.slice(pos+1)];
   }));
-  assertZappyAiExplicitlyDisabled(env);
+  const approved=container.Image===APPROVED_RELEASE.manifests.api && container.Config?.Image===approvedImageReference("api") &&
+    container.Config?.Labels?.["org.opencontainers.image.revision"]===APPROVED_RELEASE.revisions.api;
+  if (approved) {
+    assertZappyPrivateEnvironment(env);
+    const mounts=(container.Mounts??[]).filter(mount=>mount.Destination===ZAPPY_CA_CONTAINER);
+    if (mounts.length!==1 || mounts[0].Type!=="bind" || mounts[0].Source!==ZAPPY_CA_HOST || mounts[0].RW!==false)
+      throw new Error("Approved private Zappy runtime CA mount mismatch");
+    for(const name of ["ZAPPY_AI_BASE_URL","ZAPPY_AI_MODEL","ZAPPY_AI_API_KEY","NODE_EXTRA_CA_CERTS"])
+      if(env[name]!==compose.config.services.api.environment[name])throw new Error("Approved private Zappy runtime configuration changed");
+  } else assertZappyAiExplicitlyDisabled(env);
   assertPaymentReleaseNotificationContinuity(env, compose.config.services.api.environment);
 }
 
@@ -3105,7 +3204,7 @@ async function main() {
       if (!APPROVED_REVIEWED_CHECKOUT_WRITER && (releaseIdentity.sha!==FAQ_ONLY_CANDIDATE_SHA || releaseIdentity.tree!==FAQ_ONLY_CANDIDATE_TREE))
         throw new Error("FAQ-only controller must be repinned to exact reviewed non-payment candidate");
       compose = validateComposeRuntimeConfig(releaseRoot, envFile, overlayFile);
-      assertZappyAiExplicitlyDisabled(compose.config.services.api.environment);
+      await verifyZappyPrivateGateway(compose.config);
       assertCsrNotificationConfig(compose.config.services.api.environment, {requireActivation:true});
       await verifyProductionPayPalReadiness(compose);
       await verifyCsrSmsProviderReadiness(compose.config.services.api.environment);
@@ -3183,7 +3282,7 @@ async function main() {
         env: releaseComposeEnvironment(),
       });
     },
-    "verify-api": async () => waitForApiContainer(compose, sha),
+    "verify-api": async () => { await waitForApiContainer(compose, sha); verifyZappyPrivateRuntime(compose); },
     "start-platform-proxy": async () =>
       run(
         "docker",
@@ -3296,7 +3395,7 @@ async function main() {
       const recentLogs = readSmokeRecentServiceLogs(compose);
       const secretLikeLogEntries = (
         recentLogs.match(
-          /(?:PAYPAL_CLIENT_SECRET|UBER_CLIENT_SECRET|SETTINGS_ENC_KEY|CLERK_SECRET_KEY|PRINT_BRIDGE_API_KEY)\s*[:=]\s*(?!\[REDACTED\])\S+|authorization\s*:\s*bearer\s+\S+/gi,
+          /(?:PAYPAL_CLIENT_SECRET|UBER_CLIENT_SECRET|SETTINGS_ENC_KEY|CLERK_SECRET_KEY|PRINT_BRIDGE_API_KEY|ZAPPY_AI_API_KEY)\s*[:=]\s*(?!\[REDACTED\])\S+|authorization\s*:\s*bearer\s+\S+/gi,
         ) ?? []
       ).length;
       if (secretLikeLogEntries)

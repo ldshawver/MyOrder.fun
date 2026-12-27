@@ -35,6 +35,8 @@ import {
   integratedRollbackDisposition,
   assertZappyAiExplicitlyDisabled,
   APPROVED_ZAPPY_AI_MODE,
+  ZAPPY_PRIVATE_BASE, ZAPPY_PRIVATE_MODEL, ZAPPY_CA_HOST, ZAPPY_CA_CONTAINER,
+  assertZappyPrivateEnvironment, assertZappyPrivateComposeConfig, verifyZappyPrivateGateway, verifyZappyPrivateRuntime,
   APPROVED_REVIEWED_CHECKOUT_WRITER,
   releaseRepresentativeCountsSql,
   assertLegacySmsRollbackBoundary,
@@ -2089,11 +2091,50 @@ test("integrated failure recovery only restarts exact original compatible writer
 
 
 test("FAQ-only release explicit immutable disabled mode forbids accidental private AI and TLS bypass",()=>{
-  assert.equal(APPROVED_ZAPPY_AI_MODE,"disabled");
+  assert.equal(APPROVED_ZAPPY_AI_MODE,"private");
   assert.equal(assertZappyAiExplicitlyDisabled({OPENAI_API_KEY:"synthetic-unrelated-key"}),true);
   for(const field of ["ZAPPY_AI_BASE_URL","ZAPPY_AI_MODEL","ZAPPY_AI_API_KEY"])
-    assert.throws(()=>assertZappyAiExplicitlyDisabled({[field]:"present"}),/explicitly requires Zappy AI disabled/);
+    assert.throws(()=>assertZappyAiExplicitlyDisabled({[field]:"present"}),/Original runtime must remain Zappy AI disabled/);
   assert.throws(()=>assertZappyAiExplicitlyDisabled({NODE_TLS_REJECT_UNAUTHORIZED:"0"}),/insecure TLS/);
 });
 
 test("FAQ/report-only alternate release retains legacy payment writer",()=>{ assert.equal(APPROVED_REVIEWED_CHECKOUT_WRITER,false); });
+
+
+const privateZappyConfig=()=>({services:{api:{
+  environment:{ZAPPY_AI_BASE_URL:ZAPPY_PRIVATE_BASE,ZAPPY_AI_MODEL:ZAPPY_PRIVATE_MODEL,ZAPPY_AI_API_KEY:"synthetic-token-value-only",NODE_EXTRA_CA_CERTS:ZAPPY_CA_CONTAINER},
+  volumes:[{type:"bind",source:ZAPPY_CA_HOST,target:ZAPPY_CA_CONTAINER,read_only:true,bind:{create_host_path:false}}]
+}}});
+
+test("private Zappy mode requires exact gateway/model/token/read-only cert mount and forbids TLS bypass",()=>{
+  const config=privateZappyConfig();
+  assert.equal(assertZappyPrivateComposeConfig(config),true);
+  const env=config.services.api.environment;
+  for(const update of [{ZAPPY_AI_BASE_URL:"https://api.openai.com/v1"},{ZAPPY_AI_BASE_URL:"http://100.106.162.47:9443/v1"},
+      {ZAPPY_AI_MODEL:"other-model"},{ZAPPY_AI_API_KEY:""},{NODE_EXTRA_CA_CERTS:"/wrong/cert"},{NODE_TLS_REJECT_UNAUTHORIZED:"0"}])
+    assert.throws(()=>assertZappyPrivateEnvironment({...env,...update}),/private Zappy configuration/);
+  for(const update of [{read_only:false},{source:"/wrong/cert"},{bind:{create_host_path:true}}]){
+    const changed=privateZappyConfig();Object.assign(changed.services.api.volumes[0],update);
+    assert.throws(()=>assertZappyPrivateComposeConfig(changed),/CA bind/);
+  }
+});
+
+test("private gateway readiness refuses anonymous access, missing model, bad TLS and exposes no credentials",async()=>{
+  const config=privateZappyConfig(); const invocations=[];
+  const readCa=()=>Buffer.from("synthetic certificate");
+  const successful=async(ca,key)=>{invocations.push(key===undefined?"anonymous":"authenticated"); return key===undefined?{status:401}:{status:200,body:{data:[{id:ZAPPY_PRIVATE_MODEL}]}}};
+  assert.equal(await verifyZappyPrivateGateway(config,{readCa,probe:successful}),true);
+  assert.deepEqual(invocations,["anonymous","authenticated"]);
+  for(const probe of [async()=>({status:200}),async(ca,key)=>key===undefined?{status:401}:{status:200,body:{data:[]}},async()=>{throw Error("PRIVATE-TOKEN");}])
+    await assert.rejects(verifyZappyPrivateGateway(config,{readCa,probe}),err=>err.message.includes("readiness was not verified")&&!err.message.includes("PRIVATE-TOKEN"));
+});
+
+test("exact candidate container checks its own private TLS/auth/model without printing token or requests",()=>{
+  const compose={args:["compose","--project-name","deploy"]};
+  assert.equal(verifyZappyPrivateRuntime(compose,{spawn:(command,args,options)=>{
+    assert.equal(command,"docker");assert.deepEqual(args.slice(0,8),["compose","--project-name","deploy","exec","-T","api","node","-e"]);
+    assert.match(args[8],/ZAPPY_AI_API_KEY/);assert.match(args[8],/\/models/);assert.doesNotMatch(args[8],/chat\/completions/);
+    assert.equal(options.timeout,15000);return {status:0};
+  }}),true);
+  assert.throws(()=>verifyZappyPrivateRuntime(compose,{spawn:()=>({status:1,stderr:"PRIVATE-TOKEN"})}),err=>err.message.includes("not verified")&&!err.message.includes("PRIVATE-TOKEN"));
+});
