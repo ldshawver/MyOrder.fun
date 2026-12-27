@@ -1,3 +1,4 @@
+import { BackToSpeedOrder, RegisterOrderAttention } from "@/components/speed-order-navigation";
 import { SessionActivityGuard } from "@/components/session-activity-guard";
 import { StaffSessionGuard } from "@/components/staff-session-guard";
 import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
@@ -313,7 +314,7 @@ function AuthErrorScreen({
 function AuthenticatedApp() {
   const { isLoaded: clerkLoaded, isSignedIn, user: clerkUser } = useUser();
   const { signOut } = useClerk();
-  const { getToken } = useAuth();
+  const { getToken, sessionId, orgId } = useAuth();
   const [authTokenReady, setAuthTokenReady] = useState(false);
   const { setBranding } = useBrand();
 
@@ -533,10 +534,12 @@ function AuthenticatedApp() {
     );
   }
 
+  const attentionScope = isStaff && sessionId ? `${sessionId}:${user.id}:${orgId ?? ""}` : "";
   return (
     <>
       {disclaimer && <NdaModal userEmail={user.email} text={disclaimer.text} version={disclaimer.version} accepting={disclaimerAccepting} error={disclaimerError} onAccept={acceptDisclaimer} />}
       <SessionWatermark email={user.email} />
+      <RegisterOrderAttention key={attentionScope} scope={attentionScope}>
       <Layout user={user}>
         <Switch>
           <Route path="/dashboard" component={Dashboard} />
@@ -559,7 +562,7 @@ function AuthenticatedApp() {
               /staff for supervisor and admin sessions. */}
           {isStaff && <Route path="/staff/orders">{() => protect(<Orders />)}</Route>}
           {isStaff && <Route path="/staff/speed-order">{() => protect(<SpeedOrder />)}</Route>}
-          {isStaff && <Route path="/staff">{() => protect(<StaffQueue />)}</Route>}
+          {isStaff && <Route path="/staff">{() => protect(<div className="space-y-3"><div className="mx-auto max-w-4xl"><BackToSpeedOrder /></div><StaffQueue /></div>)}</Route>}
 
           {appRole === "global_admin" && (
             <>
@@ -630,6 +633,7 @@ function AuthenticatedApp() {
           <Route component={NotFound} />
         </Switch>
       </Layout>
+      </RegisterOrderAttention>
     </>
   );
 }
