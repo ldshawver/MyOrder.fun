@@ -1,4 +1,5 @@
 import { RegisterOrderAttention } from "@/components/speed-order-navigation";
+import { RegisterModeProvider, type RegisterActivationRef } from "@/components/register-mode";
 import { SessionActivityGuard } from "@/components/session-activity-guard";
 import { StaffSessionGuard } from "@/components/staff-session-guard";
 import { Component, useEffect, useRef, useState, type ErrorInfo, type ReactNode } from "react";
@@ -311,7 +312,7 @@ function AuthErrorScreen({
   );
 }
 
-function AuthenticatedApp() {
+function AuthenticatedApp({ registerActivation }: { registerActivation: RegisterActivationRef }) {
   const { isLoaded: clerkLoaded, isSignedIn, user: clerkUser } = useUser();
   const { signOut } = useClerk();
   const { getToken, sessionId, orgId } = useAuth();
@@ -540,6 +541,7 @@ function AuthenticatedApp() {
       {disclaimer && <NdaModal userEmail={user.email} text={disclaimer.text} version={disclaimer.version} accepting={disclaimerAccepting} error={disclaimerError} onAccept={acceptDisclaimer} />}
       <SessionWatermark email={user.email} />
       <RegisterOrderAttention key={attentionScope} scope={attentionScope}>
+      <RegisterModeProvider user={user} sessionId={sessionId} clerkUserId={clerkUser?.id} orgId={orgId} getToken={getToken} activation={registerActivation}>
       <Layout user={user}>
         <Switch>
           <Route path="/dashboard" component={Dashboard} />
@@ -633,12 +635,15 @@ function AuthenticatedApp() {
           <Route component={NotFound} />
         </Switch>
       </Layout>
+      </RegisterModeProvider>
       </RegisterOrderAttention>
     </>
   );
 }
 
 function Router() {
+  // Keep activation scoped across the public catalogue/authenticated route boundary.
+  const registerActivation = useRef<NonNullable<RegisterActivationRef["current"]> | null>(null);
   return (
     <Switch>
       <Route path="/" component={HomeRedirect} />
@@ -652,7 +657,7 @@ function Router() {
       <Route path="/sign-up/*?" component={SignUpPage} />
       <Route path="/waitlist/*?" component={WaitlistPage} />
       <Route path="/catalog">
-        <Show when="signed-in"><AuthenticatedApp /></Show>
+        <Show when="signed-in"><AuthenticatedApp registerActivation={registerActivation} /></Show>
         <Show when="signed-out"><SignedOutCatalog /></Show>
       </Route>
       <Route path="/onboarding">
@@ -668,7 +673,7 @@ function Router() {
       </Route>
       <Route>
         <Show when="signed-in">
-          <AuthenticatedApp />
+          <AuthenticatedApp registerActivation={registerActivation} />
         </Show>
         <Show when="signed-out">
           <Redirect to="/waitlist" />
