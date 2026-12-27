@@ -6,6 +6,8 @@ import {
 import type { PaymentProvider, ProviderCapture, ProviderOrder } from "./provider";
 import { PaymentServiceError } from "./service";
 import { logger } from "../lib/logger";
+import { decideRouting } from "../lib/orderRouting";
+import { publishOrderEvent } from "../lib/orderEvents";
 import { enqueueOrderCreated } from "../lib/orderNotifications";
 import { deductPaidOrderInventory, type PaymentTransaction } from "./inventory";
 
@@ -40,8 +42,16 @@ export async function finalizeDigitalCheckoutAttempt(input: {
   // its placement expo after the capture/order transaction commits. Do not
   // dispatch from inside the transaction or replay old completed attempts.
   if (!result.replayed) {
+    const { order, itemCount, routing } = result;
+    publishOrderEvent({
+      type: "order.assigned", tenantId: order.tenantId, orderId: order.id,
+      customerId: order.customerId, assignedCsrUserId: routing.assignedCsrUserId,
+      routeSource: routing.routeSource, customerName: "Customer",
+      total: Number(order.total), itemCount,
+      routedAt: (order.routedAt ?? order.createdAt).toISOString(),
+      estimatedReadyAt: routing.estimatedReadyAt.toISOString(), promisedMinutes: routing.promisedMinutes,
+    });
     try {
-      const order = result.order;
       const items = await db.select().from(orderItemsTable).where(eq(orderItemsTable.orderId, order.id));
       const { enqueueOrderPrintJobs } = await import("../lib/printService");
       await enqueueOrderPrintJobs({
@@ -102,7 +112,7 @@ export async function finalizeInTransaction(tx: PaymentTransaction, input: {
   if (attempt.finalizedOrderId) {
     const [order] = await tx.select().from(ordersTable).where(and(eq(ordersTable.tenantId, input.tenantId), eq(ordersTable.id, attempt.finalizedOrderId))).limit(1);
     if (!order) throw new PaymentServiceError(409, "DIGITAL_ATTEMPT_CORRUPT", "Prepared checkout requires reconciliation");
-    return { order, replayed: true };
+    return { order, replayed: true as const };
   }
   const snapshot = attempt.checkoutSnapshot as Snapshot;
   const lines = snapshot.lines;
@@ -117,11 +127,17 @@ export async function finalizeInTransaction(tx: PaymentTransaction, input: {
     throw new PaymentServiceError(409, "DIGITAL_ATTEMPT_CORRUPT", "Prepared checkout total is invalid");
   }
   const now = new Date();
+  const routing = await decideRouting(input.tenantId, tx);
   const [order] = await tx.insert(ordersTable).values({
     tenantId: input.tenantId, customerId: attempt.customerId, status: "confirmed", paymentStatus: "paid",
     paymentMethod: "paypal_verified", selectedPaymentMethod: "paypal_verified", paymentIntentId: input.capture.captureId,
     subtotal: subtotal.toFixed(2), grossSubtotal: subtotal.toFixed(2), taxableSubtotal: subtotal.toFixed(2), nonTaxableSubtotal: "0.00",
     tax: tax.toFixed(2), total: total.toFixed(2), remainingTenderAmount: "0.00", financialFinalizedAt: now,
+    assignedTechId: routing.assignedCsrUserId, assignedShiftId: routing.assignedShiftId,
+    assignedCsrUserId: routing.assignedCsrUserId, routeSource: routing.routeSource,
+    routedTo: routing.routedTo, routingStrategy: routing.rule, routingStatus: routing.routingStatus,
+    routingMessage: routing.routingMessage, routedAt: now,
+    promisedMinutes: routing.promisedMinutes, estimatedReadyAt: routing.estimatedReadyAt,
     orderType: "ONLINE", fulfillmentStatus: "submitted", finalConfirmationAt: snapshot.confirmation?.confirmedAt ? new Date(snapshot.confirmation.confirmedAt) : now,
     legalDisclaimerAccepted: true, legalDisclaimerText: snapshot.confirmation?.legalDisclaimerText ?? null,
     checkoutConversionSnapshot: snapshot, taxSnapshot: { schemaVersion: 3, pendingTender: false, tender: "paypal" },
@@ -151,7 +167,7 @@ export async function finalizeInTransaction(tx: PaymentTransaction, input: {
   await deductPaidOrderInventory(order, { actorId: input.actor.id, actorEmail: input.actor.email, actorRole: input.actor.role, ipAddress: input.actor.ipAddress }, tx);
   await enqueueOrderCreated(tx, input.tenantId, order.id, order.createdAt);
   await tx.update(digitalCheckoutAttemptsTable).set({ finalizedOrderId: order.id, state: "finalized", reconciliationState: "resolved", failureClass: null }).where(eq(digitalCheckoutAttemptsTable.id, attempt.id));
-  return { order, replayed: false };
+  return { order, replayed: false as const, routing, itemCount: lines.reduce((total, line) => total + line.quantity, 0) };
 }
 
 export async function createDigitalProviderOrder(input: { tenantId: number; customerId: number; attemptId: number; provider: PaymentProvider }) {
