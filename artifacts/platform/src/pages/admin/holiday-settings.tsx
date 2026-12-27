@@ -121,7 +121,7 @@ export default function HolidaySettings() {
             <div className="holiday-catalog-heading relative min-h-40 overflow-hidden rounded-lg border bg-card p-4" data-holiday={preview}>
               <p className="font-medium">{current.themes.find(theme => theme.id === preview)?.name} preview</p>
               <div className="holiday-product-image mt-2 grid h-20 w-24 place-items-center rounded bg-muted text-sm">Product</div>
-              <HolidayDecorationLayer key={preview} theme={preview} animated={settings.animated} preview />
+              <HolidayDecorationLayer key={preview} theme={preview} animated={settings.animated} timezone={current.timezone} preview />
               <Button type="button" size="sm" variant="ghost" onClick={() => setPreview(null)}>Close preview</Button>
             </div>
           )}
