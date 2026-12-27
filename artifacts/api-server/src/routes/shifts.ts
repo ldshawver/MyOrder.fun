@@ -1,5 +1,5 @@
 import { lockQueueOperatingMode } from "../lib/queueOperatingMode";
-import { customerVisibleNote } from "../lib/orderStage";
+import { snapshotCustomerPickupInstructions } from "../lib/customerPickupInstructions";
 import { requireTenantContext } from "../lib/tenantContext";
 import { Router, type IRouter, type Request, type Response, type NextFunction } from "express";
 import { createHash, randomBytes } from "node:crypto";
@@ -1215,33 +1215,30 @@ async function buildActiveShiftPayload(activeShift: typeof labTechShiftsTable.$i
 router.get(
   "/shifts/active-csr-status",
   requireAuth, loadDbUser, requireDbUser,
-  async (_req, res): Promise<void> => {
+  async (req, res): Promise<void> => {
     const [activeShift] = await db
       .select({
-        id: labTechShiftsTable.id,
         csrDeliveryOptIn: labTechShiftsTable.csrDeliveryOptIn,
         setupJson: labTechShiftsTable.setupJson,
       })
       .from(labTechShiftsTable)
-      .where(eq(labTechShiftsTable.status, "active"))
+      .where(and(eq(labTechShiftsTable.tenantId, req.authorizedTenantId!), eq(labTechShiftsTable.status, "active")))
       .orderBy(desc(labTechShiftsTable.clockedInAt))
       .limit(1);
 
+    // Checkout needs availability/mode, not the operator's pickup directions.
+    // Actual directions are disclosed only after order ownership and assignment.
+    res.set("Cache-Control", "private, no-store");
     if (!activeShift) {
       res.json({ hasActiveShift: false, csrDeliveryAvailable: false, deliveryMode: null });
       return;
     }
 
-    const setup = (activeShift.setupJson ?? {}) as Record<string, unknown>;
     const deliveryMode = shiftDeliveryMode(activeShift);
     res.json({
       hasActiveShift: true,
       csrDeliveryAvailable: deliveryMode === "personal",
       deliveryMode,
-      shiftId: activeShift.id,
-      shiftLocationId: setup.shiftLocationId ?? null,
-      pickupNote: customerVisibleNote(setup.pickupNote),
-      deliveryOptionId: setup.deliveryOptionId ?? null,
     });
   }
 );
@@ -1492,7 +1489,8 @@ router.post(
           inventoryConfirmed: hasConfirmedInventory,
           startingInventoryConfirmed: hasConfirmedInventory,
           parLevelsConfirmed: hasConfirmedParLevels,
-          pickupNote: (setup?.pickupNote ?? "").trim() || null,
+          pickupNote: typeof setup?.pickupNote === "string" ? setup.pickupNote.trim() || null : null,
+          ...snapshotCustomerPickupInstructions(setup?.shiftLocationId, setup?.pickupNote, activeCsrSettings),
           csrDeliveryOptIn,
           ...(deliveryMode ? { deliveryMode } : {}),
           ...(cashStorage ? { cashStorage } : {}),
