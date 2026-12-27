@@ -32,9 +32,10 @@ describe("ADI knowledge registry", () => {
     expect(facts).toContain("get_my_");
   });
 
-  it("members-only fact never mentions guest checkout as available", () => {
+  it("members-only fact distinguishes self-service from the authorized staff guest flow", () => {
     const m = buildKnowledgeRegistry().find(e => e.id === "members_only")!;
-    expect(m.statement).toContain("no guest or anonymous checkout");
+    expect(m.statement).toContain("no guest or anonymous customer self-service checkout");
+    expect(m.statement).toContain("cash-only guest register flow");
   });
 });
 

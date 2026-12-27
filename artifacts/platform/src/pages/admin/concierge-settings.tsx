@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@clerk/react";
 import { useListTenants } from "@workspace/api-client-react";
+import { ZappyKnowledgePanel } from "@/components/zappy-knowledge";
 import { CampaignSchedule } from "@/components/zappy-campaign-schedule";
 import { Bot, Save, Plus, Trash2, GripVertical, RotateCcw, CheckCircle2, Star, Search, X, ImageOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -310,10 +311,12 @@ export default function ConciergeSettings({role,tenantId}:{role:string;tenantId?
           {ownFeatured&&<TabsTrigger value="featured" className="rounded-xl gap-2"><Star size={13} /> Featured Shelf</TabsTrigger>}
           <TabsTrigger value="intro" className="rounded-xl gap-2"><Bot size={13} /> Intro Steps</TabsTrigger>
           <TabsTrigger value="announcements">Announcements</TabsTrigger>
+          <TabsTrigger value="knowledge">Knowledge</TabsTrigger>
         </TabsList>
         {ownFeatured&&<TabsContent value="featured" className="mt-5"><FeaturedPanel token={token} /></TabsContent>}
         <TabsContent value="intro" className="mt-5"><IntroStepsPanel tenantId={targetTenant} /></TabsContent>
         <TabsContent value="announcements" className="mt-5"><CampaignSchedule kind="announcement" tenantId={targetTenant}/></TabsContent>
+        <TabsContent value="knowledge" className="mt-5"><ZappyKnowledgePanel tenantId={targetTenant}/></TabsContent>
       </Tabs>}
     </div>
   );

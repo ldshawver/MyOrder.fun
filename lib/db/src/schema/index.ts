@@ -29,3 +29,4 @@ export * from "./crawler-visibility";
 export * from "./support-chat";
 
 export * from "./zappy-campaigns";
+export * from "./zappy-knowledge";

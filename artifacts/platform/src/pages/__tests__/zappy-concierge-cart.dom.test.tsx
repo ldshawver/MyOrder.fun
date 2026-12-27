@@ -116,12 +116,12 @@ it("unifies the actual Concierge and cart pages with one explicit-activation con
     const currentSelect = host.querySelector('select[aria-label="Recent conversations"]') as HTMLSelectElement;
     await act(async () => { currentSelect.value = ""; currentSelect.dispatchEvent(new Event("change", { bubbles: true })); });
     await vi.waitFor(() => expect(host.textContent).toContain("A cart question"));
-    const handoff = [...host.querySelectorAll("button")].find(button => button.textContent === "Talk to a CSR");
+    const handoff = [...host.querySelectorAll("button")].find(button => button.textContent === "Talk to a Customer Service Representative");
     await act(async () => handoff!.click());
-    await vi.waitFor(() => expect(host.textContent).toContain("Waiting for an active CSR"));
+    await vi.waitFor(() => expect(host.textContent).toContain("Waiting for an active Customer Service Representative"));
 
     await act(async () => location.navigate("/ai-concierge"));
-    await vi.waitFor(() => expect(host.textContent).toContain("Waiting for an active CSR"));
+    await vi.waitFor(() => expect(host.textContent).toContain("Waiting for an active Customer Service Representative"));
     expect(host.textContent).toContain("A cart question");
     expect(calls.some(call => call.path === "/api/ai/chat" || call.path === "/api/orders" || call.path === "/api/cart/convert" || call.path === "/api/orders/checkout-quote")).toBe(false);
     expect(fixture.addItem).not.toHaveBeenCalled();
