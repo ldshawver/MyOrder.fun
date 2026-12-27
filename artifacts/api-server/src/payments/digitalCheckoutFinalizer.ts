@@ -25,7 +25,7 @@ type PreparedLine = {
   merchant_sku?: string; woo_product_id?: string; woo_variation_id?: string; is_taxable?: boolean;
 };
 type PlanLine = { catalogItemId: number; optionId: number; inventoryItemId: number; inventoryCatalogItemId: number; baseUnitQuantity: string; locationEvaluation: "PER_LOCATION" | "COMBINED_LOCATIONS"; specialComponents: unknown };
-type Snapshot = { lines?: PreparedLine[]; totals?: { subtotal?: number; tax?: number; total?: number }; checkoutPlan?: { lines?: PlanLine[] }; confirmation?: { confirmedAt?: string; legalDisclaimerText?: string } };
+type Snapshot = { conversionToken?: string; lines?: PreparedLine[]; totals?: { subtotal?: number; tax?: number; total?: number }; checkoutPlan?: { lines?: PlanLine[] }; confirmation?: { confirmedAt?: string; legalDisclaimerText?: string } };
 
 const sameMoney = (left: string, right: string) => Number(left).toFixed(2) === Number(right).toFixed(2);
 
@@ -209,7 +209,7 @@ export async function finalizeInTransaction(tx: PaymentTransaction, input: {
     const reviewedTax = { ...reviewed.taxSnapshot, pendingTender: false, originalTenderAllocations, tenderAllocation, lineTaxAllocations: allocations, commission: { schemaVersion: 1, employeeSale: commission.employeeSale === true, lines: allocations.map(line => ({ orderItemId: line.orderItemId, catalogItemId: line.catalogItemId, eligibility: commission.commissionEligibility?.[String(line.catalogItemId)] ?? "unclassified", grossCents: line.grossCents, discountCents: line.discountCents })) } };
     await tx.update(ordersTable).set({
       taxSnapshot: reviewedTax,
-      checkoutConversionSnapshot: { ...snapshot, tip: { amount: reviewed.tipCents / 100, recipient: "csr" }, pricingSnapshot: { subtotal: reviewed.merchandiseCents / 100, total: reviewed.totalCents / 100, totalBeforeTip: (reviewed.totalCents - reviewed.tipCents) / 100, deliveryFee: reviewed.deliveryFeeCents / 100, tipAmount: reviewed.tipCents / 100, tax: reviewed.taxCents / 100, customerTax: reviewed.taxCents / 100, taxRate: reviewed.taxSnapshot.taxRate } },
+      checkoutConversionSnapshot: { ...snapshot, checkoutConversionToken: snapshot.conversionToken, tip: { amount: reviewed.tipCents / 100, recipient: "csr" }, pricingSnapshot: { subtotal: reviewed.merchandiseCents / 100, total: reviewed.totalCents / 100, totalBeforeTip: (reviewed.totalCents - reviewed.tipCents) / 100, deliveryFee: reviewed.deliveryFeeCents / 100, tipAmount: reviewed.tipCents / 100, tax: reviewed.taxCents / 100, customerTax: reviewed.taxCents / 100, taxRate: reviewed.taxSnapshot.taxRate } },
     }).where(eq(ordersTable.id, order.id));
     await tx.insert(orderTaxSnapshotsTable).values({
       tenantId: input.tenantId, orderId: order.id,
@@ -266,6 +266,13 @@ export async function createDigitalProviderOrder(input: { tenantId: number; cust
     const taxSettings = await getCheckoutTaxSettings(input.tenantId, reviewed.locationId ?? undefined);
     if (taxSettings.taxConfigurationId !== reviewed.taxSnapshot.taxConfigurationId || taxSettings.taxRate !== reviewed.taxSnapshot.taxRate) throw new PaymentServiceError(409, "CHECKOUT_QUOTE_STALE", "Tax configuration changed");
     await assertCustomerCanOrder(tx, input.tenantId, input.customerId);
+    const conversionToken = (attempt.checkoutSnapshot as Snapshot).conversionToken;
+    if (!conversionToken) throw new PaymentServiceError(409, "CHECKOUT_QUOTE_STALE", "Review a new checkout");
+    const [placedOrder] = await tx.select({ id: ordersTable.id }).from(ordersTable).where(and(
+      eq(ordersTable.tenantId, input.tenantId), eq(ordersTable.customerId, input.customerId),
+      sql`${ordersTable.checkoutConversionSnapshot}->>'checkoutConversionToken' = ${conversionToken}`,
+    )).limit(1);
+    if (placedOrder) throw new PaymentServiceError(409, "CHECKOUT_ALREADY_PLACED", "This checkout has already been placed");
     const [unresolved] = await tx.select({ id: digitalCheckoutAttemptsTable.id }).from(digitalCheckoutAttemptsTable).where(and(
       eq(digitalCheckoutAttemptsTable.tenantId, input.tenantId), eq(digitalCheckoutAttemptsTable.customerId, input.customerId), ne(digitalCheckoutAttemptsTable.id, attempt.id),
       inArray(digitalCheckoutAttemptsTable.state, ["creating", "created", "approved", "capturing", "captured", "reconciliation_required"]),

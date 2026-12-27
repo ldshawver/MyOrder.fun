@@ -17,7 +17,11 @@ order are distinct identities.
 - Provider order creation consumes owned checkout and delivery quotes, validates
   schedule/tax/closure and account debt, holds customer credit under the existing
   account lock with an immutable per-attempt ledger key, and blocks parallel
-  unresolved provider attempts for the same member.
+  unresolved provider attempts for the same member. The existing cash order
+  path takes the same account lock and rejects unresolved digital payment;
+  provider creation rejects conversion tokens already used by a placed order.
+  The final order records the standard conversion key so stale cash clients
+  cannot create a second order for that completed intent.
 - Digital SDK lookups and buyer cancellation use digital attempt endpoints;
   historical order recovery retains legacy order endpoints. Changed cart/quote
   cannot silently reuse a provider order. Buyer-approved cancellation requires
@@ -52,3 +56,26 @@ courier dispatch, or inventory deduction before capture. Use only test accounts,
 test cards and synthetic orders. Confirm guest cash/legacy paid-order recovery
 remaining unchanged. Do not deploy until exact candidate CI and staging pass
 and owner approves production release.
+
+## Rollback gate and remaining staff QR migration
+
+An old application cannot finalize a new reviewed financial snapshot or resolve
+its credit hold correctly. The rollback controller must stop and verify all
+payment writers, then run
+`psql -X -v ON_ERROR_STOP=1 -f scripts/release/assert-digital-checkout-downgrade-safe.sql`
+against the exact target database before replacing a reviewed-v1-capable API
+with an older one. A failed check must reject downgrade and restore/retain the
+reviewed-v1-capable writer, not mutate any attempt or credit ledger. The SQL
+checks all tenants, including uninitiated preparations, unknown captures, and
+unmatched digital credit holds. A compatible forward fix is preferred when
+payment remains ambiguous. This is a required release-tooling adoption gate;
+an old controller cannot enforce a check that it does not contain.
+
+Ordinary stale customer clients may no longer use POST /orders to place a
+digital order. The currently deployed staff-delegated Speed Order QR handoff
+uses a pending legacy order and signed-in customer /pay/:orderId route. That
+behavior is deliberately not silently disabled; migration to an owned attempt
+handoff with customer consent, no pre-capture order/ticket, and safe staff
+authority boundaries remains a distinct P0. Existing legacy order capture and
+reconciliation remain supported. Do not claim all digital entry points are
+order-free before capture until this staff QR replacement passes acceptance.

@@ -15,6 +15,7 @@
  * MYORDER_CHECKOUT_DATABASE_URL to run it; it is skipped otherwise.
  */
 import type { Server } from "node:http";
+import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import supertest from "supertest";
 
@@ -303,6 +304,12 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     if (server) await new Promise<void>((resolve, reject) => server!.close(error => error ? reject(error) : resolve()));
     await dbModule?.pool.end();
   });
+
+  async function assertDowngradeSafe() {
+    const client = await dbModule.pool.connect();
+    try { await client.query(readFileSync(new URL("../../../../../scripts/release/assert-digital-checkout-downgrade-safe.sql", import.meta.url), "utf-8")); }
+    finally { await client.query("ROLLBACK"); client.release(); }
+  }
 
   const confirmation = () => ({ acceptedAllSalesFinal: true as const, confirmedAt: new Date().toISOString(), legalDisclaimerText: disclaimerText });
 
@@ -601,6 +608,10 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
         (SELECT count(*)::int FROM print_jobs WHERE tenant_id=$1) AS "printJobs",
         (SELECT count(*)::int FROM order_fulfillment_groups WHERE tenant_id=$1) AS "fulfillmentGroups",
         (SELECT count(*)::int FROM cj_fulfillment_events WHERE tenant_id=$1) AS "fulfillmentEvents"`, [tenantId]);
+    await expect(assertDowngradeSafe()).resolves.toBeUndefined();
+    const staleClient = await placeOrder("legacyCustomer", { paymentMethod: "paypal" });
+    expect(staleClient.status, staleClient.text).toBe(409);
+    expect(staleClient.body.error).toBe("DIGITAL_CHECKOUT_PREPARATION_REQUIRED");
     const first = await prepareDigitalCheckout("legacyCustomer", { optionId: option });
     expect(first.status, first.text).toBe(201);
     const retry = await prepareDigitalCheckout("legacyCustomer", { optionId: option });
@@ -623,6 +634,9 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect(plan.rows[0]?.checkout_snapshot.totals?.total).toBeGreaterThanOrEqual(20);
     expect(plan.rows[0]?.checkout_snapshot.checkoutPlan?.lines).toHaveLength(1);
     expect(plan.rows[0]?.stock_mapping_snapshot).toHaveLength(1);
+    await expect(assertDowngradeSafe()).rejects.toThrow("DIGITAL_CHECKOUT_DOWNGRADE_BLOCKED");
+    expect((await as("legacyCustomer").post(`/api/payments/paypal/attempts/${first.body.attemptId}/cancel`).send({})).status).toBe(200);
+    await expect(assertDowngradeSafe()).resolves.toBeUndefined();
   });
 
   it("reads owned attempt amount and cancels only an uncaptured prepared provider order", async () => {
@@ -638,6 +652,11 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect((await as("trackingCustomer").post(path + "/cancel").send({})).status).toBe(404);
     expect((await as("legacyCustomer").post(path).send({ fundingSource: "google_pay" })).status).toBe(201);
     expect((await as("legacyCustomer").post(path).send({})).status).toBe(409);
+    // Cash fallback with a new quote cannot create a second order while
+    // the first payment may still settle.
+    const cashWhilePending = await placeOrder("legacyCustomer");
+    expect(cashWhilePending.status, cashWhilePending.text).toBe(409);
+    expect(cashWhilePending.body.error).toBe("DIGITAL_PAYMENT_ALREADY_PENDING");
     expect((await as("legacyCustomer").post(path + "/cancel").send({})).body).toMatchObject({ status: "cancelled", replayed: false });
     expect((await as("legacyCustomer").post(path + "/cancel").send({})).body).toMatchObject({ status: "cancelled", replayed: true });
     expect((await as("legacyCustomer").post(path + "/capture").send({})).status).toBe(409);
@@ -667,6 +686,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
       expect(created.body.providerOrderId).toBe(paypal.orderId);
       expect((await pool.query("SELECT reserved_balance::text FROM customer_credit_accounts WHERE tenant_id=$1 AND customer_id=$2", [tenantId, legacyCustomerId])).rows[0]?.reserved_balance).toBe("2.00");
 
+      await expect(assertDowngradeSafe()).rejects.toThrow("1 unresolved reviewed attempts; 1 unresolved credit holds");
       expect(expo).not.toHaveBeenCalled();
       const capture = await as("legacyCustomer").post(`/api/payments/paypal/attempts/${attemptId}/capture`).send({});
       expect(capture.status, capture.text).toBe(200);
@@ -689,8 +709,14 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
       expect(paypal.captureCalls).toBe(1);
       const paid = await storedOrder(capture.body.orderId);
       expect(Number(paid.total) - Number(paid.customerCreditApplied)).toBeCloseTo(Number(paypal.amount));
+      await expect(assertDowngradeSafe()).resolves.toBeUndefined();
       expect(paid.customerCreditApplied).toBe("2.00");
       expect(paid.notes).toBe("Synthetic reviewed notes");
+      const paidConversion = (paid.checkoutConversionSnapshot as { checkoutConversionToken?: string }).checkoutConversionToken;
+      expect(paidConversion).toBeTruthy();
+      const cashReplay = await placeOrder("legacyCustomer", { extra: { checkoutConversionToken: paidConversion } });
+      expect(cashReplay.status, cashReplay.text).toBe(409);
+      expect(cashReplay.body.error).toContain("already used");
       expect(paid.pickupLocationId).toBe(pickupLocationId);
       expect(Number((paid.checkoutConversionSnapshot as { tip?: { amount?: number } }).tip?.amount)).toBe(1.25);
       expect((await pool.query("SELECT balance::text,reserved_balance::text FROM customer_credit_accounts WHERE tenant_id=$1 AND customer_id=$2", [tenantId, legacyCustomerId])).rows[0]).toEqual({ balance: "0.00", reserved_balance: "0.00" });
@@ -744,6 +770,10 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect(failed.status, failed.text).toBe(502);
     const beforeReplay = await pool.query<{ orders: number; captures: number; events: number }>("SELECT (SELECT count(*)::int FROM orders WHERE tenant_id=$1) orders, (SELECT count(*)::int FROM payment_captures WHERE tenant_id=$1) captures, (SELECT count(*)::int FROM order_notification_events WHERE tenant_id=$1) events", [tenantId]);
     expect(beforeReplay.rows[0]).toEqual(baseline.rows[0]);
+    const pendingBefore = await pool.query("SELECT state, reconciliation_state, provider_order_id, finalized_order_id FROM digital_checkout_attempts WHERE id=$1", [attemptId]);
+    await expect(assertDowngradeSafe()).rejects.toThrow("DIGITAL_CHECKOUT_DOWNGRADE_BLOCKED");
+    expect((await pool.query("SELECT state, reconciliation_state, provider_order_id, finalized_order_id FROM digital_checkout_attempts WHERE id=$1", [attemptId])).rows).toEqual(pendingBefore.rows);
+
     const event = { id: "WH-DIGITAL-ROLLBACK-001", event_type: "PAYMENT.CAPTURE.COMPLETED", resource: { id: paypal.captureId, supplementary_data: { related_ids: { order_id: paypal.orderId } } } };
     const replay = await request.post("/api/webhooks/paypal")
       .set("Content-Type", "application/json").set("PayPal-Transmission-Id", "fixture-rollback-transmission")

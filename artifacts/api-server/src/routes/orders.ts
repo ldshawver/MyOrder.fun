@@ -1654,6 +1654,11 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
     res.status(422).json({ error: "PayPal checkout is unavailable until live payment configuration is completed" });
     return;
   }
+  // Existing legacy orders remain readable/reconcilable, but stale customer
+  // clients must not materialize a new unpaid digital order through this route.
+  // The authenticated staff-delegated Speed Order QR flow is separate and
+  // still needs an attempt-native customer handoff before it can be migrated.
+  if (processor === "paypal" && !speedOrderStaffActors.has(req)) { res.status(409).json({ error: "DIGITAL_CHECKOUT_PREPARATION_REQUIRED" }); return; }
   const requestedCreditAmount = (body.data.checkoutConfirmation as { customerCreditAmount?: number } | undefined)?.customerCreditAmount;
   const { routing, targetLocationId } = await resolveCheckoutRouting(houseTenantId);
   const deliveryResolution = body.data.deliveryMethod === "carrier"
@@ -1987,6 +1992,14 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
         (pickupSelection ? activeStorefrontClosure(windows, pickupSelection.pickupAt.getTime()) : null);
       if (activeClosure) throw new StorefrontClosedError(activeClosure);
       await assertCustomerCanOrder(tx, houseTenantId, actor.id);
+      // The same customer lock is held while creating a digital provider order.
+      // A pending/ambiguous external payment must be resolved before the buyer
+      // can create an alternative order; a cash fallback cannot double-fulfill.
+      const [activeDigital] = await tx.select({ id: digitalCheckoutAttemptsTable.id }).from(digitalCheckoutAttemptsTable).where(and(
+        eq(digitalCheckoutAttemptsTable.tenantId, houseTenantId), eq(digitalCheckoutAttemptsTable.customerId, actor.id),
+        inArray(digitalCheckoutAttemptsTable.state, ["creating", "created", "approved", "capturing", "captured", "reconciliation_required"]),
+      )).limit(1);
+      if (activeDigital) throw new CustomerCreditError(409, "DIGITAL_PAYMENT_ALREADY_PENDING", "Resolve your previous digital payment before changing tender");
       if (pickupLocation && pickupSchedule) {
         // Hold the schedule row stable until the order and its immutable
         // snapshot commit. Admin edits wait for this transaction, and a
