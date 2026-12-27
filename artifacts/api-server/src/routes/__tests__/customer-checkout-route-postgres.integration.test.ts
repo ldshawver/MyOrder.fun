@@ -583,10 +583,18 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
           (SELECT count(*)::int FROM payment_captures pc JOIN payment_attempts pa ON pa.id=pc.payment_attempt_id WHERE pa.order_id=$1) AS captures,
           (SELECT count(*)::int FROM order_notification_events WHERE order_id=$1) AS events`, [capture.body.orderId]);
       expect(counts.rows[0]).toEqual({ orders: 1, captures: 1, events: 1 });
+      const assignment = await pool.query(
+        "SELECT assigned_csr_user_id, assigned_shift_id, route_source, fulfillment_status FROM orders WHERE tenant_id=$1 AND id=$2",
+        [tenantId, capture.body.orderId],
+      );
+      expect(assignment.rows).toEqual([{
+        assigned_csr_user_id: cashierId, assigned_shift_id: cashierShiftId,
+        route_source: "active_csr", fulfillment_status: "submitted",
+      }]);
       expect(observedPaid).toEqual([capture.body.orderId]);
       expect(expo).toHaveBeenCalledTimes(1);
       expect(expo).toHaveBeenCalledWith(expect.objectContaining({
-        id: capture.body.orderId, tenantId, paymentStatus: "paid", placementExpoOnly: true,
+        id: capture.body.orderId, tenantId, paymentStatus: "paid", placementExpoOnly: true, assignedShiftId: cashierShiftId,
       }));
     } finally { expo.mockRestore(); }
   });
