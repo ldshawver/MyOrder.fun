@@ -10,6 +10,8 @@ import type { UpdateCurrentUserBodyNotificationPreferencesInAppAlertMode } from 
 export type UpdateCurrentUserBodyNotificationPreferences = {
   inAppAlerts: boolean;
   smsTexts: boolean;
+  /** Explicit opt-in for pickup reminder texts; absent is off. */
+  pickupReminderSms?: boolean;
   emails: boolean;
   inAppAlertMode: UpdateCurrentUserBodyNotificationPreferencesInAppAlertMode;
 } | null;

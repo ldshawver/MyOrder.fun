@@ -17,6 +17,7 @@ type InAppAlertMode = "silent" | "sound" | "vibrate" | "sound_vibrate";
 type NotificationPreferences = {
   inAppAlerts: boolean;
   smsTexts: boolean;
+  pickupReminderSms: boolean;
   emails: boolean;
   inAppAlertMode: InAppAlertMode;
 };
@@ -24,6 +25,7 @@ type NotificationPreferences = {
 const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
   inAppAlerts: true,
   smsTexts: true,
+  pickupReminderSms: false,
   emails: true,
   inAppAlertMode: "sound",
 };
@@ -34,6 +36,7 @@ function normalizeNotificationPreferences(raw: unknown): NotificationPreferences
   return {
     inAppAlerts: typeof prefs.inAppAlerts === "boolean" ? prefs.inAppAlerts : true,
     smsTexts: typeof prefs.smsTexts === "boolean" ? prefs.smsTexts : true,
+    pickupReminderSms: prefs.pickupReminderSms === true,
     emails: typeof prefs.emails === "boolean" ? prefs.emails : true,
     inAppAlertMode: prefs.inAppAlertMode === "silent" || prefs.inAppAlertMode === "sound" || prefs.inAppAlertMode === "vibrate" || prefs.inAppAlertMode === "sound_vibrate"
       ? prefs.inAppAlertMode
@@ -395,6 +398,17 @@ export default function Account() {
                   </Button>
                 ))}
               </div>
+              {!staffRoles.includes(user?.role ?? "") && (
+                <div className="rounded-sm border border-border/50 p-4 space-y-2">
+                  <p className="text-sm font-medium">Pickup reminder text</p>
+                  <p className="text-xs text-muted-foreground">Opt in to an automated SMS if your paid pickup order is still open 20 minutes after it is ready. Requires a verified phone in Manage Account and SMS Texts enabled. Message and data rates may apply.</p>
+                  <Button type="button" variant={notificationPreferences.pickupReminderSms ? "default" : "outline"}
+                    data-testid="button-notification-pickupReminderSms"
+                    onClick={() => void saveNotificationPreferences({ ...notificationPreferences, pickupReminderSms: !notificationPreferences.pickupReminderSms, ...(!notificationPreferences.pickupReminderSms ? {smsTexts:true} : {}) })}>
+                    Pickup reminder SMS: {notificationPreferences.pickupReminderSms ? "On" : "Off"}
+                  </Button>
+                </div>
+              )}
 
               <div className="rounded-sm border border-border/50 bg-muted/10 p-4 space-y-3">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
