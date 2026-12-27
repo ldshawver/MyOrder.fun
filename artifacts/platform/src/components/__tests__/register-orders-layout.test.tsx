@@ -273,3 +273,73 @@ it("keeps the existing admin manual register option without changing normal visi
   expectNormal();
   expect(fetchShift).not.toHaveBeenCalled();
 });
+
+function navigationLink(navLabel: string, href: string) {
+  const nav = container.querySelector(`nav[aria-label="${navLabel}"]`);
+  expect(nav).not.toBeNull();
+  const links = nav!.querySelectorAll<HTMLAnchorElement>(`a[href="${href}"]`);
+  expect(links.length).toBeLessThanOrEqual(1);
+  return links[0];
+}
+
+async function openMobileMenu() {
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Open navigation menu"]')!.click());
+}
+
+it("exposes Order Status in member desktop navigation, mobile tabs, and mobile menu and opens the customer route", async () => {
+  await render({ role: "user" });
+  for (const surface of ["Desktop navigation", "Mobile navigation"]) {
+    expect(navigationLink(surface, "/orders")?.textContent?.trim()).toBe("Order Status");
+    expect(navigationLink(surface, "/staff/orders")).toBeUndefined();
+  }
+  await openMobileMenu();
+  expect(navigationLink("Mobile navigation menu", "/orders")?.textContent?.trim()).toBe("Order Status");
+  expect(navigationLink("Mobile navigation menu", "/staff/orders")).toBeUndefined();
+  await act(async () => navigationLink("Mobile navigation menu", "/orders")!.click());
+  expect(window.location.pathname).toBe("/orders");
+  expect(container.textContent).toContain("My Orders");
+  expect(container.querySelector('nav[aria-label="Mobile navigation menu"]')).toBeNull();
+  expect(navigationLink("Desktop navigation", "/orders")?.getAttribute("aria-current")).toBe("page");
+  expect(navigationLink("Mobile navigation", "/orders")?.getAttribute("aria-current")).toBe("page");
+  await act(async () => window.history.pushState(null, "", "/catalog"));
+  await act(async () => navigationLink("Mobile navigation", "/orders")!.click());
+  expect(window.location.pathname).toBe("/orders");
+});
+
+it("puts one operational Orders link in primary navigation for staff and the configured owner; never a customer route", async () => {
+  currentShift = null;
+  for (const props of [{ role: "global_admin", owner: true }, { role: "admin" }, { role: "supervisor" }, { role: "csr" }, { role: "qsr" }]) {
+    await render(props);
+    expectNormal();
+    for (const surface of ["Desktop navigation", "Mobile navigation"]) {
+      expect(navigationLink(surface, "/staff/orders")?.textContent?.trim()).toBe("Orders");
+      expect(navigationLink(surface, "/orders")).toBeUndefined();
+    }
+    await openMobileMenu();
+    expect(navigationLink("Mobile navigation menu", "/staff/orders")?.textContent?.trim()).toBe("Orders");
+    expect(navigationLink("Mobile navigation menu", "/orders")).toBeUndefined();
+    await act(async () => navigationLink("Mobile navigation menu", "/staff/orders")!.click());
+    expect(window.location.pathname).toBe("/staff/orders");
+    expect(navigationLink("Desktop navigation", "/staff/orders")?.getAttribute("aria-current")).toBe("page");
+    await act(async () => window.history.pushState(null, "", "/orders/123"));
+    expect(navigationLink("Desktop navigation", "/staff/orders")?.getAttribute("aria-current")).toBe("page");
+    await act(async () => window.history.pushState(null, "", "/catalog"));
+  }
+});
+
+it("does not advertise either order route for pending, inactive, unassigned or unknown accounts", async () => {
+  for (const props of [
+    { role: "user", status: "pending" }, { role: "user", active: false }, { role: "user", tenantId: 0 },
+    { role: "admin", status: "rejected" }, { role: "csr", active: false }, { role: "global_admin", owner: true, tenantId: 0 },
+    { role: "unknown" },
+  ]) {
+    await render(props);
+    expectNormal();
+    await openMobileMenu();
+    for (const surface of ["Desktop navigation", "Mobile navigation", "Mobile navigation menu"]) {
+      expect(navigationLink(surface, "/orders")).toBeUndefined();
+      expect(navigationLink(surface, "/staff/orders")).toBeUndefined();
+    }
+    await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Close navigation menu"]')!.click());
+  }
+});
