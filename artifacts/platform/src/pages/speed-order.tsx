@@ -1,3 +1,6 @@
+import { Link } from "wouter";
+import { speedOrderEntry, useOrderAttention } from "@/components/speed-order-navigation";
+import "./speed-order.css";
 import { StaffSupportInbox } from "@/components/zappy-support-chat";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -30,6 +33,9 @@ function errorMessage(value: unknown, fallback: string) {
 
 export default function SpeedOrder() {
   const { getToken, sessionId } = useAuth();
+  const { unreadIds } = useOrderAttention();
+  const unreadCount = unreadIds.length;
+  const [chatOpen, setChatOpen] = useState(true);
   const { data: activeClosure } = useStorefrontClosure();
   const [canPin, setCanPin] = useState(false);
   const [editSlot, setEditSlot] = useState<number | null>(null);
@@ -351,15 +357,20 @@ export default function SpeedOrder() {
 
   if (success) return <section className="mx-auto max-w-lg py-8" data-testid="speed-order-success"><div className="rounded-2xl border border-emerald-500/40 bg-emerald-500/10 p-6 text-center"><CheckCircle2 className="mx-auto h-12 w-12 text-emerald-400" /><h1 className="mt-3 text-2xl font-bold">Order complete</h1><p className="mt-2">Order #{success.orderId} · ${success.total.toFixed(2)}</p><p className="text-sm text-muted-foreground">Change due: ${success.change.toFixed(2)}</p><Button className="mt-5 w-full min-h-12" onClick={() => setSuccess(null)}>Start another Speed Order</Button></div></section>;
 
-  return <section className="flex min-h-full flex-col gap-2 p-2 lg:h-full lg:min-h-0" data-testid="speed-order-screen">
+  return <section className="speed-order flex min-h-dvh flex-col gap-2 p-2 lg:h-dvh lg:min-h-0" data-testid="speed-order-screen">
     <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-2 pb-2">
       <h1 className="text-xl font-bold">Speed Order</h1>
       <nav aria-label="Register navigation" className="flex flex-wrap gap-2">
-        <Button asChild variant="outline"><a href="/staff">Shift Info</a></Button>
-        <Button asChild variant="outline"><a href="/staff/orders">Orders</a></Button>
-        <StaffSupportInbox />
+        <Button asChild variant="outline" data-speed-tone="shift"><Link href="/staff" state={speedOrderEntry}>Shift Info</Link></Button>
+        <Button asChild variant="outline" data-speed-tone="orders" className={unreadCount ? "speed-order-orders-alert" : undefined}>
+          <Link href="/staff/orders" state={speedOrderEntry}>
+            Orders {unreadCount > 0 && <span className="rounded-full bg-cyan-200 px-2 text-xs font-bold text-slate-900">{unreadCount} new</span>}
+          </Link>
+        </Button>
+        <span role="status" className="sr-only">{unreadCount > 0 ? `${unreadCount} unviewed ${unreadCount === 1 ? "order" : "orders"}` : ""}</span>
+        <Button type="button" variant="outline" data-speed-tone="chat" aria-expanded={chatOpen} aria-controls="speed-order-chat" onClick={() => setChatOpen(open => !open)}>Zappy Chat</Button>
         <Dialog open={noSaleOpen} onOpenChange={open => { if (!noSaleBusy) setNoSaleOpen(open); }}>
-          <DialogTrigger asChild><Button type="button" variant="outline" disabled={!!busy || noSaleBusy || itemCount > 0}>No Sale</Button></DialogTrigger>
+          <DialogTrigger asChild><Button type="button" variant="outline" data-speed-tone="drawer" disabled={!!busy || noSaleBusy || itemCount > 0}>No Sale</Button></DialogTrigger>
           <DialogContent>
             <DialogHeader><DialogTitle>Open cash drawer?</DialogTitle>
               <DialogDescription>This opens the drawer for your register and records the action without creating a sale.</DialogDescription>
@@ -369,7 +380,7 @@ export default function SpeedOrder() {
             </Button>
           </DialogContent>
         </Dialog>
-        <Button asChild variant="outline"><a href="/csr-settings">CSR Settings</a></Button>
+        <Button asChild variant="outline" data-speed-tone="settings"><Link href="/csr-settings" state={speedOrderEntry}>CSR Settings</Link></Button>
         {document.fullscreenEnabled && (
           <Button type="button" variant="outline" onClick={() => void toggleFullscreen()}>
             {fullscreen ? "Exit full screen" : "Full screen"}
@@ -383,7 +394,7 @@ export default function SpeedOrder() {
       <div className="flex min-w-0 flex-col rounded-xl border bg-card lg:min-h-0">
         <div className="space-y-2 p-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto">
     <div className="border-b pb-3"><div className="flex items-center gap-2"><UserRound className="h-5 w-5 text-primary" /><label className="text-base font-bold" htmlFor="member-search">Customer</label></div><div className="mt-3 flex items-center gap-2"><div className="relative min-w-0 flex-1"><Search className="absolute left-3 top-3 h-5 w-5 text-muted-foreground" /><Input id="member-search" disabled={busy !== null} className="h-12 pl-10 text-base" value={memberQuery} onChange={event => { setMemberQuery(event.target.value); setSelectedMember(null); invalidateReview(); }} placeholder="Search name or email" /></div>
-      <Button type="button" variant="outline" className="h-12 shrink-0 font-bold" disabled={busy !== null}
+      <Button type="button" variant="outline" data-speed-tone="guest" className="h-12 shrink-0 font-bold" disabled={busy !== null}
         onClick={() => void selectGuest()}>Guest</Button></div>
       {selectedMember ? <div className="mt-2 rounded-lg bg-primary/10 p-3 font-medium">{selectedMember.name}</div> : <div className="mt-2 max-h-44 overflow-y-auto rounded-lg border">{membersLoading ? <p className="p-3 text-sm text-muted-foreground">Loading members…</p> : members.length ? members.map(member => <button type="button" key={member.id} disabled={busy !== null} onClick={() => { setSelectedMember(member); setMemberQuery(member.name); invalidateReview(); }} className="block min-h-11 w-full border-b px-3 py-2 text-left text-sm last:border-0 hover:bg-muted">{member.name}</button>) : <p className="p-3 text-sm text-muted-foreground">No eligible members found.</p>}</div>}</div>
     {activeClosure && <p role="status" className="text-base font-semibold text-destructive">Pickup scheduling is paused while the store is closed.</p>}
@@ -442,9 +453,9 @@ export default function SpeedOrder() {
     <fieldset className="rounded-xl border bg-card p-3" disabled={busy !== null}>
       <legend className="px-1 text-sm font-semibold">Payment</legend>
       <div className="grid grid-cols-2 gap-2">
-        <Button type="button" variant={paymentMethod === "cash" ? "default" : "outline"}
+        <Button type="button" variant="outline" data-speed-tone="cash"
           aria-pressed={paymentMethod === "cash"} onClick={() => { setPaymentMethod("cash"); invalidateReview(); }}>Cash</Button>
-        <Button type="button" variant={paymentMethod === "paypal" ? "default" : "outline"}
+        <Button type="button" variant="outline" data-speed-tone="digital"
           aria-pressed={paymentMethod === "paypal"} disabled={!selectedMember || !!selectedMember.terms}
           onClick={() => { setPaymentMethod("paypal"); invalidateReview(); }}>Digital</Button>
       </div>
@@ -458,12 +469,13 @@ export default function SpeedOrder() {
     <div className="rounded-xl border bg-card p-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2"><ShoppingBasket className="h-5 w-5" /><span className="font-semibold">{itemCount} item{itemCount === 1 ? "" : "s"}</span></div>{quote && <span className="text-xl font-bold">${quote.tenderDue.toFixed(2)}</span>}</div>{quote && <div className="mt-3 space-y-1 rounded-lg bg-muted p-3 text-sm"><div className="flex justify-between"><span>Merchandise</span><span>${quote.merchandiseSubtotal.toFixed(2)}</span></div><div className="flex justify-between"><span>Tax</span><span>${quote.customerTax.toFixed(2)}</span></div><div className="flex justify-between font-bold"><span>Server total</span><span>${quote.finalAmountDue.toFixed(2)}</span></div></div>}<label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" className="mt-1 h-4 w-4" checked={accepted} onChange={event => { setAccepted(event.target.checked); invalidateReview(); }} /><span>{selectedMember?.terms && <span className="mb-2 block whitespace-pre-wrap">{selectedMember.terms.text}</span>}{FINAL_SALE_TEXT}{selectedMember?.terms && " I confirm the guest accepted the customer terms."}</span></label>{actionError && <div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{actionError}</div>}{quote && pickupLocations.length > 0 && <div className="mt-3 text-xs text-muted-foreground">Pickup: {pickupLocations.find(location => location.locationId === pickupLocationId)?.locationName} · {pickupAt === "immediate" ? "as soon as available" : pickupLocations.flatMap(location => location.slots).find(slot => slot.at === pickupAt)?.label}</div>}<Button className="mt-3 min-h-12 w-full text-base" disabled={!selectedMember || !lines.length || !accepted || !pickupSelected || busy !== null} onClick={() => void (quote ? placeOrder() : reviewOrder())}>{busy ? "Working…" : quote ? (paymentMethod === "cash" ? "Place cash order" : "Create order & show payment QR") : "Review server total"}</Button></div>
         </div>
       </div>
+    <div className="grid min-w-0 gap-2 lg:min-h-0 lg:grid-rows-[minmax(0,1fr)_auto]">
     <section aria-label="Products" className="min-w-0 rounded-xl border bg-card p-3 lg:overflow-y-auto">
       <div aria-label="Product categories" className="mb-3 flex gap-2 overflow-x-auto pb-2">
-        <Button type="button" className="min-h-11 shrink-0" variant={category === null ? "default" : "outline"} aria-pressed={category === null}
+        <Button type="button" className="min-h-11 shrink-0" variant="outline" data-speed-tone="category" aria-pressed={category === null}
           onClick={() => { edit(null); setCategory(null); }}>Top Sellers</Button>
         {categories.data?.categories.map(name => (
-          <Button key={name} type="button" className="min-h-11 shrink-0" variant={category === name ? "default" : "outline"} aria-pressed={category === name}
+          <Button key={name} type="button" className="min-h-11 shrink-0" variant="outline" data-speed-tone="category" aria-pressed={category === name}
             onClick={() => { edit(null); setCategory(name); }}>{name}</Button>
         ))}
       </div>
@@ -510,7 +522,7 @@ export default function SpeedOrder() {
                   setSaleProducts(current => ({ ...current, [product.id]: product }));
                   changeQuantity(product.id, 1);
                 }}
-                className="flex min-h-24 touch-manipulation flex-col justify-between gap-2 rounded-xl border bg-primary/10 p-3 text-left font-semibold hover:bg-primary/20 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50">
+                className="flex min-h-24 touch-manipulation flex-col justify-between gap-2 rounded-xl border border-teal-600/55 bg-teal-950 p-3 text-left font-semibold text-teal-100 hover:bg-teal-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary disabled:opacity-50">
                 <span className="break-words">{product.name}</span>
                 <span className="text-sm tabular-nums">${product.price.toFixed(2)}</span>
               </button>
@@ -524,6 +536,10 @@ export default function SpeedOrder() {
         </>
       )}
     </section>
+    <div id="speed-order-chat" hidden={!chatOpen} className="min-w-0 lg:max-h-[42dvh] lg:overflow-y-auto">
+      <StaffSupportInbox active={chatOpen} />
+    </div>
+    </div>
     </div>
   </section>;
 }
