@@ -49,7 +49,7 @@ it("moves the existing legacy prompt to Zappy Settings with scoped save/reset an
 });
 
 it("does not leave a second prompt editor or a stale prompt in general settings saves",()=>{
-  const text=readFileSync(new URL("../admin/settings-page.tsx",import.meta.url),"utf8");
+  const text=readFileSync("src/pages/admin/settings-page.tsx","utf8");
   expect(text).not.toContain('TabsTrigger value="ai"');
   expect(text).not.toContain("AI Concierge System Prompt");
   expect(text).toContain("aiConciergePrompt:undefined,aiConciergePromptIsDefault:undefined");
