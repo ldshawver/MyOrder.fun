@@ -25,7 +25,9 @@ not used.
   queue. A CSR with an eligible active shift can claim or take over an AI chat.
 - Claim, resolve, and return-to-AI transitions are tenant-scoped, audited, and
   cancel undelivered push/SMS escalation jobs. Conditional updates prevent a
-  second CSR from acquiring the same thread.
+  second CSR from acquiring the same thread. Returning to AI and requesting a CSR
+  again opens a new deduplicated escalation cycle, whereas same-cycle repeated
+  requests cannot enqueue duplicate alerts.
 - Push goes immediately to each eligible active-shift CSR; SMS is durably due
   after 120 seconds. The worker rechecks current thread/shift eligibility at
   dispatch, treats uncertain delivery as non-retriable, and exposes

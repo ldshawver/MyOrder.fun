@@ -60,19 +60,24 @@ function chatView(thread: typeof supportThreads.$inferSelect, customer = true) {
 }
 
 async function queueEscalation(tx: typeof db, thread: typeof supportThreads.$inferSelect, reason: string) {
-  await tx.update(supportThreads).set({ state: "queued", escalationReason: reason, updatedAt: new Date() })
-    .where(and(eq(supportThreads.id, thread.id), eq(supportThreads.state, "assistant")));
+  const changed = await tx.update(supportThreads).set({ state: "queued", escalationReason: reason, updatedAt: new Date() })
+    .where(and(eq(supportThreads.tenantId, thread.tenantId), eq(supportThreads.id, thread.id), eq(supportThreads.state, "assistant")))
+    .returning({ id: supportThreads.id });
+  if (!changed.length) return;
+  // A new escalation after CSR release is a new cycle. Replays while the
+  // thread is already queued never create another cycle or duplicate alerts.
+  const escalationId = randomUUID();
   // The active-shift relationship is server-derived, tenant-scoped, and is
   // deliberately not taken from a browser or model instruction.
   await tx.execute(sql`INSERT INTO support_escalation_jobs
-    (tenant_id,thread_id,recipient_user_id,recipient_shift_id,channel,next_attempt_at)
-    SELECT ${thread.tenantId},${thread.id},s.tech_id,s.id,channel.kind,
+    (tenant_id,thread_id,escalation_id,recipient_user_id,recipient_shift_id,channel,next_attempt_at)
+    SELECT ${thread.tenantId},${thread.id},${escalationId},s.tech_id,s.id,channel.kind,
       CASE WHEN channel.kind='sms' THEN now()+interval '120 seconds' ELSE now() END
     FROM lab_tech_shifts s JOIN users u ON u.id=s.tech_id AND u.tenant_id=s.tenant_id
     CROSS JOIN (VALUES ('push'),('sms')) AS channel(kind)
     WHERE s.tenant_id=${thread.tenantId} AND s.status='active' AND s.clocked_out_at IS NULL
       AND s.box_assignment_id IN ('sales-box-1','sales-box-2') AND u.is_active=true AND u.status='approved'
-    ON CONFLICT (thread_id,recipient_user_id,recipient_shift_id,channel) DO NOTHING`);
+    ON CONFLICT (thread_id,escalation_id,recipient_user_id,recipient_shift_id,channel) DO NOTHING`);
 }
 
 async function cancelEscalation(tx: typeof db, threadId: string) {

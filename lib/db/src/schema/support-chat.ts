@@ -31,6 +31,7 @@ export const supportEscalationJobs = pgTable("support_escalation_jobs", {
   id: uuid("id").defaultRandom().primaryKey(),
   tenantId: integer("tenant_id").notNull().references(() => tenantsTable.id),
   threadId: uuid("thread_id").notNull().references(() => supportThreads.id, { onDelete: "cascade" }),
+  escalationId: uuid("escalation_id").notNull(),
   recipientUserId: integer("recipient_user_id").notNull().references(() => usersTable.id),
   recipientShiftId: integer("recipient_shift_id").notNull(),
   channel: text("channel", { enum: ["push", "sms"] }).notNull(),
@@ -41,7 +42,7 @@ export const supportEscalationJobs = pgTable("support_escalation_jobs", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, table => [
-  unique("support_escalation_jobs_once").on(table.threadId, table.recipientUserId, table.recipientShiftId, table.channel),
+  unique("support_escalation_jobs_once").on(table.threadId, table.escalationId, table.recipientUserId, table.recipientShiftId, table.channel),
   index("support_escalation_jobs_due").on(table.state, table.nextAttemptAt),
   check("support_escalation_jobs_shift_positive", sql`${table.recipientShiftId} > 0`),
 ]);

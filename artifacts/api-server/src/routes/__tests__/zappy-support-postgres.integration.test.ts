@@ -117,7 +117,7 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
       await conn.query("SAVEPOINT duplicate");
       await expect(conn.query("INSERT INTO support_threads(tenant_id,customer_id,subject,context_key) VALUES(1,1,'general','general')")).rejects.toMatchObject({code:"23505"});
       await conn.query("ROLLBACK TO SAVEPOINT duplicate");
-      await conn.query("INSERT INTO support_escalation_jobs(tenant_id,thread_id,recipient_user_id,recipient_shift_id,channel) VALUES(1,$1,2,1,'push')", [reopened.rows[0].id]);
+      await conn.query("INSERT INTO support_escalation_jobs(tenant_id,thread_id,escalation_id,recipient_user_id,recipient_shift_id,channel) VALUES(1,$1,gen_random_uuid(),2,1,'push')", [reopened.rows[0].id]);
       expect((await conn.query("SELECT count(*)::int AS n FROM support_escalation_jobs")).rows[0].n).toBe(1);
     } finally { await conn.query("ROLLBACK"); conn.release(); }
   });
@@ -185,6 +185,32 @@ describe.skipIf(!databaseUrl)("Zappy support chat on PostgreSQL", () => {
     }
     expect((await sending).body.messages.map((entry: { sender: string }) => entry.sender)).toEqual(["customer"]);
   });
+  it("queues one deduplicated alert cycle per genuine return-to-Zappy then CSR handoff", async () => {
+    const { db, supportThreads, pool } = database!;
+    await db.update(supportThreads).set({ state: "closed" }).where(and(eq(supportThreads.tenantId, tenantIds[0]), eq(supportThreads.customerId, actors.get("customer")!.id)));
+    const { body: { thread } } = await post("customer", "/customer").send({ subject: "general" }).expect(200);
+    const handoff = () => post("customer", `/customer/${thread.id}/handoff`).send({});
+    const jobs = () => pool.query("SELECT escalation_id,recipient_user_id,channel,state FROM support_escalation_jobs WHERE thread_id=$1 ORDER BY escalation_id,recipient_user_id,channel", [thread.id]);
+    await Promise.all([handoff().expect(200), handoff().expect(200)]);
+    const first = await jobs();
+    expect(first.rows).toHaveLength(4);
+    const firstCycle = first.rows[0].escalation_id;
+    expect(first.rows.every(row => row.escalation_id === firstCycle && row.state === "queued")).toBe(true);
+    await post("csr", `/staff/${thread.id}/claim`).send({}).expect(200);
+    await post("csr", `/staff/${thread.id}/release`).send({}).expect(200);
+    await Promise.all([handoff().expect(200), handoff().expect(200)]);
+    const second = await jobs();
+    expect(second.rows).toHaveLength(8);
+    expect(second.rows.filter(row => row.escalation_id === firstCycle).every(row => row.state === "cancelled")).toBe(true);
+    const secondCycle = second.rows.filter(row => row.escalation_id !== firstCycle);
+    expect(secondCycle).toHaveLength(4);
+    expect(new Set(secondCycle.map(row => row.escalation_id)).size).toBe(1);
+    expect(secondCycle.every(row => row.state === "queued")).toBe(true);
+    expect(new Set(secondCycle.map(row => `${row.recipient_user_id}:${row.channel}`)).size).toBe(4);
+    await post("secondCsr", `/staff/${thread.id}/claim`).send({}).expect(200);
+    expect((await jobs()).rows.every(row => row.state === "cancelled")).toBe(true);
+  });
+
   it("streams a complete assistant message and never persists a partial or late answer", async () => {
     const { db, supportThreads } = database!;
     await db.update(supportThreads).set({ state: "closed" }).where(and(eq(supportThreads.tenantId, tenantIds[0]), eq(supportThreads.customerId, actors.get("customer")!.id)));
