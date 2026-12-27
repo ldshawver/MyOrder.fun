@@ -29,6 +29,9 @@ import {
   assertSafePrintAssetArchive,
   assertPreReleaseSchemaInvariantDiagnostics,
   migrationsForRestoredLedger,
+  campaignMigrationSchemaSql,
+  releaseRepresentativeCountsSql,
+  assertLegacySmsRollbackBoundary,
   assertProductionConfig,
   assertRelease,
   assertReleaseIdentityManifest,
@@ -244,6 +247,8 @@ const expectedConfig = {
         RECEIPT_PRINT_ENABLED: "false",
         LABEL_PRINT_ENABLED: "false",
         ORDER_NOTIFICATION_WORKER_ENABLED: "0",
+        PUSH_ENABLED: "false",
+        SMS_ENABLED: "false",
         PAYMENT_MODE: "disabled",
         PAYPAL_ENVIRONMENT: "",
         PAYPAL_CLIENT_ID: "",
@@ -853,7 +858,9 @@ test("isolated restore accepts each exact 0077-0081 predecessor, including produ
   assert.deepEqual(migrationsForRestoredLedger(66).map(([migration]) => migration.tag), ["0092_shift_inventory_override_codes"]);
   assert.deepEqual(migrationsForRestoredLedger(67), []);
   assert.deepEqual(migrationsForRestoredLedger(71).map(([migration]) => migration.tag), ["0097_zappy_support_chat"]);
-  assert.deepEqual(migrationsForRestoredLedger(72), []);
+  assert.deepEqual(migrationsForRestoredLedger(72).map(([migration]) => migration.tag), ["0098_csr_claim_alerts","0099_zappy_scheduled_campaigns"]);
+  assert.deepEqual(migrationsForRestoredLedger(73).map(([migration]) => migration.tag), ["0099_zappy_scheduled_campaigns"]);
+  assert.deepEqual(migrationsForRestoredLedger(74), []);
   for (const unsupported of [50, 57, 61, 68]) {
     assert.throws(() => migrationsForRestoredLedger(unsupported), /not a recognized release predecessor/);
   }
@@ -1375,6 +1382,57 @@ test("Zappy release accepts only the pinned 0097 continuation", () => {
   assert.throws(() => classify(ledger(APPLIED_PRODUCTION_MIGRATIONS, ["0097_other"], "71/72")), /71\/72 Zappy predecessor/);
 });
 
+test("scheduled campaign release only accepts exact ordered 72→74 / 73→74 or fully applied 74", () => {
+  const support="0097_zappy_support_chat", csr="0098_csr_claim_alerts", campaign="0099_zappy_scheduled_campaigns";
+  const base=[...APPLIED_PRODUCTION_MIGRATIONS,support];
+  const ledger=(applied,pending,counts)=>[
+    ...applied.map(tag=>`[migration-ledger] APPLIED ${tag} hash`),
+    ...pending.map(tag=>`[migration-ledger] PENDING ${tag} hash`),
+    `[migration-ledger] recognized lineage preserved: ${counts}`,
+  ].join("\n");
+  const classify=output=>classifyMigrationLineage(output,{zappyCampaignRelease:true});
+  assert.equal(classify(ledger(base,[csr,campaign],"72/74")),"pending");
+  assert.equal(classify(ledger([...base,csr],[campaign],"73/74")),"pending");
+  assert.equal(classify(ledger([...base,csr,campaign],[],"74/74")),"applied");
+  for(const output of [
+    ledger(base,[campaign,csr],"72/74"),ledger(base,[campaign],"72/74"),
+    ledger([...base,campaign],[csr],"73/74"),ledger([...base,csr],[],"73/74"),
+    ledger([...base,campaign],[],"74/74"),ledger(base.slice(1),[csr,campaign],"72/74"),
+    ledger(base,[csr,campaign,"0100_unknown"],"72/75"),
+    ledger(base.slice(0,-1),[support,csr,campaign],"71/74"),
+    ledger(base,[csr,campaign],"72/74")+"\n[migration-ledger] recognized lineage preserved: 74/74",
+  ])assert.throws(()=>classify(output),/reviewed ordered 72\/74/);
+});
+
+test("campaign physical predecessor guard requires exact absent/present schema boundaries",()=>{
+  assert.match(campaignMigrationSchemaSql(72),/recipient_shift_id.*is_nullable|column_name='recipient_shift_id'/);
+  assert.match(campaignMigrationSchemaSql(72),/order_notification_jobs_claim_due_idx'\) IS NULL/);
+  assert.match(campaignMigrationSchemaSql(73),/order_notification_jobs_claim_due_idx/);
+  assert.match(campaignMigrationSchemaSql(73),/zappy_campaigns'\) IS NULL/);
+  assert.match(campaignMigrationSchemaSql(74),/PRIMARY KEY \(tenant_id, campaign_id, user_id, session_hash\)/);
+  assert.match(campaignMigrationSchemaSql(74),/FOREIGN KEY \(tenant_id, user_id\) REFERENCES users/);
+  assert.throws(()=>campaignMigrationSchemaSql(71),/Unknown/);
+  assert.throws(()=>campaignMigrationSchemaSql(75),/Unknown/);
+  assert.doesNotMatch(releaseRepresentativeCountsSql(51),/order_notification_jobs/);
+  assert.match(releaseRepresentativeCountsSql(72),/order_notification_jobs/);
+  assert.doesNotMatch(releaseRepresentativeCountsSql(73),/zappy_campaigns/);
+  assert.match(releaseRepresentativeCountsSql(74),/zappy_campaign_impressions/);
+});
+
+test("rollout and pre-migration rollback preserve notifications without delivering unvalidated SMS",()=>{
+  assert.equal(assertLegacySmsRollbackBoundary({workerEnabled:"0",smsEnabledTenantCount:2}),true);
+  assert.equal(assertLegacySmsRollbackBoundary({workerEnabled:"1",smsEnabledTenantCount:0}),true);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({workerEnabled:"1",smsEnabledTenantCount:1}),/Legacy worker may deliver SMS/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({workerEnabled:undefined,smsEnabledTenantCount:0}),/Cannot verify/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({workerEnabled:"1",smsEnabledTenantCount:-1}),/Cannot verify/);
+  for(const flag of ["PUSH_ENABLED","SMS_ENABLED"]){
+    const enabled=structuredClone(expectedConfig);enabled.services.api.environment[flag]="true";
+    assert.throws(()=>assertProductionConfig(enabled),/CSR push and SMS must remain explicitly disabled/);
+    const missing=structuredClone(expectedConfig);delete missing.services.api.environment[flag];
+    assert.throws(()=>assertProductionConfig(missing),/CSR push and SMS must remain explicitly disabled/);
+  }
+});
+
 test("approved image gate keeps manifest, repository, config and metadata identities separate", () => {
   const reference = APPROVED_RELEASE.references.api;
   const image = {
@@ -1804,7 +1862,7 @@ test("post-migration resume accepts only exact approved runtime identities", () 
     controller,
     /runtimeAlreadyAdvanced && migrationState !== "applied"/,
   );
-  assert.match(controller, /exact 72-row migration lineage is applied/);
+  assert.match(controller, /exact 74-row migration lineage is applied/);
 });
 
 
