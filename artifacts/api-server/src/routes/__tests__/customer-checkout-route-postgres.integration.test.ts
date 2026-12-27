@@ -370,6 +370,70 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     return order;
   }
 
+  it("repairs only the signed-in customer's delivery contact and obtains a normalized Uber quote through the actual application", async () => {
+    const { db, pool, tenantSettingsTable, uberDirectSettingsTable } = dbModule;
+    const { encrypt } = await import("../../lib/crypto");
+    // For the courier fixture, use a distinct branded name that does not contain the internal product name.
+    await pool.query("UPDATE catalog_items SET customer_safe_name = $1 WHERE id = $2", ["Synthetic Courier Goods", catalogItemId]);
+    await db.insert(tenantSettingsTable).values({ tenantId, publicBusinessName: "Synthetic Store", supportPhone: "(916) 555-0124", businessAddressJson: { line1: "100 Synthetic Pickup St", city: "Test City", region: "CA", postalCode: "94105", country: "US" } });
+    await db.insert(uberDirectSettingsTable).values({ tenantId, enabled: true, environment: "sandbox", customerId: "synthetic-quote-customer", clientId: "synthetic-quote-client", clientSecretCiphertext: encrypt("fixture-only"), pickupLocationId, pickupLatitude: "34.000000", pickupLongitude: "-118.000000", externalStoreId: "fixture-store", pickupWindowMinutes: 20, dropoffWindowMinutes: 60 });
+    const patch = (who?: keyof typeof identities) => {
+      const r = request.patch("/api/users/me/phone");
+      return who ? r.set("x-checkout-test-user", who) : r;
+    };
+    let providerCalls = 0;
+    const providerPayloads: Array<Record<string, unknown>> = [];
+    const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (String(input).includes("auth.uber.com/oauth/")) return new Response(JSON.stringify({ access_token: "synthetic-token", expires_in: 600 }), { status: 200 });
+      if (String(input).endsWith("/v1/customers/synthetic-quote-customer/delivery_quotes")) {
+        providerCalls++;
+        providerPayloads.push(JSON.parse(String(init?.body)));
+        return new Response(JSON.stringify({ id: "synthetic-quote", fee: 599, currency_type: "USD", expires: new Date(Date.now() + 15 * 60_000).toISOString(), dropoff_eta: new Date(Date.now() + 45 * 60_000).toISOString(), duration: 45, pickup_duration: 5 }), { status: 200 });
+      }
+      throw new Error("Unexpected external network in synthetic fixture");
+    });
+    try {
+      expect((await patch().send({ contactPhone: "9165550123" })).status).toBe(401);
+      expect((await patch("trackingCustomer").send({ contactPhone: "9165550123", userId: legacyCustomerId })).status).toBe(422);
+      expect((await patch("trackingCustomer").send({ contactPhone: "not valid" })).status).toBe(422);
+      const items = [{ catalogItemId, quantity: 1 }];
+      const c = confirmation();
+      const preview = await as("trackingCustomer").post("/api/cart/convert").send({ items, confirmation: c });
+      expect(preview.status).toBe(200);
+      const quote = () => as("trackingCustomer").post("/api/orders/delivery-quote").send({ items, dropoffAddress: "200 Synthetic Dropoff St, Test City, CA 94105", pickupLocationId, checkoutConversionToken: preview.body.checkoutConversionToken ?? preview.body.conversionToken, checkoutConversionSnapshot: preview.body, checkoutConfirmation: c });
+      const missing = await quote();
+      expect(missing.status).toBe(422);
+      expect(missing.body.error).toBe("DELIVERY_CONTACT_PHONE_INVALID");
+      expect(providerCalls).toBe(0);
+      const repaired = await patch("trackingCustomer").send({ contactPhone: "(916) 555-0123" });
+      expect(repaired.status).toBe(200);
+      expect(repaired.body.contactPhone).toBe("+19165550123");
+      const contacts = await pool.query("SELECT clerk_id,contact_phone FROM users WHERE clerk_id = ANY($1)", [[identities.trackingCustomer.clerkId, identities.legacyCustomer.clerkId, identities.otherTrackingCustomer.clerkId]]);
+      expect(contacts.rows.find(r => r.clerk_id === identities.trackingCustomer.clerkId)?.contact_phone).toBe("+19165550123");
+      expect(contacts.rows.filter(r => r.clerk_id !== identities.trackingCustomer.clerkId).every(r => r.contact_phone === null)).toBe(true);
+      await pool.query("UPDATE tenant_settings SET support_phone = NULL WHERE tenant_id = $1", [tenantId]);
+      const missingMerchant = await quote();
+      expect(missingMerchant.status).toBe(503);
+      expect(missingMerchant.body.error).toBe("DELIVERY_PICKUP_PHONE_INVALID");
+      expect(providerCalls).toBe(0);
+      await pool.query("UPDATE tenant_settings SET support_phone = $1 WHERE tenant_id = $2", ["916.555.0124", tenantId]);
+      const priced = await quote();
+      expect(priced.status).toBe(200);
+      expect(priced.body).toMatchObject({ fee: 5.99, provider: "uber_direct" });
+      expect(providerCalls).toBe(1);
+      expect(providerPayloads[0]).toMatchObject({ pickup_phone_number: "+19165550124", dropoff_phone_number: "+19165550123" });
+      const records = await pool.query("SELECT customer_id,tenant_id FROM uber_delivery_quotes WHERE id=$1", [priced.body.quoteId]);
+      expect(records.rows[0]?.tenant_id).toBe(tenantId);
+    } finally {
+      spy.mockRestore();
+      await pool.query("DELETE FROM uber_delivery_quotes WHERE tenant_id = $1 AND provider_quote_id = $2", [tenantId, "synthetic-quote"]);
+      await pool.query("DELETE FROM uber_direct_settings WHERE tenant_id = $1", [tenantId]);
+      await pool.query("DELETE FROM tenant_settings WHERE tenant_id = $1", [tenantId]);
+      await pool.query("UPDATE users SET contact_phone = NULL WHERE clerk_id = $1", [identities.trackingCustomer.clerkId]);
+      await pool.query("UPDATE catalog_items SET customer_safe_name = $1 WHERE id = $2", ["Merchant Checkout Item", catalogItemId]);
+    }
+  });
+
   it("gates the automatic expo claim on cash acceptance or a matching committed capture", async () => {
     const { sql } = await import("drizzle-orm");
     const { expoIsDispatchable } = await import("../../lib/printService");
