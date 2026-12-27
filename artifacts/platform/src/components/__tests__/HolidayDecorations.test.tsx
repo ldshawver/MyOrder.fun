@@ -68,3 +68,23 @@ it("keeps static motifs and omits all animation elements when effects are disabl
     await act(async () => root.unmount());
   }
 });
+
+it("renders the 2027 lights, both bottle bursts, and New Year confetti", async () => {
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(<HolidayDecorationLayer theme="newyear" animated preview />));
+    expect(container.querySelector('[data-year="2027"]')?.children).toHaveLength(4);
+    expect(container.querySelectorAll(".newyear-corner .newyear-burst span")).toHaveLength(6);
+    const confetti = [...container.querySelectorAll(".holiday-particle")];
+    expect(confetti).toHaveLength(36);
+    expect(confetti.every(piece => piece.textContent === "")).toBe(true);
+
+    await act(async () => root.render(<HolidayDecorationLayer theme="newyear" animated={false} />));
+    expect(container.querySelector("[data-animated]")).toBeNull();
+    expect(container.querySelectorAll(".newyear-bottle")).toHaveLength(2);
+    expect(container.querySelectorAll(".holiday-particle")).toHaveLength(0);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
