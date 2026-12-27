@@ -737,8 +737,7 @@ export function assertProductionConfig(config, expected) {
     api.LABEL_PRINT_ENABLED !== "false"
   )
     throw new Error("Production printing must remain disabled for this release");
-  if (api.PUSH_ENABLED !== "false" || api.SMS_ENABLED !== "false")
-    throw new Error("CSR push and SMS must remain explicitly disabled pending provider validation");
+  assertCsrNotificationConfig(api);
   if (!["0", "1"].includes(api.ORDER_NOTIFICATION_WORKER_ENABLED))
     throw new Error("Production order notification worker setting is invalid");
   if (api.ORDER_NOTIFICATION_WORKER_ENABLED === "1") {
@@ -1316,27 +1315,89 @@ export function sameWriterInventory(left, right) {
   );
 }
 
-export function assertLegacySmsRollbackBoundary({ workerEnabled, smsEnabledTenantCount }) {
-  if (!["0","1"].includes(workerEnabled) || !Number.isSafeInteger(smsEnabledTenantCount) || smsEnabledTenantCount < 0)
-    throw new Error("Cannot verify original notification worker/legacy SMS state for rollback");
-  if (workerEnabled === "1" && smsEnabledTenantCount !== 0)
-    throw new Error("Legacy worker may deliver SMS on rollback; resolve active tenant SMS settings before this release");
+// SMS is explicitly approved for the candidate; push still requires its own
+// verified VAPID setup. Never silently disable an active legacy SMS preference.
+export function assertCsrNotificationConfig(api) {
+  if (!["true", "false"].includes(api.SMS_ENABLED) || api.PUSH_ENABLED !== "false")
+    throw new Error("CSR SMS must be explicit; push requires separately verified activation");
+  if (api.SMS_ENABLED === "true" && (
+    api.ORDER_NOTIFICATION_WORKER_ENABLED !== "1" ||
+    !/^AC[a-fA-F0-9]{32}$/.test(api.TWILIO_ACCOUNT_SID ?? "") ||
+    !/^[a-fA-F0-9]{32}$/.test(api.TWILIO_AUTH_TOKEN ?? "") ||
+    !/^\+[1-9][0-9]{7,14}$/.test(api.TWILIO_PHONE_NUMBER ?? "")
+  )) throw new Error("Production CSR SMS configuration is incomplete or invalid");
   return true;
 }
 
-function assertLiveApiNotificationRollback(compose, container, approved = false) {
+export async function verifyCsrSmsProviderReadiness(api, fetchImpl = fetch) {
+  assertCsrNotificationConfig(api);
+  if (api.SMS_ENABLED !== "true") return false;
+  const account = api.TWILIO_ACCOUNT_SID;
+  const origin = "https://api.twilio.com";
+  const path = "/2010-04-01/Accounts/" + account;
+  const authorization = "Basic " + Buffer.from(account + ":" + api.TWILIO_AUTH_TOKEN).toString("base64");
+  async function read(url) {
+    const response = await fetchImpl(url, {
+      method: "GET", redirect: "error", headers: { Authorization: authorization },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok || !response.body) throw new Error("invalid response");
+    const chunks = [];
+    let length = 0;
+    for await (const chunk of response.body) {
+      length += chunk.byteLength;
+      if (length > 65536) throw new Error("response too large");
+      chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  }
+  try {
+    const current = await read(origin + path + ".json");
+    if (current.sid !== account || current.status !== "active") throw new Error("account unavailable");
+    const numbers = await read(origin + path + "/IncomingPhoneNumbers.json?" +
+      new URLSearchParams({PhoneNumber: api.TWILIO_PHONE_NUMBER, PageSize: "20"}));
+    if (!Array.isArray(numbers.incoming_phone_numbers) || !numbers.incoming_phone_numbers.some(number =>
+      number.account_sid === account && number.phone_number === api.TWILIO_PHONE_NUMBER && number.capabilities?.sms === true
+    )) throw new Error("sender unavailable");
+  } catch {
+    // Never reveal credentials, phone numbers, or provider response bodies.
+    throw new Error("Production CSR SMS provider account/sender readiness was not verified");
+  }
+  return true;
+}
+
+export function assertLegacySmsRollbackBoundary({ workerEnabled, smsEnabledTenantCount, candidateSmsEnabled, ledgerRows, newClaimJobs, willRun = true }) {
+  if (!["0","1"].includes(workerEnabled) || !Number.isSafeInteger(smsEnabledTenantCount) || smsEnabledTenantCount < 0 ||
+      ![72,73,74].includes(ledgerRows) || !Number.isSafeInteger(newClaimJobs) || newClaimJobs < 0)
+    throw new Error("Cannot verify original notification worker/legacy SMS state for rollback");
+  if (workerEnabled === "1" && smsEnabledTenantCount !== 0 && candidateSmsEnabled !== "true")
+    throw new Error("Candidate would disable active tenant SMS escalation");
+  if (workerEnabled === "1" && willRun && (ledgerRows !== 72 || newClaimJobs !== 0))
+    throw new Error("Old notification worker must not restart after claim migration or escalation activation");
+  return true;
+}
+
+function assertLiveApiNotificationRollback(compose, container, approved = false, restarting = false) {
   const env = Object.fromEntries((container.Config?.Env ?? []).map(item => {
     const pos = item.indexOf("=");
     return [item.slice(0,pos),item.slice(pos+1)];
   }));
+  const candidate = compose.config.services.api.environment;
   if (approved) {
-    if (env.PUSH_ENABLED !== "false" || env.SMS_ENABLED !== "false")
-      throw new Error("Approved runtime may not resume with CSR push/SMS enabled");
+    assertCsrNotificationConfig(env);
+    for (const name of ["PUSH_ENABLED","SMS_ENABLED","ORDER_NOTIFICATION_WORKER_ENABLED","TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_PHONE_NUMBER"]) {
+      if ((env[name] ?? "") !== (candidate[name] ?? ""))
+        throw new Error("Approved runtime notification configuration differs from validated candidate");
+    }
     return;
   }
   const count = query(compose,"SELECT count(*) FROM order_notification_settings WHERE sms_enabled IS TRUE");
-  if (!/^\d+$/.test(count)) throw new Error("Cannot verify legacy tenant SMS settings for rollback");
-  assertLegacySmsRollbackBoundary({workerEnabled:env.ORDER_NOTIFICATION_WORKER_ENABLED,smsEnabledTenantCount:Number(count)});
+  const rows = query(compose,"SELECT count(*) FROM drizzle.__drizzle_migrations");
+  const jobs = query(compose,"SELECT count(*) FROM order_notification_jobs WHERE notification_type IN ('csr_claim_push','csr_claim_sms')");
+  if (![count,rows,jobs].every(value => /^\d+$/.test(value)))
+    throw new Error("Cannot verify legacy tenant SMS state and claim ledger for rollback");
+  assertLegacySmsRollbackBoundary({workerEnabled:env.ORDER_NOTIFICATION_WORKER_ENABLED,smsEnabledTenantCount:Number(count),
+    candidateSmsEnabled:candidate.SMS_ENABLED,ledgerRows:Number(rows),newClaimJobs:Number(jobs),willRun:restarting || container.State?.Running === true});
 }
 
 function verifyWriterSet(compose) {
@@ -2834,6 +2895,7 @@ async function main() {
     validate: async () => {
       compose = validateComposeRuntimeConfig(releaseRoot, envFile, overlayFile);
       await verifyProductionPayPalReadiness(compose);
+      await verifyCsrSmsProviderReadiness(compose.config.services.api.environment);
       containerBaseline = verifyWriterSet(compose);
     },
     "validate-lineage": async () => {
@@ -3089,9 +3151,10 @@ async function main() {
         throw new Error(
           "Pre-migration failure: original production ingress identity could not be verified; services remain stopped",
         );
-      // Recheck the original legacy worker's effective setting immediately
-      // before restart; the prior binary predates the new global SMS gate.
-      assertLiveApiNotificationRollback(compose, inspected);
+      // Restore only the unchanged, pre-0098 legacy worker and DB before
+      // starting a migration/replacement. Never fall back to legacy alert
+      // delivery after a claim migration or any new escalation job exists.
+      assertLiveApiNotificationRollback(compose, inspected, false, true);
       if (!inspected.State?.Running) run("docker", ["start", priorApiId]);
       if (!priorNginx.State?.Running) run("docker", ["start", priorNginxId]);
       await waitFor("http://127.0.0.1:8081/api/healthz", PRODUCTION_BASELINE.apiRevision);

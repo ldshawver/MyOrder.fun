@@ -32,6 +32,8 @@ import {
   campaignMigrationSchemaSql,
   releaseRepresentativeCountsSql,
   assertLegacySmsRollbackBoundary,
+  assertCsrNotificationConfig,
+  verifyCsrSmsProviderReadiness,
   assertProductionConfig,
   assertRelease,
   assertReleaseIdentityManifest,
@@ -1419,18 +1421,57 @@ test("campaign physical predecessor guard requires exact absent/present schema b
   assert.match(releaseRepresentativeCountsSql(74),/zappy_campaign_impressions/);
 });
 
-test("rollout and pre-migration rollback preserve notifications without delivering unvalidated SMS",()=>{
-  assert.equal(assertLegacySmsRollbackBoundary({workerEnabled:"0",smsEnabledTenantCount:2}),true);
-  assert.equal(assertLegacySmsRollbackBoundary({workerEnabled:"1",smsEnabledTenantCount:0}),true);
-  assert.throws(()=>assertLegacySmsRollbackBoundary({workerEnabled:"1",smsEnabledTenantCount:1}),/Legacy worker may deliver SMS/);
-  assert.throws(()=>assertLegacySmsRollbackBoundary({workerEnabled:undefined,smsEnabledTenantCount:0}),/Cannot verify/);
-  assert.throws(()=>assertLegacySmsRollbackBoundary({workerEnabled:"1",smsEnabledTenantCount:-1}),/Cannot verify/);
-  for(const flag of ["PUSH_ENABLED","SMS_ENABLED"]){
-    const enabled=structuredClone(expectedConfig);enabled.services.api.environment[flag]="true";
-    assert.throws(()=>assertProductionConfig(enabled),/CSR push and SMS must remain explicitly disabled/);
-    const missing=structuredClone(expectedConfig);delete missing.services.api.environment[flag];
-    assert.throws(()=>assertProductionConfig(missing),/CSR push and SMS must remain explicitly disabled/);
+test("rollout preserves active SMS and only restores the unchanged pre-migration notification worker",()=>{
+  const baseline={workerEnabled:"1",smsEnabledTenantCount:1,candidateSmsEnabled:"true",ledgerRows:72,newClaimJobs:0};
+  assert.equal(assertLegacySmsRollbackBoundary(baseline),true);
+  assert.equal(assertLegacySmsRollbackBoundary({...baseline,smsEnabledTenantCount:0,candidateSmsEnabled:"false"}),true);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,candidateSmsEnabled:"false"}),/disable active tenant SMS/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,ledgerRows:73}),/Old notification worker must not restart/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,ledgerRows:74}),/Old notification worker must not restart/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,newClaimJobs:1}),/Old notification worker must not restart/);
+  assert.equal(assertLegacySmsRollbackBoundary({...baseline,ledgerRows:73,willRun:false}),true);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,workerEnabled:undefined}),/Cannot verify/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,smsEnabledTenantCount:-1}),/Cannot verify/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,ledgerRows:71}),/Cannot verify/);
+});
+
+const syntheticSmsConfig = {
+  SMS_ENABLED:"true",PUSH_ENABLED:"false",ORDER_NOTIFICATION_WORKER_ENABLED:"1",
+  TWILIO_ACCOUNT_SID:"AC"+"a".repeat(32), TWILIO_AUTH_TOKEN:"b".repeat(32), TWILIO_PHONE_NUMBER:"+15550001111",
+};
+
+test("CSR SMS enablement requires exact flags, active worker and well-formed provider configuration",()=>{
+  assert.equal(assertCsrNotificationConfig(syntheticSmsConfig),true);
+  for(const name of ["TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_PHONE_NUMBER","ORDER_NOTIFICATION_WORKER_ENABLED"]){
+    assert.throws(()=>assertCsrNotificationConfig({...syntheticSmsConfig,[name]:""}),/configuration is incomplete/);
   }
+  assert.throws(()=>assertCsrNotificationConfig({...syntheticSmsConfig,PUSH_ENABLED:"true"}),/push requires separately verified/);
+  for(const flag of ["PUSH_ENABLED","SMS_ENABLED"]){
+    const missing=structuredClone(expectedConfig);delete missing.services.api.environment[flag];
+    assert.throws(()=>assertProductionConfig(missing),/CSR SMS must be explicit/);
+  }
+});
+
+test("CSR provider readiness uses read-only authenticated exact sender verification and fails closed",async()=>{
+  const calls=[];
+  const account=syntheticSmsConfig.TWILIO_ACCOUNT_SID;
+  const sender={account_sid:account,phone_number:syntheticSmsConfig.TWILIO_PHONE_NUMBER,capabilities:{sms:true}};
+  function fetchFor(overrides={}) {
+    return async(url, options)=>{
+      calls.push({url,options});
+      return new Response(JSON.stringify(url.includes("IncomingPhoneNumbers")
+        ? {incoming_phone_numbers:[{...sender,...overrides.sender}]}
+        : {sid:account,status:"active",...overrides.account}),{status:200});
+    };
+  }
+  assert.equal(await verifyCsrSmsProviderReadiness(syntheticSmsConfig,fetchFor()),true);
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(({url,options})=>url.startsWith("https://api.twilio.com/") && options.method==="GET" && options.redirect==="error"));
+  assert.equal(await verifyCsrSmsProviderReadiness({...syntheticSmsConfig,SMS_ENABLED:"false"},()=>assert.fail("disabled provider called")),false);
+  for(const overrides of [{account:{status:"suspended"}},{sender:{capabilities:{sms:false}}},{sender:{phone_number:"+15550009999"}}]){
+    await assert.rejects(verifyCsrSmsProviderReadiness(syntheticSmsConfig,fetchFor(overrides)),/provider account\/sender readiness was not verified/);
+  }
+  await assert.rejects(verifyCsrSmsProviderReadiness(syntheticSmsConfig,async()=>{throw Error("secret response")}),/provider account\/sender readiness was not verified/);
 });
 
 test("approved image gate keeps manifest, repository, config and metadata identities separate", () => {
