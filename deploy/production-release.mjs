@@ -55,6 +55,11 @@ export const APPROVED_RELEASE = Object.freeze({
     migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:6bd343cb031fc386ad53b2bf91e63c4cd870ae06cb19587876c37522701d7d45",
   }),
 });
+// Candidate is pinned separately; this alternate controller is for FAQ/report-only
+// application code, with no reviewed-v1 payment writer.
+export const APPROVED_REVIEWED_CHECKOUT_WRITER=false;
+const FAQ_ONLY_CANDIDATE_SHA="e53cc67f561f0e6b3a554322d60c4960897b640f";
+const FAQ_ONLY_CANDIDATE_TREE="1d150b25f4b582a5c21c20632086291790588466";
 const APPROVED_PREDECESSOR = Object.freeze({
   // Last successful guarded production deployment (run 52154937062).
   // Preflight rechecks the actual runtime. This rollback target is application-only.
@@ -3097,6 +3102,8 @@ async function main() {
   const actions = {
     "verify-release-images": async () => verifyApprovedReleaseImages(),
     validate: async () => {
+      if (!APPROVED_REVIEWED_CHECKOUT_WRITER && (releaseIdentity.sha!==FAQ_ONLY_CANDIDATE_SHA || releaseIdentity.tree!==FAQ_ONLY_CANDIDATE_TREE))
+        throw new Error("FAQ-only controller must be repinned to exact reviewed non-payment candidate");
       compose = validateComposeRuntimeConfig(releaseRoot, envFile, overlayFile);
       assertZappyAiExplicitlyDisabled(compose.config.services.api.environment);
       assertCsrNotificationConfig(compose.config.services.api.environment, {requireActivation:true});
@@ -3106,7 +3113,7 @@ async function main() {
     },
     "validate-lineage": async () => {
       verifyMigrationSourceChecksums(compose.releaseRoot);
-      loadDigitalCheckoutDowngradeGuard(compose.releaseRoot);
+      if (APPROVED_REVIEWED_CHECKOUT_WRITER) loadDigitalCheckoutDowngradeGuard(compose.releaseRoot);
       const boundary=validatePendingLineage(compose);
       migrationState=boundary.state; migrationBoundaryRows=boundary.rows;
       const runtimeAlreadyAdvanced = ["api", "platform"].some((service) => {
@@ -3353,14 +3360,14 @@ async function main() {
         throw new Error(
           "Pre-migration failure: original production ingress identity could not be verified; services remain stopped",
         );
-      // The rollback image understands 0098/0099, but not the reviewed-v1
-      // checkout snapshot. Quiesce again and run the exact read-only guard
-      // before any restart; unresolved attempts/holds are a hard stop.
+      // Both FAQ/report-only candidate and baseline use the unchanged legacy payment
+      // writer. No reviewed-v1 code is included; reverify stopped writers and
+      // exact original ledger before restart. Reviewed releases use the SQL guard.
       assertLiveApiNotificationRollback(compose, inspected);
       if (!inspected.State?.Running) {
         const currentBoundary=validatePendingLineage(compose);
         if (currentBoundary.rows!==migrationBoundaryRows) throw new Error("Integrated migration boundary changed; no previous writer restarted");
-        if (disposition==="restore-original-baseline") verifyDigitalCheckoutDowngradeBeforeRestart(compose, containerBaseline);
+        if (disposition==="restore-original-baseline" && APPROVED_REVIEWED_CHECKOUT_WRITER) verifyDigitalCheckoutDowngradeBeforeRestart(compose, containerBaseline);
         else {
           if (!sameWriterInventory(verifyWriterSet(compose), containerBaseline)) throw new Error("Production writer inventory changed before exact approved restart");
           stopAndVerifyWriters(compose,containerBaseline);

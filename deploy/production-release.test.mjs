@@ -35,6 +35,7 @@ import {
   integratedRollbackDisposition,
   assertZappyAiExplicitlyDisabled,
   APPROVED_ZAPPY_AI_MODE,
+  APPROVED_REVIEWED_CHECKOUT_WRITER,
   releaseRepresentativeCountsSql,
   assertLegacySmsRollbackBoundary,
   assertPaymentReleaseNotificationContinuity,
@@ -2094,3 +2095,5 @@ test("FAQ-only release explicit immutable disabled mode forbids accidental priva
     assert.throws(()=>assertZappyAiExplicitlyDisabled({[field]:"present"}),/explicitly requires Zappy AI disabled/);
   assert.throws(()=>assertZappyAiExplicitlyDisabled({NODE_TLS_REJECT_UNAUTHORIZED:"0"}),/insecure TLS/);
 });
+
+test("FAQ/report-only alternate release retains legacy payment writer",()=>{ assert.equal(APPROVED_REVIEWED_CHECKOUT_WRITER,false); });
