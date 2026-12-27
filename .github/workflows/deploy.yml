@@ -33,8 +33,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PINNED_RELEASE_SHA: 0c53d116cae9b44113f0919e1dde8ef2f6c16b66
-  PINNED_RELEASE_TREE: 5bf4f69e897ed52a6b0a545c17e0daa72c9d4ae9
+  PINNED_RELEASE_SHA: ad3d340fa06d713e7479bcb6a6aa05d09dde5819
+  PINNED_RELEASE_TREE: 5703606a270b98b49a39a861638c59e0866b4c34
 
 jobs:
   test:
@@ -43,8 +43,8 @@ jobs:
     timeout-minutes: 15
 
     env:
-      RELEASE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.release_sha || '0c53d116cae9b44113f0919e1dde8ef2f6c16b66' }}
-      RELEASE_TREE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tree || '5bf4f69e897ed52a6b0a545c17e0daa72c9d4ae9' }}
+      RELEASE_SHA: ${{ github.event_name == 'workflow_dispatch' && inputs.release_sha || 'ad3d340fa06d713e7479bcb6a6aa05d09dde5819' }}
+      RELEASE_TREE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tree || '5703606a270b98b49a39a861638c59e0866b4c34' }}
 
     steps:
       - name: Checkout code
@@ -152,9 +152,9 @@ jobs:
       # separate, empty database volume and would collide with the live nginx
       # loopback port.
       COMPOSE_PROJECT_NAME: deploy
-      REPLACEMENT_API_REFERENCE: ghcr.io/ldshawver/myorder-api@sha256:479cd19824dc14592c86064a2251060f5e247ec0bb7b9e19342dcd54f479ed4a
-      REPLACEMENT_MIGRATE_REFERENCE: ghcr.io/ldshawver/myorder-migrate@sha256:86c363bad8cea2822d165b6c9a8b3c6a799aefc80d9d1ae5cdb01fd6ad06ec83
-      REPLACEMENT_PLATFORM_REFERENCE: ghcr.io/ldshawver/myorder-platform@sha256:510ba0130a686d17db578d1bf6dc539ca3bc80a3536d0484cfca510179cd7a3c
+      REPLACEMENT_API_REFERENCE: ghcr.io/ldshawver/myorder-api@sha256:a8a899ceb4e108f11648432ff0d1f5960138f47e7226d77dd1d441b52ccde179
+      REPLACEMENT_MIGRATE_REFERENCE: ghcr.io/ldshawver/myorder-migrate@sha256:64a9a5188ceefa3120559ba225a6495e0daf19bb2f5270ab288de0f84b053334
+      REPLACEMENT_PLATFORM_REFERENCE: ghcr.io/ldshawver/myorder-platform@sha256:d5e35244c97f34f9ce1bc31081dfbc17f2eaf334faca2f249596c9daf583d694
 
       VPS_PRIVATE_KEY: ${{ secrets.VPS_SSH_KEY || secrets.VPS_SECRET_KEY }}
 
@@ -303,24 +303,24 @@ jobs:
              api_id=\"\$(docker image inspect --format '{{.Id}}' '${REPLACEMENT_API_REFERENCE}')\"; \
              api_config=\"\$(docker manifest inspect '${REPLACEMENT_API_REFERENCE}' | node -p 'JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).config.digest')\"; \
              printf 'Pulled API manifest identity: %s; config identity: %s\\n' \"\$api_id\" \"\$api_config\"; \
-             test \"\$api_id\" = 'sha256:479cd19824dc14592c86064a2251060f5e247ec0bb7b9e19342dcd54f479ed4a'; \
-             test \"\$api_config\" = 'sha256:4900d608dfdc2e97e4091cece9d240a452598d327f1222e3f31a00bfd85a5e05'; \
+             test \"\$api_id\" = 'sha256:a8a899ceb4e108f11648432ff0d1f5960138f47e7226d77dd1d441b52ccde179'; \
+             test \"\$api_config\" = 'sha256:66bad4c20b4a79b8a068cdb6aa010e4c86c9199cb5c8e3943ebb6dc7624a6219'; \
              docker pull '${REPLACEMENT_MIGRATE_REFERENCE}'; \
              migrate_id=\"\$(docker image inspect --format '{{.Id}}' '${REPLACEMENT_MIGRATE_REFERENCE}')\"; \
              migrate_config=\"\$(docker manifest inspect '${REPLACEMENT_MIGRATE_REFERENCE}' | node -p 'JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).config.digest')\"; \
              printf 'Pulled migrator manifest identity: %s; config identity: %s\\n' \"\$migrate_id\" \"\$migrate_config\"; \
-             test \"\$migrate_id\" = 'sha256:86c363bad8cea2822d165b6c9a8b3c6a799aefc80d9d1ae5cdb01fd6ad06ec83'; \
-             test \"\$migrate_config\" = 'sha256:6d64762c7f7f94e56b17d2606309d8115ec61b9deafbf4f374afa0d3cf6e68fd'; \
+             test \"\$migrate_id\" = 'sha256:64a9a5188ceefa3120559ba225a6495e0daf19bb2f5270ab288de0f84b053334'; \
+             test \"\$migrate_config\" = 'sha256:198f41e1571e20db593dcd4758cbf7d35a0aaf4a99e7e06ddc8e6b1486d86add'; \
              docker pull '${REPLACEMENT_PLATFORM_REFERENCE}'; \
              platform_id=\"\$(docker image inspect --format '{{.Id}}' '${REPLACEMENT_PLATFORM_REFERENCE}')\"; \
              platform_config=\"\$(docker manifest inspect '${REPLACEMENT_PLATFORM_REFERENCE}' | node -p 'JSON.parse(require(\"fs\").readFileSync(0,\"utf8\")).config.digest')\"; \
              printf 'Pulled Platform manifest identity: %s; config identity: %s\\n' \"\$platform_id\" \"\$platform_config\"; \
-             test \"\$platform_id\" = 'sha256:510ba0130a686d17db578d1bf6dc539ca3bc80a3536d0484cfca510179cd7a3c'; \
-             test \"\$platform_config\" = 'sha256:e12359708899a4bb973f8c0588b80da21304ca8556721135a829c97c5cc3c55b'; \
+             test \"\$platform_id\" = 'sha256:d5e35244c97f34f9ce1bc31081dfbc17f2eaf334faca2f249596c9daf583d694'; \
+             test \"\$platform_config\" = 'sha256:3dde43b6621c81e06a0f06c14584f4f8fdad3084829f380b100010dae38cfeb4'; \
              for ref in '${REPLACEMENT_API_REFERENCE}' '${REPLACEMENT_MIGRATE_REFERENCE}' '${REPLACEMENT_PLATFORM_REFERENCE}'; do \
                test \"\$(docker image inspect --format '{{.Os}}/{{.Architecture}}' \"\$ref\")\" = 'linux/amd64'; \
-               docker image inspect --format '{{.Config.Labels}}' \"\$ref\" | grep -Fq 'org.opencontainers.image.revision:0c53d116cae9b44113f0919e1dde8ef2f6c16b66'; \
-               docker image inspect --format '{{.Config.Labels}}' \"\$ref\" | grep -Fq 'com.myorder.deploy-sha:0c53d116cae9b44113f0919e1dde8ef2f6c16b66'; \
+               docker image inspect --format '{{.Config.Labels}}' \"\$ref\" | grep -Fq 'org.opencontainers.image.revision:ad3d340fa06d713e7479bcb6a6aa05d09dde5819'; \
+               docker image inspect --format '{{.Config.Labels}}' \"\$ref\" | grep -Fq 'com.myorder.deploy-sha:ad3d340fa06d713e7479bcb6a6aa05d09dde5819'; \
                docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' \"\$ref\" | grep -Fx \"\$ref\" >/dev/null; \
              done"
 
