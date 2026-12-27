@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { createDecipheriv, createHash, scryptSync } from "node:crypto";
+import { createDecipheriv, createECDH, createHash, scryptSync } from "node:crypto";
 import {
   createReadStream,
   existsSync,
@@ -1315,11 +1315,32 @@ export function sameWriterInventory(left, right) {
   );
 }
 
-// SMS is explicitly approved for the candidate; push still requires its own
-// verified VAPID setup. Never silently disable an active legacy SMS preference.
-export function assertCsrNotificationConfig(api) {
-  if (!["true", "false"].includes(api.SMS_ENABLED) || api.PUSH_ENABLED !== "false")
-    throw new Error("CSR SMS must be explicit; push requires separately verified activation");
+// Both new CSR claim channels are explicitly approved for this candidate.
+// Configuration is independently validated without revealing provider secrets.
+export function assertCsrNotificationConfig(api, { requireActivation = false } = {}) {
+  if (!["true", "false"].includes(api.SMS_ENABLED) || !["true", "false"].includes(api.PUSH_ENABLED))
+    throw new Error("CSR push and SMS flags must be explicit");
+  if (requireActivation && (api.SMS_ENABLED !== "true" || api.PUSH_ENABLED !== "true" || api.ORDER_NOTIFICATION_WORKER_ENABLED !== "1"))
+    throw new Error("Approved combined release requires active CSR push and SMS escalation");
+  if (api.PUSH_ENABLED === "true") {
+    try {
+      if (api.ORDER_NOTIFICATION_WORKER_ENABLED !== "1") throw new Error("worker disabled");
+      const privateKey = Buffer.from(api.VAPID_PRIVATE_KEY ?? "", "base64url");
+      const publicKey = Buffer.from(api.VAPID_PUBLIC_KEY ?? "", "base64url");
+      if (privateKey.length !== 32 || publicKey.length !== 65 ||
+          privateKey.toString("base64url") !== api.VAPID_PRIVATE_KEY ||
+          publicKey.toString("base64url") !== api.VAPID_PUBLIC_KEY)
+        throw new Error("invalid keys");
+      const ecdh = createECDH("prime256v1");
+      ecdh.setPrivateKey(privateKey);
+      if (!ecdh.getPublicKey().equals(publicKey)) throw new Error("key mismatch");
+      const subject = api.VAPID_SUBJECT ?? "";
+      if (!/^mailto:[^@\s]+@myorder\.fun$/i.test(subject) && subject !== "https://myorder.fun")
+        throw new Error("invalid subject");
+    } catch {
+      throw new Error("Production CSR push VAPID configuration is incomplete or invalid");
+    }
+  }
   if (api.SMS_ENABLED === "true" && (
     api.ORDER_NOTIFICATION_WORKER_ENABLED !== "1" ||
     !/^AC[a-fA-F0-9]{32}$/.test(api.TWILIO_ACCOUNT_SID ?? "") ||
@@ -1353,7 +1374,7 @@ export async function verifyCsrSmsProviderReadiness(api, fetchImpl = fetch) {
   }
   try {
     const current = await read(origin + path + ".json");
-    if (current.sid !== account || current.status !== "active") throw new Error("account unavailable");
+    if (current.sid !== account || current.status !== "active" || current.type !== "Full") throw new Error("account unavailable");
     const numbers = await read(origin + path + "/IncomingPhoneNumbers.json?" +
       new URLSearchParams({PhoneNumber: api.TWILIO_PHONE_NUMBER, PageSize: "20"}));
     if (!Array.isArray(numbers.incoming_phone_numbers) || !numbers.incoming_phone_numbers.some(number =>
@@ -1384,8 +1405,8 @@ function assertLiveApiNotificationRollback(compose, container, approved = false,
   }));
   const candidate = compose.config.services.api.environment;
   if (approved) {
-    assertCsrNotificationConfig(env);
-    for (const name of ["PUSH_ENABLED","SMS_ENABLED","ORDER_NOTIFICATION_WORKER_ENABLED","TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_PHONE_NUMBER"]) {
+    assertCsrNotificationConfig(env, {requireActivation:true});
+    for (const name of ["PUSH_ENABLED","SMS_ENABLED","ORDER_NOTIFICATION_WORKER_ENABLED","TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_PHONE_NUMBER","VAPID_PUBLIC_KEY","VAPID_PRIVATE_KEY","VAPID_SUBJECT"]) {
       if ((env[name] ?? "") !== (candidate[name] ?? ""))
         throw new Error("Approved runtime notification configuration differs from validated candidate");
     }
@@ -2895,6 +2916,7 @@ async function main() {
     "verify-release-images": async () => verifyApprovedReleaseImages(),
     validate: async () => {
       compose = validateComposeRuntimeConfig(releaseRoot, envFile, overlayFile);
+      assertCsrNotificationConfig(compose.config.services.api.environment, {requireActivation:true});
       await verifyProductionPayPalReadiness(compose);
       await verifyCsrSmsProviderReadiness(compose.config.services.api.environment);
       containerBaseline = verifyWriterSet(compose);

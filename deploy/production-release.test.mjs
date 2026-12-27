@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { createCipheriv, createHash } from "node:crypto";
+import { createCipheriv, createECDH, createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
@@ -1446,10 +1446,19 @@ test("CSR SMS enablement requires exact flags, active worker and well-formed pro
   for(const name of ["TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_PHONE_NUMBER","ORDER_NOTIFICATION_WORKER_ENABLED"]){
     assert.throws(()=>assertCsrNotificationConfig({...syntheticSmsConfig,[name]:""}),/configuration is incomplete/);
   }
-  assert.throws(()=>assertCsrNotificationConfig({...syntheticSmsConfig,PUSH_ENABLED:"true"}),/push requires separately verified/);
+  assert.throws(()=>assertCsrNotificationConfig({...syntheticSmsConfig,PUSH_ENABLED:"true"}),/VAPID configuration/);
+  const keys=createECDH("prime256v1");
+  keys.generateKeys();
+  const enabled={...syntheticSmsConfig,PUSH_ENABLED:"true",VAPID_PUBLIC_KEY:keys.getPublicKey().toString("base64url"),
+    VAPID_PRIVATE_KEY:Buffer.from(keys.getPrivateKey().toString("hex").padStart(64,"0"),"hex").toString("base64url"),VAPID_SUBJECT:"mailto:support@myorder.fun"};
+  assert.equal(assertCsrNotificationConfig(enabled,{requireActivation:true}),true);
+  assert.throws(()=>assertCsrNotificationConfig(syntheticSmsConfig,{requireActivation:true}),/requires active CSR/);
+  for(const flag of ["SMS_ENABLED","PUSH_ENABLED"]) assert.throws(()=>assertCsrNotificationConfig({...enabled,[flag]:"false"},{requireActivation:true}),/requires active CSR/);
+  for(const invalid of [{VAPID_PRIVATE_KEY:"wrong-key"},{VAPID_SUBJECT:"https://example.com"},{VAPID_PUBLIC_KEY:"bad"}])
+    assert.throws(()=>assertCsrNotificationConfig({...enabled,...invalid}),/VAPID configuration/);
   for(const flag of ["PUSH_ENABLED","SMS_ENABLED"]){
     const missing=structuredClone(expectedConfig);delete missing.services.api.environment[flag];
-    assert.throws(()=>assertProductionConfig(missing),/CSR SMS must be explicit/);
+    assert.throws(()=>assertProductionConfig(missing),/CSR push and SMS flags must be explicit/);
   }
 });
 
@@ -1462,14 +1471,14 @@ test("CSR provider readiness uses read-only authenticated exact sender verificat
       calls.push({url,options});
       return new Response(JSON.stringify(url.includes("IncomingPhoneNumbers")
         ? {incoming_phone_numbers:[{...sender,...overrides.sender}]}
-        : {sid:account,status:"active",...overrides.account}),{status:200});
+        : {sid:account,status:"active",type:"Full",...overrides.account}),{status:200});
     };
   }
   assert.equal(await verifyCsrSmsProviderReadiness(syntheticSmsConfig,fetchFor()),true);
   assert.equal(calls.length,2);
   assert.ok(calls.every(({url,options})=>url.startsWith("https://api.twilio.com/") && options.method==="GET" && options.redirect==="error"));
   assert.equal(await verifyCsrSmsProviderReadiness({...syntheticSmsConfig,SMS_ENABLED:"false"},()=>assert.fail("disabled provider called")),false);
-  for(const overrides of [{account:{status:"suspended"}},{sender:{capabilities:{sms:false}}},{sender:{phone_number:"+15550009999"}}]){
+  for(const overrides of [{account:{status:"suspended"}},{account:{type:"Trial"}},{sender:{capabilities:{sms:false}}},{sender:{phone_number:"+15550009999"}}]){
     await assert.rejects(verifyCsrSmsProviderReadiness(syntheticSmsConfig,fetchFor(overrides)),/provider account\/sender readiness was not verified/);
   }
   await assert.rejects(verifyCsrSmsProviderReadiness(syntheticSmsConfig,async()=>{throw Error("secret response")}),/provider account\/sender readiness was not verified/);
