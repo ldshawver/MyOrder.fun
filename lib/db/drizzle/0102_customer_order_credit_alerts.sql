@@ -64,9 +64,19 @@ CREATE FUNCTION customer_order_is_pickup_ready(o orders) RETURNS boolean LANGUAG
     AND (o.payment_status='paid' OR (o.payment_status='unpaid' AND
       coalesce(o.selected_payment_method,o.payment_method) IN ('cash','customer_credit+cash')))
     AND NOT EXISTS (SELECT 1 FROM order_fulfillment_groups g WHERE g.tenant_id=o.tenant_id AND g.order_id=o.id
-      AND (g.provider<>'alavont' OR g.method<>'pickup' OR g.status NOT IN ('ready','completed')))
-    AND (NOT EXISTS (SELECT 1 FROM order_fulfillment_groups g WHERE g.tenant_id=o.tenant_id AND g.order_id=o.id)
-      OR EXISTS (SELECT 1 FROM order_fulfillment_groups g WHERE g.tenant_id=o.tenant_id AND g.order_id=o.id AND g.status='ready')),false)
+      AND (g.provider NOT IN ('alavont','lucifer_direct') OR g.method<>'pickup'
+        OR g.status NOT IN ('submitted','in_progress','preparing','ready','completed')))
+    AND (
+      -- Legacy parent-level CSR/supervisor readiness leaves its single
+      -- local pickup group at submitted/preparing; the explicit parent
+      -- ready state is authoritative for that one group.
+      NOT EXISTS (SELECT 1 FROM order_fulfillment_groups g WHERE g.tenant_id=o.tenant_id AND g.order_id=o.id)
+      OR ((SELECT count(*) FROM order_fulfillment_groups g WHERE g.tenant_id=o.tenant_id AND g.order_id=o.id)=1
+        AND EXISTS (SELECT 1 FROM order_fulfillment_groups g WHERE g.tenant_id=o.tenant_id AND g.order_id=o.id AND g.status<>'completed'))
+      -- A multi-group order must genuinely finish all pickup groups.
+      OR (NOT EXISTS (SELECT 1 FROM order_fulfillment_groups g WHERE g.tenant_id=o.tenant_id AND g.order_id=o.id AND g.status NOT IN ('ready','completed'))
+        AND EXISTS (SELECT 1 FROM order_fulfillment_groups g WHERE g.tenant_id=o.tenant_id AND g.order_id=o.id AND g.status='ready'))
+    ),false)
 $$;
 --> statement-breakpoint
 -- Preserve the first real ready timestamp even if two staff readiness

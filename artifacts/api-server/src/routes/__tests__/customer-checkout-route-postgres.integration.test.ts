@@ -756,6 +756,13 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const afterCapture = await pool.query<{ on_hand: string; deductions: number; sales: number }>("SELECT (SELECT quantity_on_hand::text FROM inventory_balances WHERE tenant_id=$1 AND product_id=$2) on_hand, (SELECT count(*)::int FROM inventory_reservations WHERE order_id=$3 AND status='confirmed') deductions, (SELECT count(*)::int FROM inventory_movements WHERE order_id=$3 AND movement_type='sale') sales", [tenantId, catalogItemId, orderId]);
     const ready = await as("checkoutAdmin").post(`/api/orders/${orderId}/mark-ready`).send({});
     expect(ready.status, ready.text).toBe(200);
+    const readyAlerts=await as("legacyCustomer").get("/api/notifications");
+    expect(readyAlerts.status,readyAlerts.text).toBe(200);
+    expect(readyAlerts.body.notifications.filter((n:{resourceType:string;resourceId:number;title:string}) =>
+      n.resourceType==="order" && n.resourceId===orderId && n.title===`Order #${orderId} is ready for pickup`)).toHaveLength(1);
+    const repeatedReady=await as("checkoutAdmin").post(`/api/orders/${orderId}/mark-ready`).send({});
+    expect(repeatedReady.status,repeatedReady.text).toBe(200);
+    expect(repeatedReady.body.readyAt).toBe(ready.body.readyAt);
     const completed = await as("checkoutAdmin").post(`/api/orders/${orderId}/complete`).send({});
     expect(completed.status, completed.text).toBe(200);
     const replay = await as("checkoutAdmin").post(`/api/orders/${orderId}/complete`).send({});

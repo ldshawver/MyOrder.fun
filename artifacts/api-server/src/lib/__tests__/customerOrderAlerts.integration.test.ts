@@ -33,6 +33,10 @@ async function order(options:{paid?:boolean;capture?:boolean;delivery?:boolean;o
 async function ready(id:number){
   return (await pool.query<{ready_at:Date}>(`UPDATE orders SET status='ready',fulfillment_status='ready',ready_at=now() WHERE id=$1 RETURNING ready_at`,[id])).rows[0]!.ready_at;
 }
+async function group(id:number,key:string,method:string,status:string){
+  await pool.query(`INSERT INTO order_fulfillment_groups(tenant_id,order_id,group_key,provider,inventory_owner_snapshot,fulfillment_origin_snapshot,method,destination_snapshot,merchandise_subtotal,total,tax_snapshot,status)
+   VALUES($1,$2,$3,'alavont','alavont','{}',$4,'{}',5,5,'{}',$5)`,[tenant,id,key,method,status]);
+}
 async function due(id:number,kind:string){await pool.query("UPDATE customer_order_alert_jobs SET due_at=now()-interval '1 second' WHERE order_id=$1 AND kind=$2",[id,kind]);}
 async function job(id:number,kind:string){return (await pool.query("SELECT * FROM customer_order_alert_jobs WHERE order_id=$1 AND kind=$2",[id,kind])).rows[0];}
 async function notices(id:number){return (await pool.query("SELECT user_id,title,message,resource_output FROM notifications WHERE resource_output='order' AND resource_id=$1 ORDER BY id",[id])).rows;}
@@ -78,6 +82,10 @@ async function drain(t=tenant){while(await processOneCustomerOrderAlert(pool,pro
       expect(await notices(o.id)).toHaveLength(2);expect((await job(o.id,"pickup_sms")).state).toBe("skipped");
     }
     const delivery=await order({paid:true,capture:true,delivery:true});await ready(delivery.id);expect(await job(delivery.id,"pickup_sms")).toBeUndefined();
+    const mixed=await order({paid:true,capture:true});await group(mixed.id,"local","pickup","ready");await group(mixed.id,"other","uber_direct","submitted");await ready(mixed.id);
+    expect(await job(mixed.id,"pickup_sms")).toBeUndefined();
+    const partial=await order({paid:true,capture:true});await group(partial.id,"local-1","pickup","ready");await group(partial.id,"local-2","pickup","preparing");await ready(partial.id);
+    expect(await job(partial.id,"pickup_sms")).toBeUndefined();
     const historic=await order({old:true});await ready(historic.id);expect(await notices(historic.id)).toHaveLength(0);
     const digital=await order({payment:"paypal"});await ready(digital.id);expect(await notices(digital.id)).toHaveLength(0);
     const cash=await order();await ready(cash.id);await due(cash.id,"pickup_reminder");await due(cash.id,"pickup_sms");await drain();
