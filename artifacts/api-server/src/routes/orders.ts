@@ -1077,6 +1077,17 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
       quoteSnapshot: {
         ...(coupon ? { coupon, merchandiseCents } : {}),
         ...(parsed.data.applyCouponIfEligible && parsed.data.couponCode ? { couponSelection: parsed.data.couponCode } : {}),
+        reviewedFinancial: {
+          schemaVersion: 1,
+          grossSubtotalCents: dollarsToCents(totals.subtotal),
+          merchandiseCents, taxableSubtotalCents: dollarsToCents(financial.taxableSubtotal),
+          nonTaxableSubtotalCents: dollarsToCents(financial.nonTaxableSubtotal),
+          discountCents: dollarsToCents(totals.subtotal) - merchandiseCents,
+          taxCents, deliveryFeeCents, tipCents, totalCents, creditCents, dueCents,
+          taxSnapshot: financial.taxSnapshot, cashDiscountSnapshot: financial.cashDiscountSnapshot,
+          pickup, shippingAddress: parsed.data.shippingAddress ?? null,
+          groupPlans: fulfillmentGroupPlans,
+        },
         taxRate: taxSettings.taxRate,
         taxableBaseCents: dollarsToCents(financial.taxSnapshot.customerTaxableTenderBase),
         taxCents,
