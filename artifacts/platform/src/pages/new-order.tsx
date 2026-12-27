@@ -557,6 +557,7 @@ export default function NewOrder() {
       headers: { "Content-Type": "application/json", "Idempotency-Key": preparationKey, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify({
         items: checkoutOptionLines(cart), paymentMethod: "paypal",
+        checkoutTaxQuoteToken: checkoutQuote.checkoutTaxQuoteToken, notes,
         checkoutConversionToken: conversionPreview.checkoutConversionToken ?? conversionPreview.conversionToken,
         checkoutConversionSnapshot: checkoutSnapshotFromConversion(conversionPreview),
         checkoutConfirmation: { acceptedAllSalesFinal: true, confirmedAt: conversionPreview.confirmation.confirmedAt, legalDisclaimerText: conversionPreview.confirmation.legalDisclaimerText },
@@ -568,7 +569,7 @@ export default function NewOrder() {
       setOrderSubmitError(message); throw new Error(message);
     }
     return body.attemptId!;
-  }, [cart, checkoutQuote, conversionPreview, getToken, digitalCheckoutIntent]);
+  }, [cart, checkoutQuote, conversionPreview, getToken, digitalCheckoutIntent, notes]);
 
   const finishCheckout = useCallback(async (orderId: number) => {
     notifyOrderPlaced(orderId, user?.firstName || undefined);
@@ -1148,7 +1149,7 @@ export default function NewOrder() {
                   <PayPalCheckoutButton
                     prepareAttempt={prepareDigitalCheckout}
                     checkoutIntent={digitalCheckoutIntent}
-                    onAbandoned={() => { digitalPreparationKey.current = null; }}
+                    onAbandoned={() => { digitalPreparationKey.current = null; setCheckoutQuote(null); setQuoteRevision(revision => revision + 1); if (deliveryMethod !== "pickup") setDeliveryQuote(null); }}
                     eligibilityAmount={checkoutQuote?.tenderDue}
                     getToken={getToken}
                     disabled={!canSubmit || !selectedMethodAvailable}

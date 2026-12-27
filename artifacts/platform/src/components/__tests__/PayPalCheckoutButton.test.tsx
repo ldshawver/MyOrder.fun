@@ -113,13 +113,14 @@ describe("PayPal Wallet checkout", () => {
     expect(onCaptured).toHaveBeenCalledWith(43);
   });
 
-  it("uses only attempt-native routes, replays unchanged intent, and restarts after server cancellation", async () => {
+  it.each(["paypal", "venmo"])("uses only attempt-native routes, replays unchanged intent, and restarts after server cancellation (%s)", async method => {
     const prepareAttempt = vi.fn().mockResolvedValueOnce(12).mockResolvedValueOnce(13);
     const onAbandoned = vi.fn();
     const start = vi.fn(async (_options, order: Promise<{ orderId: string }>) => { await order; });
     window.paypal = { createInstance: vi.fn(async () => ({
-      findEligibleMethods: async () => ({ isEligible: (m: string) => m === "paypal" }),
+      findEligibleMethods: async () => ({ isEligible: (m: string) => m === method }),
       createPayPalOneTimePaymentSession: () => ({ start }),
+      createVenmoOneTimePaymentSession: () => ({ start }),
     })) };
     const fetchMock = vi.fn(async (url: string, options?: RequestInit) => new Response(JSON.stringify(
       url === "/api/payments/config" ? { enabled: true, mode: "sandbox", clientId: "synthetic" }
@@ -131,7 +132,7 @@ describe("PayPal Wallet checkout", () => {
       root.render(<PayPalCheckoutButton checkoutIntent={intent} eligibilityAmount={16.31} prepareAttempt={prepareAttempt} getToken={async () => "test-token"} onCaptured={vi.fn()} onAbandoned={onAbandoned} />);
       await new Promise(resolve => setTimeout(resolve, 0));
     });
-    const click = async () => act(async () => { host.querySelector("paypal-button")?.dispatchEvent(new MouseEvent("click")); await new Promise(resolve => setTimeout(resolve, 0)); });
+    const click = async () => act(async () => { host.querySelector(method === "venmo" ? "venmo-button" : "paypal-button")?.dispatchEvent(new MouseEvent("click")); await new Promise(resolve => setTimeout(resolve, 0)); });
     await render("intent-a");
     await click();
     await click();
@@ -149,7 +150,7 @@ describe("PayPal Wallet checkout", () => {
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/payments/paypal/attempts/12/cancel")).toBe(true);
   });
 
-  it("renders hosted SDK v6 card fields and creates a provider order only when the buyer submits them", async () => {
+  it.each([false, true])("renders hosted SDK v6 card fields and creates a provider order only when the buyer submits them (digital=%s)", async digital => {
     const onCaptured = vi.fn();
     const createCardFieldsComponent = vi.fn<(input: { type: "number" | "expiry" | "cvv" }) => HTMLElement>(() => document.createElement("iframe"));
     const submit = vi.fn(async (providerOrderId: string) => ({ state: "succeeded" as const, data: { orderId: providerOrderId } }));
@@ -159,13 +160,14 @@ describe("PayPal Wallet checkout", () => {
       createPayPalOneTimePaymentSession: () => ({ start: async () => {} }),
       createCardFieldsOneTimePaymentSession: () => cardSession,
     })) };
-    const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(
+    const fetchMock = vi.fn(async (url: string, options?: RequestInit) => new Response(JSON.stringify(
       url === "/api/payments/config" ? { enabled: true, mode: "sandbox", clientId: "public-client", currency: "USD" }
-        : url.endsWith("/capture") ? { status: "captured" } : { attemptId: 21, providerOrderId: "CARD-ORDER-43" },
+        : url === "/api/payments/paypal/attempts/43" && options?.method !== "POST" ? { amount: "1.09", state: "prepared", currency: "USD" }
+        : url.endsWith("/capture") ? { status: "captured", orderId: 43 } : { attemptId: 21, providerOrderId: "CARD-ORDER-43" },
     ), { status: 200, headers: { "Content-Type": "application/json" } }));
     vi.stubGlobal("fetch", fetchMock);
     const script = document.createElement("script"); script.dataset.myorderPaypalSdk = "v6"; document.head.append(script);
-    await act(async () => { root.render(<PayPalCheckoutButton orderId={43} getToken={async () => "test-token"} onCaptured={onCaptured} />); await new Promise(resolve => setTimeout(resolve, 0)); });
+    await act(async () => { root.render(<PayPalCheckoutButton {...(digital ? { prepareAttempt: async () => 43, checkoutIntent: "stable", eligibilityAmount: 1.09 } : { orderId: 43 })} getToken={async () => "test-token"} onCaptured={onCaptured} />); await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(host.querySelector('[data-testid="paypal-card-fields"]')).not.toBeNull();
     expect(createCardFieldsComponent).toHaveBeenCalledTimes(3);
     expect(createCardFieldsComponent.mock.calls.map(call => call[0].type)).toEqual(["number", "expiry", "cvv"]);
@@ -174,9 +176,10 @@ describe("PayPal Wallet checkout", () => {
     expect(submit).toHaveBeenCalledWith("CARD-ORDER-43");
     expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/capture"))).toBe(true);
     expect(onCaptured).toHaveBeenCalledWith(43);
+    if (digital) expect(fetchMock.mock.calls.some(([url]) => url.includes("/orders/"))).toBe(false);
   });
 
-  it("uses the authoritative order amount for the eligible Apple Pay sheet and captures through MyOrder", async () => {
+  it.each([false, true])("uses the authoritative order amount for the eligible Apple Pay sheet and captures through MyOrder (digital=%s)", async digital => {
     let authorize: ((event: { payment: { token: unknown; billingContact: unknown } }) => Promise<void>) | null = null;
     const appleRequest: { current?: Record<string, unknown> } = {};
     let began = 0;
@@ -208,14 +211,15 @@ describe("PayPal Wallet checkout", () => {
       createApplePayOneTimePaymentSession: async () => appleSession,
     })) };
     const onCaptured = vi.fn();
-    const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(
+    const fetchMock = vi.fn(async (url: string, options?: RequestInit) => new Response(JSON.stringify(
       url === "/api/payments/config" ? { enabled: true, mode: "sandbox", clientId: "public-client", currency: "USD", countryCode: "US" }
         : url === "/api/orders/43" ? { remainingTenderAmount: 1.09, total: 1.09 }
-          : url.endsWith("/capture") ? { status: "captured" } : { attemptId: 11, providerOrderId: "PROVIDER-APPLE-43" },
+          : url === "/api/payments/paypal/attempts/43" && options?.method !== "POST" ? { amount: "1.09", state: "prepared", currency: "USD" }
+        : url.endsWith("/capture") ? { status: "captured", orderId: 43 } : { attemptId: 11, providerOrderId: "PROVIDER-APPLE-43" },
     ), { status: 200, headers: { "Content-Type": "application/json" } }));
     vi.stubGlobal("fetch", fetchMock);
     const sdkScript = document.createElement("script"); sdkScript.dataset.myorderPaypalSdk = "v6"; document.head.append(sdkScript);
-    await act(async () => { root.render(<PayPalCheckoutButton orderId={43} getToken={async () => "test-token"} onCaptured={onCaptured} />); await new Promise(resolve => setTimeout(resolve, 0)); });
+    await act(async () => { root.render(<PayPalCheckoutButton {...(digital ? { prepareAttempt: async () => 43, checkoutIntent: "stable", eligibilityAmount: 1.09 } : { orderId: 43 })} getToken={async () => "test-token"} onCaptured={onCaptured} />); await new Promise(resolve => setTimeout(resolve, 0)); });
     await act(async () => {
       inClickGesture = true;
       host.querySelector('apple-pay-button[aria-label="Pay with Apple Pay"]')?.dispatchEvent(new MouseEvent("click"));
@@ -234,6 +238,7 @@ describe("PayPal Wallet checkout", () => {
     expect(appleSession.confirmOrder).toHaveBeenCalledWith(expect.objectContaining({ orderId: "PROVIDER-APPLE-43" }));
     expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/capture"))).toBe(true);
     expect(onCaptured).toHaveBeenCalledWith(43);
+    if (digital) expect(fetchMock.mock.calls.some(([url]) => url.includes("/orders/"))).toBe(false);
   });
 
   it("uses the provider-verified cancellation endpoint for an opened PayPal Wallet order", async () => {
@@ -256,7 +261,7 @@ describe("PayPal Wallet checkout", () => {
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/orders/43/status")).toBe(false);
   });
 
-  it("confirms eligible Google Pay through PayPal v6 before calling the MyOrder capture endpoint", async () => {
+  it.each([false, true])("confirms eligible Google Pay through PayPal v6 before calling the MyOrder capture endpoint (digital=%s)", async digital => {
     let authorize: ((data: { paymentMethodData: unknown }) => Promise<{ transactionState: string }>) | undefined;
     const loadPaymentData = vi.fn(async () => { await authorize?.({ paymentMethodData: { token: "google-test-token" } }); });
     class PaymentsClient {
@@ -276,19 +281,21 @@ describe("PayPal Wallet checkout", () => {
       createGooglePayOneTimePaymentSession: () => googleSession,
     })) };
     const onCaptured = vi.fn();
-    const fetchMock = vi.fn(async (url: string) => new Response(JSON.stringify(
+    const fetchMock = vi.fn(async (url: string, options?: RequestInit) => new Response(JSON.stringify(
       url === "/api/payments/config" ? { enabled: true, mode: "sandbox", clientId: "public-client", currency: "USD", countryCode: "US" }
         : url === "/api/orders/43" ? { remainingTenderAmount: 1.09, total: 1.09 }
-          : url.endsWith("/capture") ? { status: "captured" } : { attemptId: 11, providerOrderId: "PROVIDER-GOOGLE-43" },
+          : url === "/api/payments/paypal/attempts/43" && options?.method !== "POST" ? { amount: "1.09", state: "prepared", currency: "USD" }
+        : url.endsWith("/capture") ? { status: "captured", orderId: 43 } : { attemptId: 11, providerOrderId: "PROVIDER-GOOGLE-43" },
     ), { status: 200, headers: { "Content-Type": "application/json" } }));
     vi.stubGlobal("fetch", fetchMock);
     const sdkScript = document.createElement("script"); sdkScript.dataset.myorderPaypalSdk = "v6"; document.head.append(sdkScript);
     const googleScript = document.createElement("script"); googleScript.dataset.myorderGooglePay = "v1"; document.head.append(googleScript);
-    await act(async () => { root.render(<PayPalCheckoutButton orderId={43} getToken={async () => "test-token"} onCaptured={onCaptured} />); await new Promise(resolve => setTimeout(resolve, 0)); });
+    await act(async () => { root.render(<PayPalCheckoutButton {...(digital ? { prepareAttempt: async () => 43, checkoutIntent: "stable", eligibilityAmount: 1.09 } : { orderId: 43 })} getToken={async () => "test-token"} onCaptured={onCaptured} />); await new Promise(resolve => setTimeout(resolve, 0)); });
     await act(async () => { host.querySelector('button[aria-label="Pay with Google Pay"]')?.dispatchEvent(new MouseEvent("click")); await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(googleSession.confirmOrder).toHaveBeenCalledWith({ orderId: "PROVIDER-GOOGLE-43", paymentMethodData: { token: "google-test-token" } });
     expect(loadPaymentData).toHaveBeenCalledWith(expect.objectContaining({ transactionInfo: expect.objectContaining({ totalPrice: "1.09", currencyCode: "USD" }) }));
     expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/capture"))).toBe(true);
     expect(onCaptured).toHaveBeenCalledWith(43);
+    if (digital) expect(fetchMock.mock.calls.some(([url]) => url.includes("/orders/"))).toBe(false);
   });
 });

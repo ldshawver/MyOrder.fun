@@ -1,3 +1,4 @@
+import { readReviewedDigitalFinancial } from "../payments/reviewedDigitalQuote";
 import { Router, type IRouter, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
@@ -10,8 +11,8 @@ import { PaymentService, PaymentServiceError } from "../payments/service";
 import type { PayPalTransmissionHeaders } from "../payments/provider";
 import { deductPaidOrderInventory } from "../payments/inventory";
 import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, paymentRefundsTable, paymentRecoveryInventoryReviewsTable, auditLogsTable, digitalCheckoutAttemptsTable, paymentWebhookEventsTable } from "@workspace/db";
-import { and, eq, sql } from "drizzle-orm";
-import { releaseCustomerCredit } from "../payments/customerCredit";
+import { and, eq, sql, inArray } from "drizzle-orm";
+import { releaseCustomerCredit, resolveDigitalCheckoutCredit, CustomerCreditError } from "../payments/customerCredit";
 import { queueUberDeliveryForPaidOrder } from "../lib/uberFulfillment";
 import { logger } from "../lib/logger";
 import { requireTenantContext } from "../lib/tenantContext";
@@ -38,7 +39,7 @@ function key(value: unknown): string {
 async function service(tenantId: number) { const config = requireOnlinePayments(await loadTenantPaymentConfig(tenantId)); return new PaymentService(config, new PayPalProvider(config)); }
 function fail(res: Response, error: unknown) {
   const known = error as { statusCode?: number; code?: string };
-  res.status(known.statusCode ?? 502).json({ error: known.code ?? "PAYMENT_PROVIDER_ERROR" });
+  res.status(known.statusCode ?? (error instanceof CustomerCreditError ? error.status : 502)).json({ error: known.code ?? "PAYMENT_PROVIDER_ERROR" });
 }
 
 /**
@@ -85,6 +86,16 @@ router.get("/payments/config", ...customerAuth, async (req, res) => {
 // These endpoints coexist with the legacy order-first endpoints for recovery
 // of historical orders only; new storefront checkout must use these paths.
 // Do not let an attempt ID address the unrelated orders table.
+router.get("/payments/paypal/attempts/active", ...customerAuth, async (req, res) => {
+  try {
+    const [attempt] = await db.select({ attemptId: digitalCheckoutAttemptsTable.id, state: digitalCheckoutAttemptsTable.state }).from(digitalCheckoutAttemptsTable).where(and(
+      eq(digitalCheckoutAttemptsTable.tenantId, req.authorizedTenantId!), eq(digitalCheckoutAttemptsTable.customerId, req.dbUser!.id),
+      inArray(digitalCheckoutAttemptsTable.state, ["creating", "created", "approved", "capturing", "captured", "reconciliation_required"]),
+    )).limit(1);
+    res.setHeader("Cache-Control", "no-store");
+    res.json(attempt ?? null);
+  } catch (error) { fail(res, error); }
+});
 router.get("/payments/paypal/attempts/:attemptId", ...customerAuth, async (req, res) => {
   try {
     const attemptId = Id.parse(req.params.attemptId);
@@ -119,6 +130,8 @@ router.post("/payments/paypal/attempts/:attemptId/cancel", ...customerAuth, asyn
         const merchantId = await loadTenantPayPalMerchantId(tenantId, config.environment);
         if (providerOrder.id !== attempt.providerOrderId || providerOrder.status !== "CREATED" || providerOrder.capture || providerOrder.payeeMerchantId !== merchantId || providerOrder.amount.currency !== attempt.requestedCurrency || Number(providerOrder.amount.value).toFixed(2) !== Number(attempt.requestedAmount).toFixed(2)) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Provider state prevents cancellation");
       } else if (attempt.state !== "prepared") throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Provider identity missing");
+      const reviewed = readReviewedDigitalFinancial((attempt.checkoutSnapshot as { reviewedFinancial?: unknown }).reviewedFinancial);
+      if (attempt.state === "created" && reviewed && reviewed.creditCents > 0) await resolveDigitalCheckoutCredit(tx, { tenantId, customerId, attemptId, amountCents: reviewed.creditCents });
       await tx.update(digitalCheckoutAttemptsTable).set({ state: "cancelled", failureClass: "buyer_cancelled" }).where(eq(digitalCheckoutAttemptsTable.id, attempt.id));
       return { status: "cancelled", replayed: false };
     });
@@ -131,7 +144,8 @@ router.post("/payments/paypal/attempts/:attemptId", ...customerAuth, async (req,
     await requireOrderingOpen(req.authorizedTenantId!);
     const attemptId = Id.parse(req.params.attemptId);
     const { fundingSource } = Create.parse(req.body);
-    const result = await createDigitalProviderOrder({ tenantId: req.authorizedTenantId!, customerId: req.dbUser!.id, attemptId, fundingSource, provider: new PayPalProvider(requireOnlinePayments(await loadTenantPaymentConfig(req.authorizedTenantId!))) });
+    const config = requireOnlinePayments(await loadTenantPaymentConfig(req.authorizedTenantId!));
+    const result = await createDigitalProviderOrder({ tenantId: req.authorizedTenantId!, customerId: req.dbUser!.id, attemptId, fundingSource, providerEnvironment: config.environment, provider: new PayPalProvider(config) });
     res.status(result.replayed ? 200 : 201).json(result);
   } catch (error) { fail(res, error); }
 });
@@ -156,7 +170,7 @@ router.post("/payments/paypal/attempts/:attemptId/capture", ...customerAuth, asy
     const expectedMerchantId = await loadTenantPayPalMerchantId(tenantId, config.environment);
     const authoritative = await provider.getOrder(attempt.providerOrderId);
     if (authoritative.id !== attempt.providerOrderId || authoritative.payeeMerchantId !== expectedMerchantId
-      || String(authoritative.amount.value) !== String(attempt.requestedAmount) || authoritative.amount.currency !== attempt.requestedCurrency) {
+      || Number(authoritative.amount.value).toFixed(2) !== Number(attempt.requestedAmount).toFixed(2) || authoritative.amount.currency !== attempt.requestedCurrency) {
       throw new PaymentServiceError(409, "CAPTURE_MISMATCH", "Provider order does not match this checkout");
     }
     // Claim capture before the external write. Cancellation cannot pass once
@@ -168,6 +182,7 @@ router.post("/payments/paypal/attempts/:attemptId/capture", ...customerAuth, asy
       )).for("update").limit(1);
       if (!current || current.providerOrderId !== attempt.providerOrderId || !["created", "capturing", "finalized"].includes(current.state)) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Checkout cannot be captured");
       if (current.finalizedOrderId) return current.finalizedOrderId;
+      if (current.state === "capturing" && authoritative.capture?.status !== "COMPLETED") throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Capture still pending provider verification");
       if (current.state === "created") await tx.update(digitalCheckoutAttemptsTable).set({ state: "capturing" }).where(eq(digitalCheckoutAttemptsTable.id, current.id));
       return null;
     });

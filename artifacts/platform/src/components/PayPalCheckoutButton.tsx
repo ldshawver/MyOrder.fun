@@ -153,7 +153,17 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
     if (isDigital && preparedIntent.current !== latestIntent.current) { setUnresolvedCheckout(true); throw new Error("Checkout changed before payment"); }
     const response = await fetch(isDigital ? `/api/payments/paypal/attempts/${checkoutOrderId}` : `/api/payments/paypal/orders/${checkoutOrderId}`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey(`paypal-create-${checkoutOrderId}${fundingSource ? "-google-pay" : ""}`), ...await authHeaders() }, body: JSON.stringify(fundingSource ? { fundingSource } : {}) });
     const body = await response.json() as { attemptId?: number; providerOrderId?: string; error?: string };
-    if (!response.ok || !body.attemptId || !body.providerOrderId) throw new Error(body.error ?? "Could not create PayPal order");
+    if (!response.ok || !body.attemptId || !body.providerOrderId) {
+      if (isDigital && body.error === "DIGITAL_PAYMENT_ALREADY_PENDING") {
+        const activeResponse = await fetch("/api/payments/paypal/attempts/active", { headers: await authHeaders(), cache: "no-store" });
+        const active = await activeResponse.json() as { attemptId?: number } | null;
+        if (activeResponse.ok && active && Number.isSafeInteger(active.attemptId)) {
+          internalOrderId.current = active.attemptId; attempt.current = undefined; preparedIntent.current = undefined;
+          savePending({ orderId: active.attemptId, digital: true }); setUnresolvedCheckout(true);
+        }
+      }
+      throw new Error(body.error ?? "Could not create PayPal order");
+    }
     attempt.current = { id: body.attemptId, providerOrderId: body.providerOrderId, fundingSource };
     savePending({ orderId: checkoutOrderId, digital: isDigital, ...attempt.current });
     return attempt.current;

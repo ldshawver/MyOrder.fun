@@ -40,6 +40,7 @@ const paypal = vi.hoisted(() => ({
   orderId: "DIGITAL-CHECKOUT-FIXTURE-ORDER-0",
   captureId: "DIGITAL-CHECKOUT-FIXTURE-CAPTURE-0",
   captured: false,
+  amount: "20.00",
   awaitingApproval: false,
   reset() { this.sequence += 1; this.orderId = `DIGITAL-CHECKOUT-FIXTURE-ORDER-${this.sequence}`; this.captureId = `DIGITAL-CHECKOUT-FIXTURE-CAPTURE-${this.sequence}`; this.captureCalls = 0; this.captured = false; this.awaitingApproval = false; },
 }));
@@ -50,16 +51,17 @@ vi.mock("../../payments/paypal", () => {
   }
   class PayPalProvider {
     async createOrder(input: { amount: { value: string; currency: string } }) {
+      paypal.amount = input.amount.value;
       return { id: paypal.orderId, status: "CREATED", amount: input.amount, payeeMerchantId: "checkout-fixture-merchant" };
     }
     async getOrder(_id: string) {
-      return { id: paypal.orderId, status: paypal.captured ? "COMPLETED" : paypal.awaitingApproval ? "CREATED" : "APPROVED", amount: { value: "20.00", currency: "USD" }, payeeMerchantId: "checkout-fixture-merchant", ...(paypal.captured ? { capture: { orderId: paypal.orderId, captureId: paypal.captureId, status: "COMPLETED", amount: { value: "20.00", currency: "USD" } } } : {}) };
+      return { id: paypal.orderId, status: paypal.captured ? "COMPLETED" : paypal.awaitingApproval ? "CREATED" : "APPROVED", amount: { value: paypal.amount, currency: "USD" }, payeeMerchantId: "checkout-fixture-merchant", ...(paypal.captured ? { capture: { orderId: paypal.orderId, captureId: paypal.captureId, status: "COMPLETED", amount: { value: paypal.amount, currency: "USD" } } } : {}) };
     }
     async captureOrder(_id: string, _requestId: string) {
       paypal.captureCalls += 1; paypal.captured = true;
-      return { orderId: paypal.orderId, captureId: paypal.captureId, status: "COMPLETED", amount: { value: "20.00", currency: "USD" } };
+      return { orderId: paypal.orderId, captureId: paypal.captureId, status: "COMPLETED", amount: { value: paypal.amount, currency: "USD" } };
     }
-    async getCapture(_id: string) { return { orderId: paypal.orderId, captureId: paypal.captureId, status: "COMPLETED", amount: { value: "20.00", currency: "USD" } }; }
+    async getCapture(_id: string) { return { orderId: paypal.orderId, captureId: paypal.captureId, status: "COMPLETED", amount: { value: paypal.amount, currency: "USD" } }; }
     async refundCapture() { throw new Error("not used in checkout fixture"); }
     async verifyWebhook() { return true; }
   }
@@ -147,7 +149,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
       tenantId,
       customerDisclaimerText: disclaimerText,
       customerDisclaimerVersion: 1,
-      enabledProcessors: ["cash", "customer_credit"],
+      enabledProcessors: ["cash", "customer_credit", "paypal"],
       wcEnabled: false,
     });
     const { saveTenantPayPalSettings } = await import("../../payments/tenantConfig");
@@ -348,16 +350,30 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     });
   }
 
-  async function prepareDigitalCheckout(who: keyof typeof identities, options: { catalogItemId?: number; quantity?: number; idempotencyKey?: string } = {}) {
+  const digitalQuoteFixtures = new Map<string, string>();
+  async function prepareDigitalCheckout(who: keyof typeof identities, options: { catalogItemId?: number; quantity?: number; idempotencyKey?: string; optionId?: number; credit?: number; tip?: number; notes?: string } = {}) {
     const itemId = options.catalogItemId ?? catalogItemId;
     const quantity = options.quantity ?? 1;
-    const converted = await as(who).post("/api/cart/convert").send({ items: [{ catalogItemId: itemId, quantity }], confirmation: confirmation() });
+    const items = [options.optionId ? { optionId: options.optionId, quantity } : { catalogItemId: itemId, quantity }];
+    const converted = await as(who).post("/api/cart/convert").send({ items, confirmation: confirmation() });
     expect(converted.status, converted.text).toBe(200);
+    const key = options.idempotencyKey ?? "prepare-checkout-fixture-001";
+    const quoteKey = JSON.stringify([who, itemId, options.optionId, quantity, key, options.credit, options.tip]);
+    let quoteToken = digitalQuoteFixtures.get(quoteKey);
+    if (!quoteToken) {
+      const now = new Date();
+      const pickupAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 12)).toISOString();
+      const quote = await as(who).post("/api/checkout/quote").send({ items, paymentMethod: "paypal", customerCreditAmount: options.credit, tipAmount: options.tip, deliveryMethod: "pickup", pickupLocationId, pickupAt });
+      expect(quote.status, quote.text).toBe(200);
+      quoteToken = quote.body.checkoutTaxQuoteToken;
+      digitalQuoteFixtures.set(quoteKey, quoteToken!);
+    }
     return as(who).post("/api/checkout/digital/prepare")
       .set("Idempotency-Key", options.idempotencyKey ?? "prepare-checkout-fixture-001")
       .send({
-        items: [{ catalogItemId: itemId, quantity }],
+        items,
         paymentMethod: "paypal",
+        checkoutTaxQuoteToken: quoteToken, notes: options.notes,
         checkoutConversionToken: converted.body.checkoutConversionToken,
         checkoutConversionSnapshot: converted.body,
         checkoutConfirmation: confirmation(),
@@ -572,10 +588,10 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const { pool } = dbModule;
     const accepted = await as("legacyCustomer").post("/api/customer/disclaimer/accept").send({ version: 1 });
     expect([200, 201], accepted.text).toContain(accepted.status);
-    // The digital payment mount applies the stricter approved-customer gate.
-    // Preserve the legacy-account regression above, then exercise this new
-    // online boundary with an explicitly approved customer record.
-    await pool.query("UPDATE users SET approved_by_clerk_id=$3, approved_at=now() WHERE tenant_id=$1 AND id=$2", [tenantId, legacyCustomerId, "checkout_owner_fixture"]);
+    // The attempt-native route must honor the same verified legacy member
+    // checkout policy as cash, not stamp approval provenance.
+    const option = (await pool.query("SELECT id FROM catalogue_options WHERE tenant_id=$1 AND catalog_item_id=$2 AND active=true ORDER BY id LIMIT 1", [tenantId, catalogItemId])).rows[0].id;
+    expect((await pool.query("SELECT approved_by_clerk_id FROM users WHERE id=$1", [legacyCustomerId])).rows[0].approved_by_clerk_id).toBeNull();
     const before = await pool.query<{ attempts: number; orders: number; staffTickets: number; notifications: number; printJobs: number; fulfillmentGroups: number; fulfillmentEvents: number }>(`
       SELECT
         (SELECT count(*)::int FROM digital_checkout_attempts WHERE tenant_id=$1) AS attempts,
@@ -585,12 +601,12 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
         (SELECT count(*)::int FROM print_jobs WHERE tenant_id=$1) AS "printJobs",
         (SELECT count(*)::int FROM order_fulfillment_groups WHERE tenant_id=$1) AS "fulfillmentGroups",
         (SELECT count(*)::int FROM cj_fulfillment_events WHERE tenant_id=$1) AS "fulfillmentEvents"`, [tenantId]);
-    const first = await prepareDigitalCheckout("legacyCustomer");
+    const first = await prepareDigitalCheckout("legacyCustomer", { optionId: option });
     expect(first.status, first.text).toBe(201);
-    const retry = await prepareDigitalCheckout("legacyCustomer");
+    const retry = await prepareDigitalCheckout("legacyCustomer", { optionId: option });
     expect(retry.status, retry.text).toBe(200);
     expect(retry.body).toMatchObject({ attemptId: first.body.attemptId, state: "prepared", replayed: true });
-    const conflictingRetry = await prepareDigitalCheckout("legacyCustomer", { quantity: 2 });
+    const conflictingRetry = await prepareDigitalCheckout("legacyCustomer", { quantity: 2, optionId: option });
     expect(conflictingRetry.status, conflictingRetry.text).toBe(409);
     expect(conflictingRetry.body.error).toContain("Idempotency key");
     const after = await pool.query<typeof before.rows[0]>(`
@@ -604,7 +620,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
         (SELECT count(*)::int FROM cj_fulfillment_events WHERE tenant_id=$1) AS "fulfillmentEvents"`, [tenantId]);
     expect(after.rows[0]).toEqual({ ...before.rows[0], attempts: before.rows[0]!.attempts + 1 });
     const plan = await pool.query<{ checkout_snapshot: { totals?: { total?: number }; checkoutPlan?: { lines?: unknown[] } }; stock_mapping_snapshot: unknown[] }>("SELECT checkout_snapshot, stock_mapping_snapshot FROM digital_checkout_attempts WHERE id=$1", [first.body.attemptId]);
-    expect(plan.rows[0]?.checkout_snapshot.totals?.total).toBe(20);
+    expect(plan.rows[0]?.checkout_snapshot.totals?.total).toBeGreaterThanOrEqual(20);
     expect(plan.rows[0]?.checkout_snapshot.checkoutPlan?.lines).toHaveLength(1);
     expect(plan.rows[0]?.stock_mapping_snapshot).toHaveLength(1);
   });
@@ -617,7 +633,7 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect(prepared.status, prepared.text).toBe(201);
     const id = prepared.body.attemptId;
     const path = `/api/payments/paypal/attempts/${id}`;
-    expect((await as("legacyCustomer").get(path)).body).toMatchObject({ amount: "20.00", currency: "USD", state: "prepared" });
+    expect((await as("legacyCustomer").get(path)).body).toMatchObject({ amount: expect.stringMatching(/^\d+\.\d{2}$/), currency: "USD", state: "prepared" });
     expect((await as("trackingCustomer").get(path)).status).toBe(404);
     expect((await as("trackingCustomer").post(path + "/cancel").send({})).status).toBe(404);
     expect((await as("legacyCustomer").post(path).send({ fundingSource: "google_pay" })).status).toBe(201);
@@ -641,12 +657,15 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     });
     try {
       await pool.query("UPDATE users SET approved_by_clerk_id=$3, approved_at=now() WHERE tenant_id=$1 AND id=$2", [tenantId, legacyCustomerId, "checkout_owner_fixture"]);
-      const prepared = await prepareDigitalCheckout("legacyCustomer", { idempotencyKey: "finalizer-route-fixture-001" });
+      const { adjustCustomerCredit } = await import("../../payments/customerCredit");
+      await dbModule.db.transaction(tx => adjustCustomerCredit(tx, { tenantId, customerId: legacyCustomerId, actorUserId: cashierId, amountCents: 200, reason: "Disposable digital credit", idempotencyKey: "digital-credit-fixture" }));
+      const prepared = await prepareDigitalCheckout("legacyCustomer", { idempotencyKey: "finalizer-route-fixture-001", credit: 2, tip: 1.25, notes: "Synthetic reviewed notes" });
       expect(prepared.status, prepared.text).toBe(201);
       const attemptId = prepared.body.attemptId as number;
       const created = await as("legacyCustomer").post(`/api/payments/paypal/attempts/${attemptId}`).send({});
       expect(created.status, created.text).toBe(201);
       expect(created.body.providerOrderId).toBe(paypal.orderId);
+      expect((await pool.query("SELECT reserved_balance::text FROM customer_credit_accounts WHERE tenant_id=$1 AND customer_id=$2", [tenantId, legacyCustomerId])).rows[0]?.reserved_balance).toBe("2.00");
 
       expect(expo).not.toHaveBeenCalled();
       const capture = await as("legacyCustomer").post(`/api/payments/paypal/attempts/${attemptId}/capture`).send({});
@@ -668,6 +687,14 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
       expect(replay.status, replay.text).toBe(200);
       expect(replay.body).toMatchObject({ orderId: capture.body.orderId, replayed: true });
       expect(paypal.captureCalls).toBe(1);
+      const paid = await storedOrder(capture.body.orderId);
+      expect(Number(paid.total) - Number(paid.customerCreditApplied)).toBeCloseTo(Number(paypal.amount));
+      expect(paid.customerCreditApplied).toBe("2.00");
+      expect(paid.notes).toBe("Synthetic reviewed notes");
+      expect(paid.pickupLocationId).toBe(pickupLocationId);
+      expect(Number((paid.checkoutConversionSnapshot as { tip?: { amount?: number } }).tip?.amount)).toBe(1.25);
+      expect((await pool.query("SELECT balance::text,reserved_balance::text FROM customer_credit_accounts WHERE tenant_id=$1 AND customer_id=$2", [tenantId, legacyCustomerId])).rows[0]).toEqual({ balance: "0.00", reserved_balance: "0.00" });
+      expect((await pool.query("SELECT count(*)::int AS count FROM order_fulfillment_groups WHERE order_id=$1", [paid.id])).rows[0]?.count).toBe(1);
       const counts = await pool.query<{ orders: number; captures: number; events: number }>(`
         SELECT (SELECT count(*)::int FROM orders WHERE id=$1 AND payment_status='paid') AS orders,
           (SELECT count(*)::int FROM payment_captures pc JOIN payment_attempts pa ON pa.id=pc.payment_attempt_id WHERE pa.order_id=$1) AS captures,
@@ -898,8 +925,14 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     });
 
     it("refuses a payment processor the tenant has not enabled", async () => {
-      const res = await placeOrder("legacyCustomer", { paymentMethod: "paypal" });
-      expect(res.status, res.text).toBe(422);
+      const { pool } = dbModule;
+      await pool.query("UPDATE admin_settings SET enabled_processors=ARRAY['cash','customer_credit'] WHERE tenant_id=$1", [tenantId]);
+      try {
+        const res = await placeOrder("legacyCustomer", { paymentMethod: "paypal" });
+        expect(res.status, res.text).toBe(422);
+      } finally {
+        await pool.query("UPDATE admin_settings SET enabled_processors=ARRAY['cash','customer_credit','paypal'] WHERE tenant_id=$1", [tenantId]);
+      }
     });
   });
 
