@@ -188,15 +188,19 @@ describe("/admin/concierge-steps — persistence and tenant scope", () => {
     expect(res.status).toBe(400);
   });
 
-  it("uses defaults only when DB concierge steps are absent", async () => {
+  it("keeps unpublished drafts private and supplies defaults only to authorized editors", async () => {
     const app = await buildApp();
-    const defaultRes = await supertest(app).get("/api/concierge/intro-steps");
+    const defaultRes = await supertest(app).get("/api/admin/concierge-steps");
     expect(defaultRes.status).toBe(200);
     expect(defaultRes.body[0].title).toBe("Order assistance");
 
     await supertest(app).put("/api/admin/concierge-steps").set("Authorization", "Bearer test").send(tenantOneSteps);
-    const savedRes = await supertest(app).get("/api/concierge/intro-steps");
+    const savedRes = await supertest(app).get("/api/admin/concierge-steps");
     expect(savedRes.body).toEqual(tenantOneSteps);
+    mockActor = { id: 4, role: "user", email: "u@x", tenantId: 1 };
+    const legacy = await supertest(app).get("/api/concierge/intro-steps");
+    expect(legacy.status).toBe(200);
+    expect(legacy.body).toEqual([]);
   });
 });
 
