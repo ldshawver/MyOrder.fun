@@ -620,18 +620,29 @@ export function assertProductionConfig(config, expected) {
   if (!["0", "1"].includes(api.ORDER_NOTIFICATION_WORKER_ENABLED))
     throw new Error("Production order notification worker setting is invalid");
   if (api.ORDER_NOTIFICATION_WORKER_ENABLED === "1") {
-    if (!/^\d+$/.test(String(api.TUYA_TENANT_ID ?? "")) || Number(api.TUYA_TENANT_ID) <= 0)
-      throw new Error("Production order light tenant is invalid");
-    for (const name of ["TUYA_CLIENT_ID", "TUYA_CLIENT_SECRET", "TUYA_API_BASE_URL", "TUYA_DEVICE_ID"]) {
-      if (typeof api[name] !== "string" || api[name].trim() === "")
-        throw new Error(`Required production order light setting is missing: ${name}`);
+    const lightKeys = ["TUYA_TENANT_ID", "TUYA_CLIENT_ID", "TUYA_CLIENT_SECRET", "TUYA_API_BASE_URL", "TUYA_DEVICE_ID"];
+    const hasLight = lightKeys.some(name => typeof api[name] === "string" && api[name].trim() !== "");
+    const hasPush = api.PUSH_ENABLED === "true";
+    const hasSms = api.SMS_ENABLED === "true";
+    if (!hasLight && !hasPush && !hasSms) throw new Error("Production order notification worker needs at least one configured channel");
+    if (hasPush && (!api.VAPID_PUBLIC_KEY || !api.VAPID_PRIVATE_KEY))
+      throw new Error("Production CSR push configuration is incomplete");
+    if (hasSms && (!api.TWILIO_ACCOUNT_SID || !api.TWILIO_AUTH_TOKEN || !api.TWILIO_PHONE_NUMBER))
+      throw new Error("Production CSR SMS configuration is incomplete");
+    if (hasLight) {
+      if (!/^\d+$/.test(String(api.TUYA_TENANT_ID ?? "")) || Number(api.TUYA_TENANT_ID) <= 0)
+        throw new Error("Production order light tenant is invalid");
+      for (const name of lightKeys.slice(1)) {
+        if (typeof api[name] !== "string" || api[name].trim() === "")
+          throw new Error(`Required production order light setting is missing: ${name}`);
+      }
+      let tuyaUrl;
+      try { tuyaUrl = new URL(api.TUYA_API_BASE_URL); }
+      catch { throw new Error("Production order light API URL is invalid"); }
+      if (tuyaUrl.protocol !== "https:" || tuyaUrl.pathname !== "/" || tuyaUrl.search || tuyaUrl.hash ||
+          !["openapi.tuyaus.com", "openapi.tuyaeu.com", "openapi.tuyain.com", "openapi.tuyacn.com", "openapi-ueaz.tuyaus.com", "openapi-weaz.tuyaeu.com"].includes(tuyaUrl.hostname))
+        throw new Error("Production order light API URL is not approved");
     }
-    let tuyaUrl;
-    try { tuyaUrl = new URL(api.TUYA_API_BASE_URL); }
-    catch { throw new Error("Production order light API URL is invalid"); }
-    if (tuyaUrl.protocol !== "https:" || tuyaUrl.pathname !== "/" || tuyaUrl.search || tuyaUrl.hash ||
-        !["openapi.tuyaus.com", "openapi.tuyaeu.com", "openapi.tuyain.com", "openapi.tuyacn.com", "openapi-ueaz.tuyaus.com", "openapi-weaz.tuyaeu.com"].includes(tuyaUrl.hostname))
-      throw new Error("Production order light API URL is not approved");
   }
   if (
     typeof db.POSTGRES_PASSWORD !== "string" ||
