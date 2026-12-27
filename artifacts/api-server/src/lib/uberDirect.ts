@@ -1,3 +1,4 @@
+import { deliveryContactPhone } from "./deliveryContactPhone";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { logger } from "./logger";
 
@@ -227,9 +228,18 @@ function validateUberAddress(value: UberAddress): UberAddress {
   return { street_address: street, city, state, zip_code: zip, country };
 }
 
-export function normalizeUberPhone(value: string): string {
-  const normalized = value.trim().replace(/[\s().-]/g, "");
-  if (!/^\+[1-9]\d{7,14}$/.test(normalized)) throw new UberDirectConfigError("Uber Direct requires a valid saved contact phone number.");
+export class UberPhoneValidationError extends UberDirectConfigError {
+  constructor(public readonly field: "pickup" | "dropoff") {
+    super(field === "dropoff"
+      ? "Enter a valid delivery contact phone number (10 US digits or +country code)."
+      : "The store's Uber Courier pickup contact phone is missing or invalid. Please contact the store.");
+    this.name = "UberPhoneValidationError";
+  }
+}
+
+export function normalizeUberPhone(value: unknown, field: "pickup" | "dropoff" = "dropoff", country = "US"): string {
+  const normalized = deliveryContactPhone(value, country);
+  if (!normalized) throw new UberPhoneValidationError(field);
   return normalized;
 }
 
@@ -258,17 +268,19 @@ export function buildUberQuotePayload(input: {
   const externalStoreId = input.externalStoreId.trim();
 // eslint-disable-next-line no-control-regex -- reject ASCII control bytes in the saved provider identifier
   if (!externalStoreId || externalStoreId.length > 200 || /[\u0000-\u001f\u007f]/.test(externalStoreId)) throw new UberDirectConfigError("Uber Direct external store ID is invalid.");
+  const pickupAddress = normalizeUberAddress(input.pickupAddress);
+  const dropoffAddress = normalizeUberAddress(input.dropoffAddress);
   return {
-    pickup_address: formatUberAddress(normalizeUberAddress(input.pickupAddress)),
-    dropoff_address: formatUberAddress(normalizeUberAddress(input.dropoffAddress)),
+    pickup_address: formatUberAddress(pickupAddress),
+    dropoff_address: formatUberAddress(dropoffAddress),
     pickup_latitude: input.pickupLatitude,
     pickup_longitude: input.pickupLongitude,
     pickup_ready_dt: input.pickupReadyAt.toISOString(),
     pickup_deadline_dt: input.pickupDeadlineAt.toISOString(),
     dropoff_ready_dt: input.dropoffReadyAt.toISOString(),
     dropoff_deadline_dt: input.dropoffDeadlineAt.toISOString(),
-    pickup_phone_number: normalizeUberPhone(input.pickupPhoneNumber),
-    dropoff_phone_number: normalizeUberPhone(input.dropoffPhoneNumber),
+    pickup_phone_number: normalizeUberPhone(input.pickupPhoneNumber, "pickup", pickupAddress.country),
+    dropoff_phone_number: normalizeUberPhone(input.dropoffPhoneNumber, "dropoff", dropoffAddress.country),
     manifest_total_value: input.manifestTotalValue,
     external_store_id: externalStoreId,
   };
@@ -330,8 +342,8 @@ export async function createUberDeliveryQuote(input: {
   manifestTotalValue: number;
   externalStoreId: string;
 }, config: UberDirectRuntimeConfig): Promise<UberDeliveryQuote> {
-  const token = await getUberAccessToken(config);
   const payload = buildUberQuotePayload(input);
+  const token = await getUberAccessToken(config);
 
   let res: Response;
   try { res = await fetch(`${UBER_API_BASE_URL}/v1/customers/${encodeURIComponent(config.customerId)}/delivery_quotes`, { method: "POST", headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${token}` }, body: JSON.stringify(payload), signal: AbortSignal.timeout(15_000) }); }
@@ -412,19 +424,19 @@ export async function createUberDelivery(input: {
   manifestItems: UberManifestItem[];
   pickupAction?: "default" | "pick_pack_pay";
 }, config: UberDirectRuntimeConfig): Promise<UberDelivery> {
-  const token = await getUberAccessToken(config);
   const payload = {
     quote_id: input.quoteId,
     external_id: input.externalOrderReference,
     pickup_name: input.pickupName,
     pickup_address: JSON.stringify(input.pickupAddress),
-    pickup_phone_number: input.pickupPhoneNumber,
+    pickup_phone_number: normalizeUberPhone(input.pickupPhoneNumber, "pickup", input.pickupAddress.country),
     dropoff_name: input.dropoffName,
     dropoff_address: JSON.stringify(input.dropoffAddress),
-    dropoff_phone_number: input.dropoffPhoneNumber,
+    dropoff_phone_number: normalizeUberPhone(input.dropoffPhoneNumber, "dropoff", input.dropoffAddress.country),
     manifest_items: input.manifestItems,
     pickup_action: input.pickupAction ?? getUberPickupAction(),
   };
+  const token = await getUberAccessToken(config);
   let res: Response;
   try { res = await fetch(`${UBER_API_BASE_URL}/v1/customers/${encodeURIComponent(config.customerId)}/deliveries`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, "Idempotency-Key": input.externalOrderReference }, body: JSON.stringify(payload), signal: AbortSignal.timeout(20_000) }); }
   catch { throw new UberDirectApiError(502, "Uber Direct delivery service is unavailable.", "delivery_unavailable"); }

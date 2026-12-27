@@ -118,6 +118,8 @@ import {
   getUberPickupAction,
   normalizeUberAddress,
   UberAddressValidationError,
+  UberPhoneValidationError,
+  normalizeUberPhone,
   UberDirectApiError,
   UberDirectConfigError,
   type UberAddress,
@@ -1219,9 +1221,11 @@ router.post("/orders/delivery-quote", async (req, res): Promise<void> => {
   }
 
   try {
+    const normalizedPickup = normalizeUberAddress(quoteSettings.pickupAddress);
+    const pickupPhone = normalizeUberPhone(quoteSettings.pickupContact.phone, "pickup", normalizedPickup.country);
+    const customerPhone = normalizeUberPhone(actor.contactPhone, "dropoff", normalizedDropoff.country);
     const manifestItems = buildUberManifestItems(normalizedLines);
     const manifestTotalValue = uberManifestTotalValue(normalizedLines);
-    const normalizedPickup = normalizeUberAddress(quoteSettings.pickupAddress);
     const pickupLocation = await resolvePickupLocation(tenantId, quoteSettings.pickupLocationId);
     const schedule = await loadPickupSchedule(tenantId, quoteSettings.pickupLocationId);
     const selection = validatePickupSelection(schedule, body.data.pickupAt);
@@ -1240,8 +1244,8 @@ router.post("/orders/delivery-quote", async (req, res): Promise<void> => {
       pickupDeadlineAt,
       dropoffReadyAt,
       dropoffDeadlineAt,
-      pickupPhoneNumber: quoteSettings.pickupContact.phone,
-      dropoffPhoneNumber: actor.contactPhone ?? "",
+      pickupPhoneNumber: pickupPhone,
+      dropoffPhoneNumber: customerPhone,
       manifestTotalValue,
       externalStoreId: quoteSettings.externalStoreId,
     }, uberConfig);
@@ -1304,6 +1308,10 @@ router.post("/orders/delivery-quote", async (req, res): Promise<void> => {
     if (pickupCode) {
       const message = pickupSelectionErrorMessage(pickupCode);
       res.status(pickupCode === "PICKUP_LOCATION_UNAVAILABLE" ? 404 : 422).json({ error: pickupCode, ...(message ? { message } : {}) });
+      return;
+    }
+    if (err instanceof UberPhoneValidationError) {
+      res.status(err.field === "dropoff" ? 422 : 503).json({ error: err.field === "dropoff" ? "DELIVERY_CONTACT_PHONE_INVALID" : "DELIVERY_PICKUP_PHONE_INVALID", message: err.message });
       return;
     }
     if (err instanceof UberDirectConfigError) {

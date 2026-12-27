@@ -111,8 +111,9 @@ vi.mock("../../payments/customerCredit", () => ({
 }));
 const uberQuoteCalls: Array<Record<string, unknown>> = [];
 let mockUberQuoteSettingsComplete = true;
-vi.mock("../../lib/uberDirect", () => {
-  class UberDirectConfigError extends Error {}
+let mockPickupPhone = "+15555550101";
+vi.mock("../../lib/uberDirect", async () => {
+  const { UberDirectConfigError, UberPhoneValidationError, normalizeUberPhone } = await vi.importActual<typeof import("../../lib/uberDirect")>("../../lib/uberDirect");
   class UberAddressValidationError extends UberDirectConfigError {}
   class UberDirectApiError extends Error { status = 422; }
   return {
@@ -131,13 +132,15 @@ vi.mock("../../lib/uberDirect", () => {
     },
     formatUberAddress: () => "500 Test Street, Test City, CA 94105, US",
     UberDirectConfigError,
+    UberPhoneValidationError,
+    normalizeUberPhone,
     UberAddressValidationError,
     UberDirectApiError,
   };
 });
 vi.mock("../../lib/uberDirectConfig", () => ({
   getUberDirectRuntimeConfig: async () => ({ tenantId: 1, environment: "sandbox", customerId: "customer-test", clientId: "client-test", clientSecret: "test-only" }),
-  getUberDirectQuoteSettings: async () => mockUberQuoteSettingsComplete ? ({ pickupLocationId: 50, pickupAddress: { street_address: ["123 Synthetic Pickup St"], city: "Test City", state: "CA", zip_code: "94105", country: "US" }, pickupLatitude: 34.000001, pickupLongitude: -118.000001, externalStoreId: "synthetic-store-fixture", pickupWindowMinutes: 20, dropoffWindowMinutes: 60, pickupContact: { name: "Synthetic Store", phone: "+15555550101" } }) : null,
+  getUberDirectQuoteSettings: async () => mockUberQuoteSettingsComplete ? ({ pickupLocationId: 50, pickupAddress: { street_address: ["123 Synthetic Pickup St"], city: "Test City", state: "CA", zip_code: "94105", country: "US" }, pickupLatitude: 34.000001, pickupLongitude: -118.000001, externalStoreId: "synthetic-store-fixture", pickupWindowMinutes: 20, dropoffWindowMinutes: 60, pickupContact: { name: "Synthetic Store", phone: mockPickupPhone } }) : null,
   getUberDirectPickupContact: async () => null,
   isUberDirectDispatchEnabledForTenant: async () => false,
   verifyUberWebhookSignatureForAnyTenant: async () => false,
@@ -573,6 +576,7 @@ beforeEach(() => {
   reservationMocks.reserve.mockClear();
   uberQuoteCalls.length = 0;
   mockUberQuoteSettingsComplete = true;
+  mockPickupPhone = "+15555550101";
   _resetBus();
 });
 
@@ -882,6 +886,33 @@ describe("checkout conversion enforcement on order/provider API routes", () => {
     const payloadText = JSON.stringify(uberQuoteCalls[0]);
     expect(payloadText).not.toContain("Test LC");
     expect(payloadText).not.toContain("LC-TEST");
+  });
+
+  it.each([
+    ["(916) 555-0123", "916.555.0124", 200, undefined],
+    ["", "916.555.0124", 422, "DELIVERY_CONTACT_PHONE_INVALID"],
+    ["416-555-0123 ext 7", "916.555.0124", 422, "DELIVERY_CONTACT_PHONE_INVALID"],
+    ["(916) 555-0123", "", 503, "DELIVERY_PICKUP_PHONE_INVALID"],
+  ] as const)("POST delivery quote validates both saved contacts: %s %s", async (customerPhone, pickupPhone, status, code) => {
+    mockActor = { ...dbState.users[0]!, contactPhone: customerPhone };
+    mockPickupPhone = pickupPhone;
+    const items = [{ catalogItemId: 1, quantity: 1 }];
+    const confirmation = { acceptedAllSalesFinal: true as const, confirmedAt: new Date().toISOString(), legalDisclaimerText: "All sales are final." };
+    const preview = await supertest(buildApp()).post("/api/orders/preview-conversion").send({ items, confirmation });
+    const result = await supertest(buildApp()).post("/api/orders/delivery-quote").send({
+      items, dropoffAddress: "456 Synthetic Dropoff St, Test City, CA",
+      checkoutConversionToken: preview.body.checkoutConversionToken,
+      checkoutConversionSnapshot: preview.body, checkoutConfirmation: confirmation, pickupLocationId: 50,
+    });
+    expect(result.status).toBe(status);
+    if (status === 200) {
+      expect(uberQuoteCalls).toHaveLength(1);
+      expect(uberQuoteCalls[0]).toMatchObject({ pickupPhoneNumber: "+19165550124", dropoffPhoneNumber: "+19165550123" });
+    } else {
+      expect(result.body.error).toBe(code);
+      expect(uberQuoteCalls).toHaveLength(0);
+      expect(JSON.stringify(result.body)).not.toContain("916.555.0124");
+    }
   });
 
   it("POST /api/orders/delivery-quote returns a customer-correctable 422 before calling Uber", async () => {
