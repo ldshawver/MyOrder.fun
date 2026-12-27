@@ -33,6 +33,7 @@ import {
   integratedMigrationSchemaSql,
   integratedMigrationPlan,
   integratedRollbackDisposition,
+  assertNoMigrationPrivateAdminRelease,noMigrationPrivateRollbackDisposition,assertActivePrivateRuntimeContinuity,
   assertZappyAiExplicitlyDisabled,
   APPROVED_ZAPPY_AI_MODE,
   ZAPPY_PRIVATE_BASE, ZAPPY_PRIVATE_MODEL, ZAPPY_CA_HOST, ZAPPY_CA_CONTAINER,
@@ -1270,11 +1271,11 @@ test("missing production authorization is rejected by the executable entrypoint"
 });
 
 test("production rollback baseline matches the verified current production images", () => {
-  assert.equal(PRODUCTION_BASELINE.apiImage, "sha256:872723ffc27bdf2f0fa7bdda6e9a80210f4ff15008c716fda4f40e1a25a88a4f");
-  assert.equal(PRODUCTION_BASELINE.apiRevision, "f2795d165abab2758c12b43fa72b6ba14289d2e8");
+  assert.equal(PRODUCTION_BASELINE.apiImage, "sha256:b0621b4aa39718b30a57aae5da655a505157ec1956978b310f3436a8ecadd7b9");
+  assert.equal(PRODUCTION_BASELINE.apiRevision, "c9559f963e4560cea309dbbfbd8acd8020f5fcc3");
   assert.equal(PRODUCTION_BASELINE.apiReference, `ghcr.io/ldshawver/myorder-api@${PRODUCTION_BASELINE.apiImage}`);
   assert.equal(PRODUCTION_BASELINE.apiProvenance, "runtime-identity-verified");
-  assert.equal(PRODUCTION_BASELINE.platformImage, "sha256:2e23cac468cf2d118c205fd885a235edb5f2339cdf1fcfb660a3f64579c5c1ba");
+  assert.equal(PRODUCTION_BASELINE.platformImage, "sha256:85717a7bdf40a11dcc15da6be55b1656a84720ebce501989209db49f36e664d1");
   assert.equal(PRODUCTION_BASELINE.platformRevision, PRODUCTION_BASELINE.apiRevision);
   assert.equal(PRODUCTION_BASELINE.platformReference, `ghcr.io/ldshawver/myorder-platform@${PRODUCTION_BASELINE.platformImage}`);
   assert.equal(PRODUCTION_BASELINE.platformProvenance, "runtime-identity-verified");
@@ -1294,20 +1295,20 @@ test("production rollback baseline matches the verified current production image
   assert.equal(PRESERVED_SNAPSHOT.rehearsalWorkflowRun, "39771000177");
   assert.deepEqual(Object.keys(APPROVED_RELEASE.manifests).sort(), ["api", "migrate", "platform"]);
   assert.deepEqual(Object.keys(APPROVED_RELEASE.configs).sort(), ["api", "migrate", "platform"]);
-  assert.equal(APPROVED_RELEASE.sha, "c9559f963e4560cea309dbbfbd8acd8020f5fcc3");
-  assert.equal(APPROVED_RELEASE.tree, "24c4d436f4c9cf79b7b1a0075188e069964f966e");
-  assert.equal(APPROVED_RELEASE.manifests.api, "sha256:b0621b4aa39718b30a57aae5da655a505157ec1956978b310f3436a8ecadd7b9");
-  assert.equal(APPROVED_RELEASE.manifests.migrate, "sha256:0c012f19eb579aaaed422a0aca1b5bff1c7af89b25720ba71ad107830bfa7997");
-  assert.equal(APPROVED_RELEASE.manifests.platform, "sha256:85717a7bdf40a11dcc15da6be55b1656a84720ebce501989209db49f36e664d1");
-  assert.equal(APPROVED_RELEASE.configs.api, "sha256:aec78b51e5b98eeaee3714e36f4111e2b1aec8e5c1e8a268b68e14beee18dac5");
-  assert.equal(APPROVED_RELEASE.configs.migrate, "sha256:9692c8ef9f3572db6e0a425f22f44928de15ef33f0b3748863797625c45604b2");
-  assert.equal(APPROVED_RELEASE.configs.platform, "sha256:abe65b45182204496c5ed8254fdd1beefc54de80b0ad2b833fdd821ce0d43754");
+  assert.equal(APPROVED_RELEASE.sha, "a90ad4663f03cb395f98761d114912775caaa6ed");
+  assert.equal(APPROVED_RELEASE.tree, "6042f79e5e7f884c14f010e5257f9b1af272406e");
+  assert.equal(APPROVED_RELEASE.manifests.api, "sha256:8b33c4ff1783f3864ca9f3144503a909583c81561828195e804999fcba6808b7");
+  assert.equal(APPROVED_RELEASE.manifests.migrate, "sha256:28bcc953c42e85b036318bd3bdaefa19a612681637a77b602c740c547ca3aa8e");
+  assert.equal(APPROVED_RELEASE.manifests.platform, "sha256:a1cc8ffc624871d0f2656d982f5f975d0239bde2ee47cdfdf2db78046ce5f101");
+  assert.equal(APPROVED_RELEASE.configs.api, "sha256:9524478150ff6f29ef9d630153471bdc7161d18e6272ccaf33d4bf13b4e2219a");
+  assert.equal(APPROVED_RELEASE.configs.migrate, "sha256:3578d83de0030b56a1de4bb23c1a1ce704ac774e1fb4314d28b71b9066d47722");
+  assert.equal(APPROVED_RELEASE.configs.platform, "sha256:913c41415726b405defc40fd6b6454d451b832b3dd4a092a120bbcb914026421");
   assert.equal(APPROVED_RELEASE.revisions.api, APPROVED_RELEASE.sha);
   assert.equal(APPROVED_RELEASE.revisions.platform, APPROVED_RELEASE.sha);
   assert.equal(APPROVED_RELEASE.revisions.migrate, APPROVED_RELEASE.sha);
-  assert.equal(APPROVED_RELEASE.references.api, "ghcr.io/ldshawver/myorder-api@sha256:b0621b4aa39718b30a57aae5da655a505157ec1956978b310f3436a8ecadd7b9");
-  assert.equal(APPROVED_RELEASE.references.migrate, "ghcr.io/ldshawver/myorder-migrate@sha256:0c012f19eb579aaaed422a0aca1b5bff1c7af89b25720ba71ad107830bfa7997");
-  assert.equal(APPROVED_RELEASE.references.platform, "ghcr.io/ldshawver/myorder-platform@sha256:85717a7bdf40a11dcc15da6be55b1656a84720ebce501989209db49f36e664d1");
+  assert.equal(APPROVED_RELEASE.references.api, "ghcr.io/ldshawver/myorder-api@sha256:8b33c4ff1783f3864ca9f3144503a909583c81561828195e804999fcba6808b7");
+  assert.equal(APPROVED_RELEASE.references.migrate, "ghcr.io/ldshawver/myorder-migrate@sha256:28bcc953c42e85b036318bd3bdaefa19a612681637a77b602c740c547ca3aa8e");
+  assert.equal(APPROVED_RELEASE.references.platform, "ghcr.io/ldshawver/myorder-platform@sha256:a1cc8ffc624871d0f2656d982f5f975d0239bde2ee47cdfdf2db78046ce5f101");
   assert.deepEqual(EXPECTED_PRODUCTION_MIGRATIONS, [
     "0084_durable_checkout_quotes",
     "0085_order_fulfillment_groups",
@@ -1761,8 +1762,8 @@ test("production SSH uses an ephemeral Tailscale route and pinned SSH host ident
   );
   assert.match(workflow, /RELEASE_TREE: \$\{\{ inputs\.release_tree \}\}/);
   const globalEnv = workflow.match(/^env:\n((?:[ \t]+.*\n|\n)*)/m)?.[1] ?? "";
-  assert.equal(APPROVED_RELEASE.sha, "c9559f963e4560cea309dbbfbd8acd8020f5fcc3");
-  assert.equal(APPROVED_RELEASE.tree, "24c4d436f4c9cf79b7b1a0075188e069964f966e");
+  assert.equal(APPROVED_RELEASE.sha, "a90ad4663f03cb395f98761d114912775caaa6ed");
+  assert.equal(APPROVED_RELEASE.tree, "6042f79e5e7f884c14f010e5257f9b1af272406e");
   for (const [key, value] of [["SHA", APPROVED_RELEASE.sha], ["TREE", APPROVED_RELEASE.tree]]) {
     const pin = `PINNED_RELEASE_${key}`;
     assert.deepEqual(globalEnv.match(new RegExp(`^  ${pin}: ([a-f0-9]{40})$`, "gm")), [`  ${pin}: ${value}`]);
@@ -2160,4 +2161,29 @@ test("private CA pin probes require a fresh TLS handshake for both anonymous and
     assert.equal(url,ZAPPY_PRIVATE_BASE+"/models");assert.equal(opts.agent,false);
     assert.equal(opts.rejectUnauthorized,true);assert.equal(opts.ca,ca);
   }
+});
+
+
+test("admin private release only allows complete existing migration 76 without new migration",()=>{
+  assert.equal(assertNoMigrationPrivateAdminRelease({rows:76,state:"applied"}),true);
+  for(const boundary of [{rows:74,state:"pending"},{rows:75,state:"pending"},{rows:76,state:"pending"},{rows:77,state:"applied"},undefined])
+    assert.throws(()=>assertNoMigrationPrivateAdminRelease(boundary),/already-applied 76-row lineage; no migrations permitted/);
+  const base={apiStopAttempted:true,migrationStarted:false,replacementStarted:false,migrationBoundaryRows:76,priorIsBaseline:true,priorIsApproved:false};
+  assert.equal(noMigrationPrivateRollbackDisposition(base),"restore-original-baseline");
+  assert.equal(noMigrationPrivateRollbackDisposition({...base,priorIsBaseline:false,priorIsApproved:true}),"restore-exact-approved");
+  for(const update of [{migrationBoundaryRows:74},{migrationBoundaryRows:75},{migrationStarted:true},{replacementStarted:true},{priorIsBaseline:false}])
+    assert.equal(noMigrationPrivateRollbackDisposition({...base,...update}),"forward-only");
+});
+
+test("admin cleanup preserves active private AI identity, CA mount and both CSR channels",()=>{
+  const keys=createECDH("prime256v1");keys.generateKeys();
+  const env={...privateZappyConfig().services.api.environment,...syntheticSmsConfig,PUSH_ENABLED:"true",
+    VAPID_PUBLIC_KEY:keys.getPublicKey().toString("base64url"),
+    VAPID_PRIVATE_KEY:Buffer.from(keys.getPrivateKey().toString("hex").padStart(64,"0"),"hex").toString("base64url"),
+    VAPID_SUBJECT:"mailto:support@myorder.fun"};
+  const mounts=[{Type:"bind",Source:ZAPPY_CA_HOST,Destination:ZAPPY_CA_CONTAINER,RW:false}];
+  assert.equal(assertActivePrivateRuntimeContinuity(env,{...env},mounts),true);
+  assert.throws(()=>assertActivePrivateRuntimeContinuity(env,{...env,ZAPPY_AI_API_KEY:"different-synthetic-token"},mounts),/configuration changed/);
+  assert.throws(()=>assertActivePrivateRuntimeContinuity(env,env,[{...mounts[0],RW:true}]),/CA mount mismatch/);
+  assert.throws(()=>assertActivePrivateRuntimeContinuity(env,{...env,SMS_ENABLED:"false"},mounts),/requires active CSR/);
 });

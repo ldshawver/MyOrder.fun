@@ -30,43 +30,43 @@ export const FROZEN_RELEASE = Object.freeze({
   tree: "62b17c618a039694e9208f32b0c5ec61f733d644",
 });
 export const APPROVED_RELEASE = Object.freeze({
-  sha: "c9559f963e4560cea309dbbfbd8acd8020f5fcc3",
-  tree: "24c4d436f4c9cf79b7b1a0075188e069964f966e",
+  sha: "a90ad4663f03cb395f98761d114912775caaa6ed",
+  tree: "6042f79e5e7f884c14f010e5257f9b1af272406e",
   // Production's containerd-backed Docker image store reports the immutable
   // manifest digest as image.Id. Keep registry manifests and their referenced
   // image-config digests separate so neither identity can stand in for the other.
   manifests: Object.freeze({
-    api: "sha256:b0621b4aa39718b30a57aae5da655a505157ec1956978b310f3436a8ecadd7b9",
-    platform: "sha256:85717a7bdf40a11dcc15da6be55b1656a84720ebce501989209db49f36e664d1",
-    migrate: "sha256:0c012f19eb579aaaed422a0aca1b5bff1c7af89b25720ba71ad107830bfa7997",
+    api: "sha256:8b33c4ff1783f3864ca9f3144503a909583c81561828195e804999fcba6808b7",
+    platform: "sha256:a1cc8ffc624871d0f2656d982f5f975d0239bde2ee47cdfdf2db78046ce5f101",
+    migrate: "sha256:28bcc953c42e85b036318bd3bdaefa19a612681637a77b602c740c547ca3aa8e",
   }),
   configs: Object.freeze({
-    api: "sha256:aec78b51e5b98eeaee3714e36f4111e2b1aec8e5c1e8a268b68e14beee18dac5",
-    platform: "sha256:abe65b45182204496c5ed8254fdd1beefc54de80b0ad2b833fdd821ce0d43754",
-    migrate: "sha256:9692c8ef9f3572db6e0a425f22f44928de15ef33f0b3748863797625c45604b2",
+    api: "sha256:9524478150ff6f29ef9d630153471bdc7161d18e6272ccaf33d4bf13b4e2219a",
+    platform: "sha256:913c41415726b405defc40fd6b6454d451b832b3dd4a092a120bbcb914026421",
+    migrate: "sha256:3578d83de0030b56a1de4bb23c1a1ce704ac774e1fb4314d28b71b9066d47722",
   }),
   revisions: Object.freeze({
-    api: "c9559f963e4560cea309dbbfbd8acd8020f5fcc3",
-    platform: "c9559f963e4560cea309dbbfbd8acd8020f5fcc3",
-    migrate: "c9559f963e4560cea309dbbfbd8acd8020f5fcc3",
+    api: "a90ad4663f03cb395f98761d114912775caaa6ed",
+    platform: "a90ad4663f03cb395f98761d114912775caaa6ed",
+    migrate: "a90ad4663f03cb395f98761d114912775caaa6ed",
   }),
   references: Object.freeze({
-    api: "ghcr.io/ldshawver/myorder-api@sha256:b0621b4aa39718b30a57aae5da655a505157ec1956978b310f3436a8ecadd7b9",
-    platform: "ghcr.io/ldshawver/myorder-platform@sha256:85717a7bdf40a11dcc15da6be55b1656a84720ebce501989209db49f36e664d1",
-    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:0c012f19eb579aaaed422a0aca1b5bff1c7af89b25720ba71ad107830bfa7997",
+    api: "ghcr.io/ldshawver/myorder-api@sha256:8b33c4ff1783f3864ca9f3144503a909583c81561828195e804999fcba6808b7",
+    platform: "ghcr.io/ldshawver/myorder-platform@sha256:a1cc8ffc624871d0f2656d982f5f975d0239bde2ee47cdfdf2db78046ce5f101",
+    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:28bcc953c42e85b036318bd3bdaefa19a612681637a77b602c740c547ca3aa8e",
   }),
 });
 // Candidate is pinned separately; this alternate controller is for FAQ/report-only
 // application code, with no reviewed-v1 payment writer.
 export const APPROVED_REVIEWED_CHECKOUT_WRITER=false;
-const FAQ_ONLY_CANDIDATE_SHA="c9559f963e4560cea309dbbfbd8acd8020f5fcc3";
-const FAQ_ONLY_CANDIDATE_TREE="24c4d436f4c9cf79b7b1a0075188e069964f966e";
+const FAQ_ONLY_CANDIDATE_SHA="a90ad4663f03cb395f98761d114912775caaa6ed";
+const FAQ_ONLY_CANDIDATE_TREE="6042f79e5e7f884c14f010e5257f9b1af272406e";
 const APPROVED_PREDECESSOR = Object.freeze({
-  // Last successful guarded production deployment (run 52154937062).
+  // Last successful guarded production deployment (run 52171450483).
   // Preflight rechecks the actual runtime. This rollback target is application-only.
-  sha: "f2795d165abab2758c12b43fa72b6ba14289d2e8",
-  api: "sha256:872723ffc27bdf2f0fa7bdda6e9a80210f4ff15008c716fda4f40e1a25a88a4f",
-  platform: "sha256:2e23cac468cf2d118c205fd885a235edb5f2339cdf1fcfb660a3f64579c5c1ba",
+  sha: "c9559f963e4560cea309dbbfbd8acd8020f5fcc3",
+  api: "sha256:b0621b4aa39718b30a57aae5da655a505157ec1956978b310f3436a8ecadd7b9",
+  platform: "sha256:85717a7bdf40a11dcc15da6be55b1656a84720ebce501989209db49f36e664d1",
 });
 export const PRODUCTION_BASELINE = Object.freeze({
   // Verified from the live Compose containers before preparing this release.
@@ -1612,22 +1612,22 @@ export function assertPaymentReleaseNotificationContinuity(runtime, candidate) {
   return true;
 }
 
+export function assertActivePrivateRuntimeContinuity(runtime, candidate, mounts) {
+  assertZappyPrivateEnvironment(runtime);
+  assertZappyPrivateEnvironment(candidate);
+  const caMounts=(mounts??[]).filter(mount=>mount.Destination===ZAPPY_CA_CONTAINER);
+  if (caMounts.length!==1 || caMounts[0].Type!=="bind" || caMounts[0].Source!==ZAPPY_CA_HOST || caMounts[0].RW!==false)
+    throw new Error("Existing active private Zappy runtime CA mount mismatch");
+  for (const name of ["ZAPPY_AI_BASE_URL","ZAPPY_AI_MODEL","ZAPPY_AI_API_KEY","NODE_EXTRA_CA_CERTS"])
+    if(runtime[name]!==candidate[name])throw new Error("Existing active private Zappy runtime configuration changed");
+  return assertPaymentReleaseNotificationContinuity(runtime,candidate);
+}
+
 function assertLiveApiNotificationRollback(compose, container) {
-  const env = Object.fromEntries((container.Config?.Env ?? []).map(item => {
-    const pos = item.indexOf("=");
-    return [item.slice(0,pos),item.slice(pos+1)];
+  const env=Object.fromEntries((container.Config?.Env??[]).map(item=>{
+    const pos=item.indexOf("=");return [item.slice(0,pos),item.slice(pos+1)];
   }));
-  const approved=container.Image===APPROVED_RELEASE.manifests.api && container.Config?.Image===approvedImageReference("api") &&
-    container.Config?.Labels?.["org.opencontainers.image.revision"]===APPROVED_RELEASE.revisions.api;
-  if (approved) {
-    assertZappyPrivateEnvironment(env);
-    const mounts=(container.Mounts??[]).filter(mount=>mount.Destination===ZAPPY_CA_CONTAINER);
-    if (mounts.length!==1 || mounts[0].Type!=="bind" || mounts[0].Source!==ZAPPY_CA_HOST || mounts[0].RW!==false)
-      throw new Error("Approved private Zappy runtime CA mount mismatch");
-    for(const name of ["ZAPPY_AI_BASE_URL","ZAPPY_AI_MODEL","ZAPPY_AI_API_KEY","NODE_EXTRA_CA_CERTS"])
-      if(env[name]!==compose.config.services.api.environment[name])throw new Error("Approved private Zappy runtime configuration changed");
-  } else assertZappyAiExplicitlyDisabled(env);
-  assertPaymentReleaseNotificationContinuity(env, compose.config.services.api.environment);
+  return assertActivePrivateRuntimeContinuity(env,compose.config.services.api.environment,container.Mounts);
 }
 
 export const DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256 = "172ca865c0eb6fba2bbc01f74e0f07d42a87db9dde6db3bb87f8088466c25927";
@@ -1646,6 +1646,19 @@ export function integratedRollbackDisposition({apiStopAttempted,migrationStarted
   if (!mayRestoreRollbackApi({apiStopAttempted,migrationStarted,replacementStarted})) return "forward-only";
   if (priorIsBaseline===true && !priorIsApproved && migrationBoundaryRows===74) return "restore-original-baseline";
   if (priorIsApproved===true && !priorIsBaseline && migrationBoundaryRows===76) return "restore-exact-approved";
+  return "forward-only";
+}
+
+export function assertNoMigrationPrivateAdminRelease(boundary) {
+  if (boundary?.rows!==76 || boundary?.state!=="applied")
+    throw new Error("Private admin release requires exact already-applied 76-row lineage; no migrations permitted");
+  return true;
+}
+
+export function noMigrationPrivateRollbackDisposition({apiStopAttempted,migrationStarted,replacementStarted,migrationBoundaryRows,priorIsBaseline,priorIsApproved}) {
+  if (!mayRestoreRollbackApi({apiStopAttempted,migrationStarted,replacementStarted}) || migrationBoundaryRows!==76) return "forward-only";
+  if(priorIsBaseline===true && !priorIsApproved)return "restore-original-baseline";
+  if(priorIsApproved===true && !priorIsBaseline)return "restore-exact-approved";
   return "forward-only";
 }
 
@@ -3216,6 +3229,7 @@ async function main() {
       verifyMigrationSourceChecksums(compose.releaseRoot);
       if (APPROVED_REVIEWED_CHECKOUT_WRITER) loadDigitalCheckoutDowngradeGuard(compose.releaseRoot);
       const boundary=validatePendingLineage(compose);
+      assertNoMigrationPrivateAdminRelease(boundary);
       migrationState=boundary.state; migrationBoundaryRows=boundary.rows;
       const runtimeAlreadyAdvanced = ["api", "platform"].some((service) => {
         const current = containerBaseline.get(service);
@@ -3227,9 +3241,7 @@ async function main() {
       });
       if (runtimeAlreadyAdvanced && migrationState !== "applied")
         throw new Error("Approved runtime image cannot be resumed before the exact 76-row migration lineage is applied");
-      const apiAlreadyAdvanced=containerBaseline.get("api")?.revision===APPROVED_RELEASE.revisions.api && containerBaseline.get("api")?.imageId===APPROVED_RELEASE.manifests.api;
-      if (migrationBoundaryRows>74 && containerBaseline.get("api")?.running && !apiAlreadyAdvanced)
-        throw new Error("Old API must not be running on newly migrated integrated schema");
+      // Both exact current and candidate images support schema 76 and the same active ADI configuration.
     },
     "verify-writer-inventory": async () => {
       const current = verifyWriterSet(compose);
@@ -3273,9 +3285,8 @@ async function main() {
       return restoreSnapshotInIsolation(snapshot.value);
     },
     migrate: async () => {
-      if (migrationState==="applied") { console.log("production resume: exact 76-row migration lineage already applied"); return; }
-      migrationStarted=true;
-      run("docker",[...compose.args,"run","--pull","never","--rm","--no-deps","migrate"],{env:releaseComposeEnvironment()});
+      assertNoMigrationPrivateAdminRelease({rows:migrationBoundaryRows,state:migrationState});
+      console.log("production private admin release: exact 76-row migration lineage already applied; no migration executed");
     },
     "verify-migration": async () => verifyMigration(compose),
     "start-api": async () => {
@@ -3445,7 +3456,7 @@ async function main() {
         inspected.Config.Labels?.["org.opencontainers.image.revision"]===PRODUCTION_BASELINE.apiRevision;
       const priorIsApproved=inspected.Image===APPROVED_RELEASE.manifests.api && inspected.Config.Image===approvedImageReference("api") &&
         inspected.Config.Labels?.["org.opencontainers.image.revision"]===APPROVED_RELEASE.revisions.api;
-      const disposition=integratedRollbackDisposition({apiStopAttempted,migrationStarted,replacementStarted,migrationBoundaryRows,priorIsBaseline,priorIsApproved});
+      const disposition=noMigrationPrivateRollbackDisposition({apiStopAttempted,migrationStarted,replacementStarted,migrationBoundaryRows,priorIsBaseline,priorIsApproved});
       if (disposition==="forward-only" || inspected.Config.Labels?.["com.docker.compose.project"]!==PRODUCTION.project)
         throw new Error("Integrated failure requires forward-only recovery; no previous writer restarted");
       const priorNginxId = containerBaseline.get("nginx")?.id;
