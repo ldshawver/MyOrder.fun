@@ -15,6 +15,7 @@ vi.mock("../../lib/auth", () => ({
     (q as unknown as { dbUser: typeof mockActor }).dbUser = mockActor; n();
   },
   requireDbUser: (_q: express.Request, _s: express.Response, n: express.NextFunction) => n(),
+  requireCustomerSelfServiceAccess: (_q: express.Request, _s: express.Response, n: express.NextFunction) => n(),
   requireApproved: (_q: express.Request, _s: express.Response, n: express.NextFunction) => n(),
   requireRole: (...roles: string[]) => (q: express.Request, s: express.Response, n: express.NextFunction) => {
     const u = (q as unknown as { dbUser?: { role: string } }).dbUser;
@@ -51,6 +52,7 @@ async function buildApp() {
   const settingsRouter = (await import("../settings")).default;
   const app = express();
   app.use(express.json());
+  app.use("/api", (await import("../zappy-campaigns")).default);
   app.use("/api", settingsRouter);
   return app;
 }
@@ -139,7 +141,7 @@ describe("/admin/concierge-steps — persistence and tenant scope", () => {
 
   it("saves and reloads AI Concierge steps from tenant-scoped DB settings", async () => {
     const app = await buildApp();
-    const save = await supertest(app).put("/api/admin/concierge-steps").send(tenantOneSteps);
+    const save = await supertest(app).put("/api/admin/concierge-steps").set("Authorization", "Bearer test").send(tenantOneSteps);
     expect(save.status).toBe(200);
     expect(save.body).toEqual(tenantOneSteps);
 
@@ -151,10 +153,10 @@ describe("/admin/concierge-steps — persistence and tenant scope", () => {
   it("keeps Tenant A and Tenant B concierge steps isolated", async () => {
     const app = await buildApp();
     mockActor = { id: 1, role: "admin", email: "a@x", tenantId: 1 };
-    expect((await supertest(app).put("/api/admin/concierge-steps").send(tenantOneSteps)).status).toBe(200);
+    expect((await supertest(app).put("/api/admin/concierge-steps").set("Authorization", "Bearer test").send(tenantOneSteps)).status).toBe(200);
 
     mockActor = { id: 2, role: "admin", email: "b@x", tenantId: 2 };
-    expect((await supertest(app).put("/api/admin/concierge-steps").send(tenantTwoSteps)).status).toBe(200);
+    expect((await supertest(app).put("/api/admin/concierge-steps").set("Authorization", "Bearer test").send(tenantTwoSteps)).status).toBe(200);
     expect((await supertest(app).get("/api/admin/concierge-steps")).body).toEqual(tenantTwoSteps);
 
     mockActor = { id: 1, role: "admin", email: "a@x", tenantId: 1 };
@@ -164,15 +166,24 @@ describe("/admin/concierge-steps — persistence and tenant scope", () => {
   it("allows supervisors but denies unauthorized users", async () => {
     const app = await buildApp();
     mockActor = { id: 3, role: "supervisor", email: "s@x", tenantId: 1 };
-    expect((await supertest(app).put("/api/admin/concierge-steps").send(tenantOneSteps)).status).toBe(200);
+    expect((await supertest(app).put("/api/admin/concierge-steps").set("Authorization", "Bearer test").send(tenantOneSteps)).status).toBe(200);
 
     mockActor = { id: 4, role: "user", email: "u@x", tenantId: 1 };
-    expect((await supertest(app).put("/api/admin/concierge-steps").send(tenantOneSteps)).status).toBe(403);
+    expect((await supertest(app).put("/api/admin/concierge-steps").set("Authorization", "Bearer test").send(tenantOneSteps)).status).toBe(403);
+  });
+
+  it("rejects tenant mismatch and unauthorized campaign management", async () => {
+    const app = await buildApp();
+    await supertest(app).put("/api/admin/concierge-steps?tenantId=2").set("Authorization","Bearer test").send(tenantOneSteps).expect(403);
+    await supertest(app).put("/api/admin/concierge-steps").send(tenantOneSteps).expect(400);
+    mockActor = { id: 4, role: "csr", email: "c@x", tenantId: 1 };
+    await supertest(app).get("/api/admin/zappy-campaigns").expect(403);
+    await supertest(app).post("/api/admin/zappy-campaigns").set("Authorization", "Bearer test").send({}).expect(403);
   });
 
   it("rejects unknown step fields", async () => {
     const res = await supertest(await buildApp())
-      .put("/api/admin/concierge-steps")
+      .put("/api/admin/concierge-steps").set("Authorization", "Bearer test")
       .send([{ ...tenantOneSteps[0], tenantId: 2 }]);
     expect(res.status).toBe(400);
   });
@@ -183,7 +194,7 @@ describe("/admin/concierge-steps — persistence and tenant scope", () => {
     expect(defaultRes.status).toBe(200);
     expect(defaultRes.body[0].title).toBe("Order assistance");
 
-    await supertest(app).put("/api/admin/concierge-steps").send(tenantOneSteps);
+    await supertest(app).put("/api/admin/concierge-steps").set("Authorization", "Bearer test").send(tenantOneSteps);
     const savedRes = await supertest(app).get("/api/concierge/intro-steps");
     expect(savedRes.body).toEqual(tenantOneSteps);
   });

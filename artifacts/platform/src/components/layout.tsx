@@ -209,9 +209,9 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
         { href: "/admin/closeouts", label: "Shift Closeouts", icon: ClipboardCheck, roles: ["global_admin", "admin", "supervisor"] },
         {
           href: "/admin/concierge-settings",
-          label: "AI Concierge",
+          label: "Zappy Settings",
           icon: Bot,
-          roles: ["global_admin", "admin"],
+          roles: ["global_admin", "admin", "supervisor"],
           children: [
             { href: "/admin/concierge-settings", label: "Upsells", icon: PackageOpen, roles: ["global_admin", "admin"] },
             { href: "/admin/edit-catalog", label: "Sales & Packages", icon: PackageOpen, roles: ["global_admin", "admin"] },

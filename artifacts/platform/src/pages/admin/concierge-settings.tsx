@@ -1,5 +1,7 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@clerk/react";
+import { useListTenants } from "@workspace/api-client-react";
+import { CampaignSchedule } from "@/components/zappy-campaign-schedule";
 import { Bot, Save, Plus, Trash2, GripVertical, RotateCcw, CheckCircle2, Star, Search, X, ImageOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,10 +12,9 @@ type IntroStep = { emoji: string; title: string; body: string; cta: string };
 type PromotedItem = { id: number; name: string; category: string; price: number; imageUrl: string | null; isAvailable: boolean };
 
 const DEFAULT_STEPS: IntroStep[] = [
-  { emoji: "⚡", title: "Hey! I'm Zappy", body: "Your personal shopping buddy for the tenant catalogue. No judgment, no awkwardness — just help finding what you need.", cta: "Let's go!" },
-  { emoji: "🛍️", title: "Explore the Menu", body: "Browse hundreds of products by category or just tell me what you're into. Search it, ask me, or I'll recommend something that fits. We'll find it together.", cta: "Got it, nice!" },
-  { emoji: "🛒", title: "Order Like a Pro", body: "Take a quick look at your cart before checking out. Double-check the details — quantities, product names, the works. Once it's in, it's in. No stress though, I got you.", cta: "Sounds good!" },
-  { emoji: "📱", title: "Track It & Chill", body: "After checkout, updates come straight here — no calls needed. Sit back, relax. When your order's ready, you'll know. I'll be here if you need anything else.", cta: "I'm ready ⚡" },
+  { emoji: "👋", title: "Order assistance", body: "I am your order assistant concierge. MyOrder.fun supports a privacy-first shopping experience with server-side validation, audit logging, and secure order-processing workflows that limit unnecessary exposure of customer information.", cta: "Continue" },
+  { emoji: "🔒", title: "Privacy and payment care", body: "Customer information is used only for account support, payment processing, inventory accuracy, order fulfillment, and service communications. Please review your cart and payment details carefully before submitting an order.", cta: "Understood" },
+  { emoji: "✅", title: "Responsible ordering", body: "By continuing, you agree to provide accurate information, follow applicable policies, and use this service only for lawful purchases and standard order-processing communications.", cta: "I agree" },
 ];
 
 async function readErrorMessage(res: Response, fallback: string): Promise<string> {
@@ -169,45 +170,63 @@ function FeaturedPanel({ token }: { token: string | null }) {
 }
 
 // ─── Intro Steps Panel ─────────────────────────────────────────────────────────
-function IntroStepsPanel({ token }: { token: string | null }) {
-  const [steps, setSteps] = useState<IntroStep[]>(DEFAULT_STEPS);
+function IntroStepsPanel({ tenantId }: { tenantId: number }) {
+  const { getToken } = useAuth();
+  const [steps, setSteps] = useState<IntroStep[]>([]);
+  const [savedSteps, setSavedSteps] = useState<IntroStep[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
-  useEffect(() => {
-    if (!token) return;
-    fetch("/api/admin/concierge-steps", { headers: { Authorization: `Bearer ${token}` } })
-      .then(r => r.ok ? r.json() : null)
-      .then(data => { if (Array.isArray(data) && data.length > 0) setSteps(data); })
-      .catch(() => {}).finally(() => setLoading(false));
-  }, [token]);
+  const load = useCallback(async () => {
+    setLoading(true); setError(null); setLoaded(false);
+    try {
+      const token = await getToken();
+      if (!token) throw new Error("Sign in again to edit the intro.");
+      const response = await fetch(`/api/admin/concierge-steps?tenantId=${tenantId}`, { cache: "no-store", headers: { Authorization: `Bearer ${token}` } });
+      if (!response.ok) throw new Error(await readErrorMessage(response,"Could not load your saved intro"));
+      const data = await response.json();
+      if(!Array.isArray(data)||data.length===0)throw new Error("Saved intro returned an invalid response.");
+      setSteps(data);setSavedSteps(data);setLoaded(true);
+    } catch(e) {setError(e instanceof Error?e.message:"Could not load intro.");}
+    finally {setLoading(false);}
+  },[getToken,tenantId]);
+  useEffect(()=>{void load();},[load]);
 
   async function save() {
-    if (!token) return;
-    setSaving(true); setError(null);
+    setSaving(true); setError(null);setSaved(false);
     try {
-      const res = await fetch("/api/admin/concierge-steps", {
-        method: "PUT",
+      const token = await getToken();
+      if (!token) throw new Error("Sign in again to save the intro.");
+      const res = await fetch(`/api/admin/concierge-steps?tenantId=${tenantId}`, {
+        method: "PUT", cache:"no-store",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
         body: JSON.stringify(steps),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res, "Save failed"));
-      setSaved(true); setTimeout(() => setSaved(false), 3000);
-    } catch (e) { setError((e as Error).message); }
+      const data=await res.json();
+      if(!Array.isArray(data)||data.length===0)throw Error("Save response was invalid. Reload to verify your draft.");
+      setSteps(data);setSavedSteps(data);setSaved(true);
+    } catch (e) { setError(e instanceof Error?e.message:"Could not save intro."); }
     finally { setSaving(false); }
   }
 
   function update(i: number, field: keyof IntroStep, val: string) {
+    setSaved(false);
     setSteps(prev => prev.map((s, idx) => idx === i ? { ...s, [field]: val } : s));
   }
 
-  if (loading) return <div className="flex justify-center py-12"><div className="w-6 h-6 rounded-full border-2 border-primary border-t-transparent animate-spin" /></div>;
+  if (loading) return <p role="status">Loading saved intro…</p>;
+  if (!loaded) return <div><p role="alert">{error}</p><Button onClick={()=>void load()}>Retry loading intro</Button></div>;
+  const dirty=JSON.stringify(steps)!==JSON.stringify(savedSteps);
 
   return (
     <div className="space-y-4">
       {error && <div className="rounded-2xl px-4 py-3 text-sm text-red-400 border border-red-500/30 bg-red-500/10">{error}</div>}
+      <p className="text-sm text-muted-foreground">Edit and save a draft, then schedule a launch below. Saving alone does not show anything to members.</p>
+      <fieldset disabled={saving} className="space-y-3">
       {steps.map((step, i) => (
         <div key={i} className="rounded-3xl p-5 space-y-3" style={{ background: "linear-gradient(160deg, hsl(220 38% 11%), hsl(225 40% 9%))", border: "1px solid rgba(59,130,246,0.18)" }}>
           <div className="flex items-center gap-2 mb-1">
@@ -223,20 +242,20 @@ function IntroStepsPanel({ token }: { token: string | null }) {
           <div className="grid grid-cols-3 gap-3">
             <div>
               <label className="text-xs text-muted-foreground font-medium mb-1 block">Emoji</label>
-              <Input value={step.emoji} onChange={e => update(i, "emoji", e.target.value)} className="text-center text-lg h-10 rounded-xl bg-white/5 border-border/30" maxLength={4} />
+              <Input value={step.emoji} onChange={e => update(i, "emoji", e.target.value)} className="text-center text-lg h-10 rounded-xl bg-white/5 border-border/30" maxLength={16} />
             </div>
             <div className="col-span-2">
               <label className="text-xs text-muted-foreground font-medium mb-1 block">Title</label>
-              <Input value={step.title} onChange={e => update(i, "title", e.target.value)} className="h-10 rounded-xl bg-white/5 border-border/30" />
+              <Input aria-label={`Step ${i+1} title`} maxLength={120} value={step.title} onChange={e => update(i, "title", e.target.value)} className="h-10 rounded-xl bg-white/5 border-border/30" />
             </div>
           </div>
           <div>
             <label className="text-xs text-muted-foreground font-medium mb-1 block">Body text</label>
-            <textarea value={step.body} onChange={e => update(i, "body", e.target.value)} rows={3} className="w-full rounded-xl bg-white/5 border border-border/30 text-sm px-3 py-2 text-foreground resize-none focus:outline-none focus:border-primary/50" />
+            <textarea aria-label={`Step ${i+1} body`} maxLength={1000} value={step.body} onChange={e => update(i, "body", e.target.value)} rows={3} className="w-full rounded-xl bg-white/5 border border-border/30 text-sm px-3 py-2 text-foreground resize-none focus:outline-none focus:border-primary/50" />
           </div>
           <div>
             <label className="text-xs text-muted-foreground font-medium mb-1 block">Button label</label>
-            <Input value={step.cta} onChange={e => update(i, "cta", e.target.value)} className="h-10 rounded-xl bg-white/5 border-border/30" />
+            <Input aria-label={`Step ${i+1} button label`} maxLength={80} value={step.cta} onChange={e => update(i, "cta", e.target.value)} className="h-10 rounded-xl bg-white/5 border-border/30" />
           </div>
         </div>
       ))}
@@ -249,19 +268,23 @@ function IntroStepsPanel({ token }: { token: string | null }) {
         </Button>
         <div className="flex-1" />
         <Button onClick={save} disabled={saving} className="rounded-2xl gap-2 min-w-[120px]" style={{ background: "linear-gradient(135deg, #3B82F6, #7C3AED)" }}>
-          {saved ? <><CheckCircle2 size={14} /> Saved!</> : saving ? "Saving…" : <><Save size={14} /> Save steps</>}
+          {saved&&!dirty ? <><CheckCircle2 size={14} /> Draft saved!</> : saving ? "Saving…" : <><Save size={14} /> Save intro draft</>}
         </Button>
       </div>
+      </fieldset>
+      <CampaignSchedule kind="intro" tenantId={tenantId} introDirty={dirty||saving} steps={steps}/>
     </div>
   );
 }
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
-export default function ConciergeSettings() {
+export default function ConciergeSettings({role,tenantId}:{role:string;tenantId?:number}) {
   const { getToken } = useAuth();
   const [token, setToken] = useState<string | null>(null);
-
-  useEffect(() => { getToken().then(t => setToken(t)); }, [getToken]);
+  const [targetTenant,setTargetTenant]=useState<number|undefined>(tenantId);
+  const tenants=useListTenants({query:{enabled:role==="global_admin",queryKey:["zappy-admin-tenants"]}});
+  const ownFeatured=role!=="supervisor"&&!!tenantId&&targetTenant===tenantId;
+  useEffect(() => { if(ownFeatured)getToken().then(t => setToken(t)).catch(()=>{}); }, [getToken,ownFeatured]);
 
   return (
     <div className="max-w-2xl mx-auto space-y-6 pb-16">
@@ -271,22 +294,27 @@ export default function ConciergeSettings() {
         </div>
         <div>
           <h1 className="text-xl font-black tracking-tight">Zappy Settings</h1>
-          <p className="text-sm text-muted-foreground">Manage Zappy's featured shelf and intro experience</p>
+          <p className="text-sm text-muted-foreground">Save intro drafts and schedule login announcements</p>
         </div>
       </div>
-
-      <Tabs defaultValue="featured">
+      {role==="global_admin"&&<label className="block text-sm">Tenant
+        <select className="mt-1 block w-full rounded-md border bg-background p-2" value={targetTenant??""} onChange={e=>setTargetTenant(e.target.value?Number(e.target.value):undefined)}>
+          <option value="">Select tenant</option>
+          {tenants.data?.tenants?.map(tenant=><option value={tenant.id} key={tenant.id}>{tenant.name}</option>)}
+          {tenantId&&!tenants.data?.tenants?.some(tenant=>tenant.id===tenantId)&&<option value={tenantId}>Current tenant</option>}
+        </select>
+      </label>}
+      {!targetTenant?<p role="status">Choose an authorized tenant to manage Zappy.</p>:
+      <Tabs key={targetTenant} defaultValue="intro">
         <TabsList className="rounded-2xl">
-          <TabsTrigger value="featured" className="rounded-xl gap-2"><Star size={13} /> Featured Shelf</TabsTrigger>
+          {ownFeatured&&<TabsTrigger value="featured" className="rounded-xl gap-2"><Star size={13} /> Featured Shelf</TabsTrigger>}
           <TabsTrigger value="intro" className="rounded-xl gap-2"><Bot size={13} /> Intro Steps</TabsTrigger>
+          <TabsTrigger value="announcements">Announcements</TabsTrigger>
         </TabsList>
-        <TabsContent value="featured" className="mt-5">
-          <FeaturedPanel token={token} />
-        </TabsContent>
-        <TabsContent value="intro" className="mt-5">
-          <IntroStepsPanel token={token} />
-        </TabsContent>
-      </Tabs>
+        {ownFeatured&&<TabsContent value="featured" className="mt-5"><FeaturedPanel token={token} /></TabsContent>}
+        <TabsContent value="intro" className="mt-5"><IntroStepsPanel tenantId={targetTenant} /></TabsContent>
+        <TabsContent value="announcements" className="mt-5"><CampaignSchedule kind="announcement" tenantId={targetTenant}/></TabsContent>
+      </Tabs>}
     </div>
   );
 }
