@@ -170,6 +170,11 @@
   background-size: 2rem 100%;
   filter: drop-shadow(0 0 .25rem #ffdb80a0);
 }
+.newyear-year-stack {
+  display: grid;
+  isolation: isolate;
+}
+.newyear-year-stack > .newyear-year { grid-area: 1 / 1; }
 .newyear-year {
   --bulb-spacing: clamp(2.4px, .36vw, 3.6px);
   display: flex;
@@ -177,6 +182,27 @@
   padding: .18rem .35rem .23rem;
   border-radius: 0 0 .5rem .5rem;
   background: #20172f;
+}
+.newyear-current { visibility: hidden; }
+[data-theme="newyear"][data-animated] .newyear-current {
+  animation: newyear-current-glitch 8s linear infinite;
+}
+[data-theme="newyear"][data-animated] .newyear-upcoming {
+  animation: newyear-upcoming-glitch 8s linear infinite;
+}
+/* The old and arriving years alternate on the same light grid. The short
+   displaced scan-line transition avoids rapid or large-area flashing. */
+@keyframes newyear-current-glitch {
+  0%, 23% { visibility: visible; transform: translateX(0); }
+  25% { visibility: visible; transform: translateX(-2px) skewX(-6deg); filter: hue-rotate(35deg); }
+  27%, 100% { visibility: hidden; transform: translateX(0); }
+}
+@keyframes newyear-upcoming-glitch {
+  0%, 25% { visibility: hidden; }
+  27% { visibility: visible; transform: translateX(2px) skewX(6deg); filter: hue-rotate(-35deg); }
+  30%, 95% { visibility: visible; transform: translateX(0); filter: none; }
+  98% { visibility: visible; transform: translateX(-1px) skewX(-4deg); }
+  100% { visibility: hidden; transform: translateX(0); }
 }
 .newyear-digit {
   display: grid;
@@ -285,5 +311,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .holiday-layer .holiday-particle { display: none; animation: none; }
-  [data-theme="newyear"][data-animated] :is(.newyear-bottle, .newyear-burst span) { animation: none; }
+  [data-theme="newyear"][data-animated] :is(.newyear-bottle, .newyear-burst span, .newyear-current, .newyear-upcoming) { animation: none; }
+  .newyear-current { display: none; }
+  .newyear-upcoming { visibility: visible; }
 }
