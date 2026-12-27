@@ -1,4 +1,5 @@
 import { BackToSpeedOrder } from "@/components/speed-order-navigation";
+import { registerShiftQueryKey } from "@/components/register-mode";
 import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { Component, type ErrorInfo, type ReactNode, useState, useEffect, useCallback } from "react";
 import { useGetCurrentUser, type Order, type OrderItem } from "@workspace/api-client-react";
@@ -1682,6 +1683,7 @@ function CustomerServiceRepQueueContent() {
       setShift(normalizeActiveShift(responseData.shift as RawShift));
     }
     await refetchShift();
+    await queryClient.invalidateQueries({ queryKey: registerShiftQueryKey });
   };
 
   const handleClockOutConfirm = async (data: {
@@ -1699,6 +1701,7 @@ function CustomerServiceRepQueueContent() {
     setClosedShiftId(response?.shift?.id ?? shift?.id ?? null);
     setShift(null);
     setShowClockOutModal(false);
+    await queryClient.invalidateQueries({ queryKey: registerShiftQueryKey });
   };
 
   // All roles that can clock in — must match SHIFT_OPERATOR_ROLES in shifts.ts

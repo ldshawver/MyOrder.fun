@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { ArrowLeft } from "lucide-react";
-import { Link } from "wouter";
+import { Link, useLocation } from "wouter";
+import { isRegisterRoute, useRegisterMode } from "@/components/register-mode";
 import { useHistoryState } from "wouter/use-browser-location";
 import { Button } from "@/components/ui/button";
 import { useOrderEvents } from "@/hooks/useOrderEvents";
@@ -8,8 +9,10 @@ import { useOrderEvents } from "@/hooks/useOrderEvents";
 export const speedOrderEntry = { fromSpeedOrder: true } as const;
 
 export function useSpeedOrderEntry() {
-  return useHistoryState<Partial<typeof speedOrderEntry> | null>()?.fromSpeedOrder === true
-    ? speedOrderEntry : undefined;
+  const [location] = useLocation();
+  const mode = useRegisterMode();
+  const historyEntry = useHistoryState<Partial<typeof speedOrderEntry> | null>()?.fromSpeedOrder === true;
+  return (mode.shiftControlled ? mode.active && isRegisterRoute(location) : historyEntry) ? speedOrderEntry : undefined;
 }
 
 export function BackToSpeedOrder() {
