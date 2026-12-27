@@ -27,3 +27,5 @@ export * from "./cjFulfillment";
 export * from "./crawler-visibility";
 
 export * from "./support-chat";
+
+export * from "./zappy-campaigns";
