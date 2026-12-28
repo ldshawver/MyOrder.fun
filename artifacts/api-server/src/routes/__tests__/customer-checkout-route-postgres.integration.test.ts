@@ -660,6 +660,17 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
       expect(replay.status,replay.text).toBe(200);
       expect(replay.body.attemptId).toBe(response.body.attemptId);
     }
+    // 0070 prevents simultaneous options for one catalogue identity, but
+    // replacement over time must not reuse the old attempt even at same price.
+    const replacementId = 2000000000;
+    await pool.query("UPDATE catalogue_options SET id=$3 WHERE tenant_id=$1 AND id=$2", [tenantId,option!.id,replacementId]);
+    try {
+      const replacement = await prepareDigitalCheckout("legacyCustomer", { optionId:replacementId, paymentMethod:"paypal",idempotencyKey:"storefront-option-paypal-fixture" });
+      expect(replacement.status,replacement.text).toBe(409);
+      expect(replacement.body.error).toContain("Idempotency key");
+    } finally {
+      await pool.query("UPDATE catalogue_options SET id=$3 WHERE tenant_id=$1 AND id=$2", [tenantId,replacementId,option!.id]);
+    }
     const valid = { optionId: option!.id, idempotencyKey: "storefront-option-denial-fixture" };
     const malformed = await prepareDigitalCheckout("legacyCustomer", { ...valid, prepareItems: [{optionId:option!.id,quantity:1,catalogItemId}] });
     expect(malformed.status,malformed.text).toBe(400);

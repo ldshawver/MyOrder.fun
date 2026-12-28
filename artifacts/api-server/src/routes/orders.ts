@@ -1441,7 +1441,15 @@ router.post("/checkout/digital/prepare", async (req, res): Promise<void> => {
       eq(digitalCheckoutAttemptsTable.idempotencyKey, idempotencyKey),
     )).limit(1);
     if (existing) {
-      if ((existing.checkoutSnapshot as { requestHash?: string }).requestHash !== requestHash) {
+      // Keep the historical request hash compatible with earlier attempts,
+      // but never replay a cart whose immutable option identity was replaced.
+      const currentOptions = plan.lines.map(line => [line.catalogItemId, line.optionId, line.quantity]).sort((a, b) => a[0]! - b[0]!);
+      const storedPlan = z.array(z.object({
+        catalogItemId: z.number().int().positive(), optionId: z.number().int().positive(), quantity: z.number().int().positive(),
+      })).safeParse(existing.stockMappingSnapshot);
+      const storedOptions = storedPlan.success ? storedPlan.data.map(line => [line.catalogItemId, line.optionId, line.quantity]).sort((a, b) => a[0]! - b[0]!) : null;
+      if ((existing.checkoutSnapshot as { requestHash?: string }).requestHash !== requestHash
+          || JSON.stringify(currentOptions) !== JSON.stringify(storedOptions)) {
         res.status(409).json({ error: "Idempotency key was already used for a different checkout" });
         return;
       }
