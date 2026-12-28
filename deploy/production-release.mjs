@@ -30,43 +30,43 @@ export const FROZEN_RELEASE = Object.freeze({
   tree: "62b17c618a039694e9208f32b0c5ec61f733d644",
 });
 export const APPROVED_RELEASE = Object.freeze({
-  sha: "bdaee80ee7425a1116eba66744b7df4197e67928",
-  tree: "4c2efb71aa8147fd179a6c13962b09c47677c62f",
+  sha: "3f274ff7042d5dd5b85b500286256b24163974af",
+  tree: "b94876e47b32e3d827d99dcd143aed5c1e7e908e",
   // Production's containerd-backed Docker image store reports the immutable
   // manifest digest as image.Id. Keep registry manifests and their referenced
   // image-config digests separate so neither identity can stand in for the other.
   manifests: Object.freeze({
-    api: "sha256:1e0af42ee10470ac470df73942283ab6e743d7447318fa7899fdab0aaa9aa8ee",
-    platform: "sha256:49e26dcb0fb6c64243be1e8492d82d7da5ab03f912b8bfe4cb24907fb3b64c14",
-    migrate: "sha256:fc55e5557717e9d16b857b4d40b65017ede6f619d9fd26e6322d90135476d2f0",
+    api: "sha256:9086204d9936343416162011fd8bb56219ef6f44f2f457df6ee042b997a8e1c3",
+    platform: "sha256:562112be91f8f51a261b0f48183b6d34e1c1b61c5cac1004093e949790a9474a",
+    migrate: "sha256:9afd6366876629b1d9a2d8e05f26e3fc09f8e7ab573551e49acb4b8b43b33c87",
   }),
   configs: Object.freeze({
-    api: "sha256:2cd05f0852148ec298e147a6768297b816a79d313618048ec6ac8dbaf57cf7e4",
-    platform: "sha256:79b4d8dde8e8f4a716c4c713fbff08e3079c139b1b5dea3a545ace06eb389bf0",
-    migrate: "sha256:dd97ca7dfc448671fb942b6e1d90009c2c8b40769a462cc4bb52883c4aad299f",
+    api: "sha256:619bdc0574fb887b57bd6352b241220ea7c0623d09d8d59e1db470fa568e1ff7",
+    platform: "sha256:43630f15e7ce4f2f660f0e046f4faaaca78705c59962b0946fef6d0674d8fd71",
+    migrate: "sha256:61ef354f00302d4c4e0a213e054e95c12f4bf685c34883f7620a9aee594f32ea",
   }),
   revisions: Object.freeze({
-    api: "bdaee80ee7425a1116eba66744b7df4197e67928",
-    platform: "bdaee80ee7425a1116eba66744b7df4197e67928",
-    migrate: "bdaee80ee7425a1116eba66744b7df4197e67928",
+    api: "3f274ff7042d5dd5b85b500286256b24163974af",
+    platform: "3f274ff7042d5dd5b85b500286256b24163974af",
+    migrate: "3f274ff7042d5dd5b85b500286256b24163974af",
   }),
   references: Object.freeze({
-    api: "ghcr.io/ldshawver/myorder-api@sha256:1e0af42ee10470ac470df73942283ab6e743d7447318fa7899fdab0aaa9aa8ee",
-    platform: "ghcr.io/ldshawver/myorder-platform@sha256:49e26dcb0fb6c64243be1e8492d82d7da5ab03f912b8bfe4cb24907fb3b64c14",
-    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:fc55e5557717e9d16b857b4d40b65017ede6f619d9fd26e6322d90135476d2f0",
+    api: "ghcr.io/ldshawver/myorder-api@sha256:9086204d9936343416162011fd8bb56219ef6f44f2f457df6ee042b997a8e1c3",
+    platform: "ghcr.io/ldshawver/myorder-platform@sha256:562112be91f8f51a261b0f48183b6d34e1c1b61c5cac1004093e949790a9474a",
+    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:9afd6366876629b1d9a2d8e05f26e3fc09f8e7ab573551e49acb4b8b43b33c87",
   }),
 });
 // Candidate is pinned separately; this alternate controller is for FAQ/report-only
 // application code, with no reviewed-v1 payment writer.
 export const APPROVED_REVIEWED_CHECKOUT_WRITER=false;
-const FAQ_ONLY_CANDIDATE_SHA="bdaee80ee7425a1116eba66744b7df4197e67928";
-const FAQ_ONLY_CANDIDATE_TREE="4c2efb71aa8147fd179a6c13962b09c47677c62f";
+const FAQ_ONLY_CANDIDATE_SHA="3f274ff7042d5dd5b85b500286256b24163974af";
+const FAQ_ONLY_CANDIDATE_TREE="b94876e47b32e3d827d99dcd143aed5c1e7e908e";
 const APPROVED_PREDECESSOR = Object.freeze({
-  // Last successful guarded production deployment (run 52173259978).
+  // Last successful guarded production deployment (run 52189652530).
   // Preflight rechecks the actual runtime. This rollback target is application-only.
-  sha: "a90ad4663f03cb395f98761d114912775caaa6ed",
-  api: "sha256:8b33c4ff1783f3864ca9f3144503a909583c81561828195e804999fcba6808b7",
-  platform: "sha256:a1cc8ffc624871d0f2656d982f5f975d0239bde2ee47cdfdf2db78046ce5f101",
+  sha: "bdaee80ee7425a1116eba66744b7df4197e67928",
+  api: "sha256:1e0af42ee10470ac470df73942283ab6e743d7447318fa7899fdab0aaa9aa8ee",
+  platform: "sha256:49e26dcb0fb6c64243be1e8492d82d7da5ab03f912b8bfe4cb24907fb3b64c14",
 });
 export const PRODUCTION_BASELINE = Object.freeze({
   // Verified from the live Compose containers before preparing this release.
@@ -571,13 +571,12 @@ export function classifyCustomerAlertLineage(output) {
   return {rows,state:rows===76?"pending":"applied"};
 }
 export function assertCustomerAlertRuntimeBoundary(boundary, baseline, approved) {
-  if (boundary.rows===76&&boundary.state==="pending"&&baseline&&!approved) return true;
-  if (boundary.rows===77&&boundary.state==="applied"&&!baseline&&approved) return true;
-  throw new Error("Customer alert schema and runtime identity mismatch; no old writer may run after migration");
+  if (boundary.rows===77&&boundary.state==="applied"&&Boolean(baseline)!==Boolean(approved)) return true;
+  throw new Error("Payment regression release requires exact already-applied schema77 and exact runtime identity; no migration permitted");
 }
 export function customerAlertRollbackDisposition({apiStopAttempted,migrationStarted,replacementStarted,migrationBoundaryRows,priorIsBaseline,priorIsApproved}) {
-  if (!mayRestoreRollbackApi({apiStopAttempted,migrationStarted,replacementStarted}) || migrationBoundaryRows!==76 || !priorIsBaseline || priorIsApproved) return "forward-only";
-  return "restore-original-baseline";
+  if (!mayRestoreRollbackApi({apiStopAttempted,migrationStarted,replacementStarted}) || migrationBoundaryRows!==77 || Boolean(priorIsBaseline)===Boolean(priorIsApproved)) return "forward-only";
+  return priorIsBaseline?"restore-original-baseline":"restore-exact-approved";
 }
 export function integratedMigrationSchemaSql(ledgerRows) {
   if (!INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows)) throw new Error("Unknown integrated migration predecessor");
@@ -2306,9 +2305,9 @@ function createSnapshot(compose, backupRoot, baseline) {
     compose,
     "SELECT id || '|' || hash || '|' || created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
-  if (!CUSTOMER_ALERT_RELEASE_ROWS.includes(ledger.split("\n").length))
+  if (ledger.split("\n").length!==77)
     throw new Error(
-      "Expected exact 76 or 77-row customer alert snapshot ledger",
+      "Expected exact existing 77-row snapshot ledger",
     );
   const counts = query(
     compose,
@@ -3336,7 +3335,7 @@ async function main() {
       const apiBaseline=current?.imageId===PRODUCTION_BASELINE.apiImage && current?.revision===PRODUCTION_BASELINE.apiRevision && current?.image===PRODUCTION_BASELINE.apiReference;
       const apiApproved=current?.imageId===APPROVED_RELEASE.manifests.api && current?.revision===APPROVED_RELEASE.revisions.api && current?.image===approvedImageReference("api");
       assertCustomerAlertRuntimeBoundary(boundary,apiBaseline,apiApproved);
-      if(boundary.rows===76 && (platform?.imageId!==PRODUCTION_BASELINE.platformImage||platform?.revision!==PRODUCTION_BASELINE.platformRevision||platform?.image!==PRODUCTION_BASELINE.platformReference))
+      if(apiBaseline && (platform?.imageId!==PRODUCTION_BASELINE.platformImage||platform?.revision!==PRODUCTION_BASELINE.platformRevision||platform?.image!==PRODUCTION_BASELINE.platformReference))
         throw new Error("Customer alert predecessor platform identity mismatch");
 
     },
@@ -3384,19 +3383,13 @@ async function main() {
       return restoreSnapshotInIsolation(snapshot.value);
     },
     migrate: async () => {
-      if(migrationBoundaryRows===77&&migrationState==="applied") { console.log("Exact 77-row customer alert lineage already applied");return; }
-      if(migrationBoundaryRows!==76||migrationState!=="pending") throw new Error("Unexpected customer alert migration boundary");
-      migrationStarted=true;
-      run("docker",[...compose.args,"run","--pull","never","--rm","--no-deps","migrate"],{env:releaseComposeEnvironment()});
+      if(migrationBoundaryRows!==77||migrationState!=="applied") throw new Error("Payment regression release must not execute any migration");
+      console.log("Exact 77-row lineage already applied; no migration executed");
     },
     "verify-migration": async () => {
       verifyMigration(compose);
-      if(migrationBoundaryRows===76) {
-        if(query(compose,"SELECT NOT EXISTS (SELECT 1 FROM customer_order_alert_jobs)")!=="t")
-          throw new Error("Unexpected historical customer alert jobs before activation");
-        if(query(compose,releaseRepresentativeCountsSql(76)).trim()!==snapshot.value?.counts?.trim())
-          throw new Error("Customer alert migration altered production representative or notification counts");
-      }
+      if(migrationBoundaryRows!==77||query(compose,releaseRepresentativeCountsSql(77)).trim()!==snapshot.value?.counts?.trim())
+        throw new Error("No-migration release altered production representative or notification counts");
     },
     "start-api": async () => {
       replacementStarted = true;

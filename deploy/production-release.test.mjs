@@ -1272,11 +1272,11 @@ test("missing production authorization is rejected by the executable entrypoint"
 });
 
 test("production rollback baseline matches the verified current production images", () => {
-  assert.equal(PRODUCTION_BASELINE.apiImage, "sha256:8b33c4ff1783f3864ca9f3144503a909583c81561828195e804999fcba6808b7");
-  assert.equal(PRODUCTION_BASELINE.apiRevision, "a90ad4663f03cb395f98761d114912775caaa6ed");
+  assert.equal(PRODUCTION_BASELINE.apiImage, "sha256:1e0af42ee10470ac470df73942283ab6e743d7447318fa7899fdab0aaa9aa8ee");
+  assert.equal(PRODUCTION_BASELINE.apiRevision, "bdaee80ee7425a1116eba66744b7df4197e67928");
   assert.equal(PRODUCTION_BASELINE.apiReference, `ghcr.io/ldshawver/myorder-api@${PRODUCTION_BASELINE.apiImage}`);
   assert.equal(PRODUCTION_BASELINE.apiProvenance, "runtime-identity-verified");
-  assert.equal(PRODUCTION_BASELINE.platformImage, "sha256:a1cc8ffc624871d0f2656d982f5f975d0239bde2ee47cdfdf2db78046ce5f101");
+  assert.equal(PRODUCTION_BASELINE.platformImage, "sha256:49e26dcb0fb6c64243be1e8492d82d7da5ab03f912b8bfe4cb24907fb3b64c14");
   assert.equal(PRODUCTION_BASELINE.platformRevision, PRODUCTION_BASELINE.apiRevision);
   assert.equal(PRODUCTION_BASELINE.platformReference, `ghcr.io/ldshawver/myorder-platform@${PRODUCTION_BASELINE.platformImage}`);
   assert.equal(PRODUCTION_BASELINE.platformProvenance, "runtime-identity-verified");
@@ -1296,20 +1296,20 @@ test("production rollback baseline matches the verified current production image
   assert.equal(PRESERVED_SNAPSHOT.rehearsalWorkflowRun, "39771000177");
   assert.deepEqual(Object.keys(APPROVED_RELEASE.manifests).sort(), ["api", "migrate", "platform"]);
   assert.deepEqual(Object.keys(APPROVED_RELEASE.configs).sort(), ["api", "migrate", "platform"]);
-  assert.equal(APPROVED_RELEASE.sha, "bdaee80ee7425a1116eba66744b7df4197e67928");
-  assert.equal(APPROVED_RELEASE.tree, "4c2efb71aa8147fd179a6c13962b09c47677c62f");
-  assert.equal(APPROVED_RELEASE.manifests.api, "sha256:1e0af42ee10470ac470df73942283ab6e743d7447318fa7899fdab0aaa9aa8ee");
-  assert.equal(APPROVED_RELEASE.manifests.migrate, "sha256:fc55e5557717e9d16b857b4d40b65017ede6f619d9fd26e6322d90135476d2f0");
-  assert.equal(APPROVED_RELEASE.manifests.platform, "sha256:49e26dcb0fb6c64243be1e8492d82d7da5ab03f912b8bfe4cb24907fb3b64c14");
-  assert.equal(APPROVED_RELEASE.configs.api, "sha256:2cd05f0852148ec298e147a6768297b816a79d313618048ec6ac8dbaf57cf7e4");
-  assert.equal(APPROVED_RELEASE.configs.migrate, "sha256:dd97ca7dfc448671fb942b6e1d90009c2c8b40769a462cc4bb52883c4aad299f");
-  assert.equal(APPROVED_RELEASE.configs.platform, "sha256:79b4d8dde8e8f4a716c4c713fbff08e3079c139b1b5dea3a545ace06eb389bf0");
+  assert.equal(APPROVED_RELEASE.sha, "3f274ff7042d5dd5b85b500286256b24163974af");
+  assert.equal(APPROVED_RELEASE.tree, "b94876e47b32e3d827d99dcd143aed5c1e7e908e");
+  assert.equal(APPROVED_RELEASE.manifests.api, "sha256:9086204d9936343416162011fd8bb56219ef6f44f2f457df6ee042b997a8e1c3");
+  assert.equal(APPROVED_RELEASE.manifests.migrate, "sha256:9afd6366876629b1d9a2d8e05f26e3fc09f8e7ab573551e49acb4b8b43b33c87");
+  assert.equal(APPROVED_RELEASE.manifests.platform, "sha256:562112be91f8f51a261b0f48183b6d34e1c1b61c5cac1004093e949790a9474a");
+  assert.equal(APPROVED_RELEASE.configs.api, "sha256:619bdc0574fb887b57bd6352b241220ea7c0623d09d8d59e1db470fa568e1ff7");
+  assert.equal(APPROVED_RELEASE.configs.migrate, "sha256:61ef354f00302d4c4e0a213e054e95c12f4bf685c34883f7620a9aee594f32ea");
+  assert.equal(APPROVED_RELEASE.configs.platform, "sha256:43630f15e7ce4f2f660f0e046f4faaaca78705c59962b0946fef6d0674d8fd71");
   assert.equal(APPROVED_RELEASE.revisions.api, APPROVED_RELEASE.sha);
   assert.equal(APPROVED_RELEASE.revisions.platform, APPROVED_RELEASE.sha);
   assert.equal(APPROVED_RELEASE.revisions.migrate, APPROVED_RELEASE.sha);
-  assert.equal(APPROVED_RELEASE.references.api, "ghcr.io/ldshawver/myorder-api@sha256:1e0af42ee10470ac470df73942283ab6e743d7447318fa7899fdab0aaa9aa8ee");
-  assert.equal(APPROVED_RELEASE.references.migrate, "ghcr.io/ldshawver/myorder-migrate@sha256:fc55e5557717e9d16b857b4d40b65017ede6f619d9fd26e6322d90135476d2f0");
-  assert.equal(APPROVED_RELEASE.references.platform, "ghcr.io/ldshawver/myorder-platform@sha256:49e26dcb0fb6c64243be1e8492d82d7da5ab03f912b8bfe4cb24907fb3b64c14");
+  assert.equal(APPROVED_RELEASE.references.api, "ghcr.io/ldshawver/myorder-api@sha256:9086204d9936343416162011fd8bb56219ef6f44f2f457df6ee042b997a8e1c3");
+  assert.equal(APPROVED_RELEASE.references.migrate, "ghcr.io/ldshawver/myorder-migrate@sha256:9afd6366876629b1d9a2d8e05f26e3fc09f8e7ab573551e49acb4b8b43b33c87");
+  assert.equal(APPROVED_RELEASE.references.platform, "ghcr.io/ldshawver/myorder-platform@sha256:562112be91f8f51a261b0f48183b6d34e1c1b61c5cac1004093e949790a9474a");
   assert.deepEqual(EXPECTED_PRODUCTION_MIGRATIONS, [
     "0084_durable_checkout_quotes",
     "0085_order_fulfillment_groups",
@@ -1763,8 +1763,8 @@ test("production SSH uses an ephemeral Tailscale route and pinned SSH host ident
   );
   assert.match(workflow, /RELEASE_TREE: \$\{\{ inputs\.release_tree \}\}/);
   const globalEnv = workflow.match(/^env:\n((?:[ \t]+.*\n|\n)*)/m)?.[1] ?? "";
-  assert.equal(APPROVED_RELEASE.sha, "bdaee80ee7425a1116eba66744b7df4197e67928");
-  assert.equal(APPROVED_RELEASE.tree, "4c2efb71aa8147fd179a6c13962b09c47677c62f");
+  assert.equal(APPROVED_RELEASE.sha, "3f274ff7042d5dd5b85b500286256b24163974af");
+  assert.equal(APPROVED_RELEASE.tree, "b94876e47b32e3d827d99dcd143aed5c1e7e908e");
   for (const [key, value] of [["SHA", APPROVED_RELEASE.sha], ["TREE", APPROVED_RELEASE.tree]]) {
     const pin = `PINNED_RELEASE_${key}`;
     assert.deepEqual(globalEnv.match(new RegExp(`^  ${pin}: ([a-f0-9]{40})$`, "gm")), [`  ${pin}: ${value}`]);
@@ -1915,15 +1915,15 @@ test("application startup does not trigger Woo synchronization or Uber dispatch"
 
 
 test("post-migration resume accepts only exact approved runtime identities", () => {
-  assert.equal(assertCustomerAlertRuntimeBoundary({rows:76,state:"pending"},true,false),true);
+  assert.equal(assertCustomerAlertRuntimeBoundary({rows:77,state:"applied"},true,false),true);
   assert.equal(assertCustomerAlertRuntimeBoundary({rows:77,state:"applied"},false,true),true);
   for(const [boundary,baseline,approved] of [
     [{rows:76,state:"pending"},false,true],
-    [{rows:77,state:"applied"},true,false],
+    [{rows:76,state:"pending"},true,false],
     [{rows:77,state:"applied"},false,false],
     [{rows:77,state:"applied"},true,true],
     [{rows:75,state:"pending"},true,false],
-  ]) assert.throws(()=>assertCustomerAlertRuntimeBoundary(boundary,baseline,approved),/no old writer may run/);
+  ]) assert.throws(()=>assertCustomerAlertRuntimeBoundary(boundary,baseline,approved),/no migration permitted/);
   const controller=readFileSync(new URL("./production-release.mjs",import.meta.url),"utf8");
   assert.match(controller,/current\?\.image===approvedImageReference\("api"\)/);
   assert.match(controller,/platform\?\.image!==PRODUCTION_BASELINE.platformReference/);
@@ -2207,10 +2207,11 @@ test("customer alerts validate exact 76/77 or 77/77 without omitted or wrong mig
     format(base,[alert],"76/77")+"\n[migration-ledger] recognized lineage preserved: 77/77",
   ]) assert.throws(()=>classifyCustomerAlertLineage(invalid),/exact 76\/77 or 77\/77/);
 });
-test("customer alerts are forward-only after migration or activation, including exact candidate resume",()=>{
-  const baseline={apiStopAttempted:true,migrationStarted:false,replacementStarted:false,migrationBoundaryRows:76,priorIsBaseline:true,priorIsApproved:false};
+test("payment hotfix permits exact same-schema rollback only before replacement",()=>{
+  const baseline={apiStopAttempted:true,migrationStarted:false,replacementStarted:false,migrationBoundaryRows:77,priorIsBaseline:true,priorIsApproved:false};
   assert.equal(customerAlertRollbackDisposition(baseline),"restore-original-baseline");
-  for(const change of [{migrationStarted:true},{replacementStarted:true},{migrationBoundaryRows:77},{priorIsBaseline:false},{priorIsApproved:true},{apiStopAttempted:false}])
+  assert.equal(customerAlertRollbackDisposition({...baseline,priorIsBaseline:false,priorIsApproved:true}),"restore-exact-approved");
+  for(const change of [{migrationStarted:true},{replacementStarted:true},{migrationBoundaryRows:76},{priorIsBaseline:false},{priorIsApproved:true},{apiStopAttempted:false}])
     assert.equal(customerAlertRollbackDisposition({...baseline,...change}),"forward-only");
   assert.match(customerAlertSchemaSql(76),/customer_order_alert_jobs'\) IS NULL/);
   assert.match(customerAlertSchemaSql(77),/encode\(sha256/);
