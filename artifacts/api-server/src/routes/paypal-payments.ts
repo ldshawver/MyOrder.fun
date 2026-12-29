@@ -7,9 +7,10 @@ import { requireOnlinePayments } from "../payments/config";
 import { loadTenantPaymentConfig, loadTenantPayPalMerchantId } from "../payments/tenantConfig";
 import { PayPalProvider, PayPalProviderError } from "../payments/paypal";
 import { PaymentService, PaymentServiceError } from "../payments/service";
+import { classifyPaymentHold } from "../payments/paymentHoldPreview";
 import type { PayPalTransmissionHeaders } from "../payments/provider";
 import { deductPaidOrderInventory } from "../payments/inventory";
-import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, paymentRefundsTable, paymentRecoveryInventoryReviewsTable, auditLogsTable, digitalCheckoutAttemptsTable, paymentWebhookEventsTable } from "@workspace/db";
+import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, paymentRefundsTable, paymentRecoveryInventoryReviewsTable, inventoryReservationsTable, auditLogsTable, digitalCheckoutAttemptsTable, paymentWebhookEventsTable } from "@workspace/db";
 import { and, eq, sql } from "drizzle-orm";
 import { releaseCustomerCredit } from "../payments/customerCredit";
 import { queueUberDeliveryForPaidOrder } from "../lib/uberFulfillment";
@@ -221,6 +222,48 @@ async function loadRecoveryProvider(tenantId: number, environment: string) {
 
 export function createPayPalRecoveryRouter(factory: RecoveryProviderFactory = loadRecoveryProvider): IRouter {
   const recoveryRouter: IRouter = Router();
+  // Diagnostic only: no local writes, captures, refunds, cancellation, or release.
+  recoveryRouter.get("/admin/payments/paypal/orders/:orderId/inventory-hold-preview", ...adminAuth, requirePermission("orders.refund"), requirePermission("inventory.manage"), async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const parsed = Id.safeParse(req.params.orderId);
+    if (!parsed.success) { res.status(400).json({ error: "INVALID_ORDER_ID" }); return; }
+    const orderId = parsed.data;
+    const tenantId = req.authorizedTenantId!;
+    try {
+      const [order] = await db.select({ paymentStatus: ordersTable.paymentStatus }).from(ordersTable)
+        .where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId))).limit(1);
+      if (!order) { res.status(404).json({ error: "ORDER_NOT_FOUND" }); return; }
+      const [reservation] = await db.select({ id: inventoryReservationsTable.id }).from(inventoryReservationsTable)
+        .where(and(eq(inventoryReservationsTable.orderId, orderId), eq(inventoryReservationsTable.status, "reserved"))).limit(1);
+      if (!reservation) { res.json({ outcome: "no_open_reservation", holdPreserved: true }); return; }
+      const attempts = await db.select().from(paymentAttemptsTable)
+        .where(and(eq(paymentAttemptsTable.orderId, orderId), eq(paymentAttemptsTable.tenantId, tenantId))).limit(2);
+      const [attempt] = attempts;
+      if (attempts.length !== 1 || !attempt?.providerOrderId || attempt.provider !== "paypal") {
+        res.json({ outcome: "manual_review", holdPreserved: true }); return;
+      }
+      const [capture] = await db.select({ id: paymentCapturesTable.id }).from(paymentCapturesTable)
+        .where(and(eq(paymentCapturesTable.tenantId, tenantId), eq(paymentCapturesTable.paymentAttemptId, attempt.id))).limit(1);
+      if (capture || attempt.state === "captured" || Number(attempt.capturedAmount ?? 0) > 0 || order.paymentStatus !== "unpaid") {
+        res.json({ outcome: "paid_or_capture_hold", holdPreserved: true }); return;
+      }
+      let result: Awaited<ReturnType<RecoveryProviderFactory>>;
+      try { result = await factory(tenantId, attempt.providerEnvironment); } catch {
+        res.json({ outcome: "merchant_verification_required", holdPreserved: true }); return;
+      }
+      if (!result.trustedMerchantId) { res.json({ outcome: "merchant_verification_required", holdPreserved: true }); return; }
+      let remote;
+      try { remote = await result.provider.getOrder(attempt.providerOrderId); } catch {
+        res.json({ outcome: "provider_unknown", holdPreserved: true }); return;
+      }
+      const outcome = classifyPaymentHold(remote, {
+        providerOrderId: attempt.providerOrderId, amount: attempt.requestedAmount, currency: attempt.requestedCurrency,
+        merchantId: result.trustedMerchantId, localCapture: false, paymentStatus: order.paymentStatus,
+      });
+      res.json({ outcome, holdPreserved: true });
+    } catch (error) { fail(res, error); }
+  });
+
   recoveryRouter.post("/admin/payments/paypal/orders/:orderId/recover-closed-review", ...adminAuth, requirePermission("orders.refund"), async (req, res) => {
     try {
       const orderId = Id.parse(req.params.orderId); const body = Recovery.parse(req.body); const actor = req.dbUser!; const tenantId = req.authorizedTenantId!;
