@@ -6,6 +6,18 @@ const config: EnabledPaymentConfig = { enabled: true, provider: "paypal", mode: 
 function json(body: unknown, status = 200) { return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }); }
 
 describe("PayPal provider", () => {
+  it.each([[undefined, true], [{ authorizations: [] }, true], [{ authorizations: [{ id: "AUTH1" }] }, false], [{ authorizations: null }, false], ["invalid", false]])(
+    "checks authorization evidence in read-only order responses", async (payments, noProviderAuthorization) => {
+      const fetcher = vi.fn().mockResolvedValueOnce(json({ access_token: "token" })).mockResolvedValueOnce(json({
+        id: "ORDER1", status: "VOIDED",
+        purchase_units: [{ amount: { value: "10.80", currency_code: "USD" }, payee: { merchant_id: "merchant" }, payments }],
+      }));
+      const order = await new PayPalProvider(config, fetcher as typeof fetch).getOrder("ORDER1");
+      expect(order.noProviderAuthorization).toBe(noProviderAuthorization);
+      expect(fetcher.mock.calls[1][1].method).toBe("GET");
+    },
+  );
+
   it("configures Google Pay on the provider order without changing the server amount", async () => {
     const amount = { value: "10.80", currency: "USD" };
     const fetcher = vi.fn()
