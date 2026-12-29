@@ -50,6 +50,14 @@ describe("customer product options", () => {
       .toEqual([[11, "Small", "20.00"], [12, "Medium", "22.00"], [13, "Large", "24.00"]]);
   });
 
+  it("keeps combined stock and single-location availability distinct in the admin catalogue", () => {
+    const route = readFileSync(new URL("../catalogue-products.ts", import.meta.url), "utf8");
+    expect(route).toContain('a.available_quantity::text ELSE NULL END AS "availableQuantity"');
+    expect(route).toContain('a.max_location_available::text ELSE NULL END AS "maxLocationAvailable"');
+    expect(route).toContain("WHEN cp.location_evaluation = 'PER_LOCATION' THEN a.max_location_available >= co.consumption_quantity");
+    expect(route).toContain("ELSE a.available_quantity >= co.consumption_quantity END AS orderable");
+  });
+
   it("queries tenant-scoped active, non-held options", () => {
     const customerQuery = readFileSync(new URL("../../lib/catalogueSellable.ts", import.meta.url), "utf8");
     for (const predicate of ["co.tenant_id = ${tenantId}", "co.active = true", "option_values AS \"optionValues\"", "ci.is_available IS NOT TRUE", "showCatalogueStockIndicator", "archived", "safeOnlyDuplicate", "complianceHold"]) {
