@@ -30,43 +30,43 @@ export const FROZEN_RELEASE = Object.freeze({
   tree: "62b17c618a039694e9208f32b0c5ec61f733d644",
 });
 export const APPROVED_RELEASE = Object.freeze({
-  sha: "3f274ff7042d5dd5b85b500286256b24163974af",
-  tree: "b94876e47b32e3d827d99dcd143aed5c1e7e908e",
+  sha: "780476d673b3e71005c277ce82c202d7c9add90b",
+  tree: "1b9afc1f1ed90110601c8e8f64078ff4f980af9c",
   // Production's containerd-backed Docker image store reports the immutable
   // manifest digest as image.Id. Keep registry manifests and their referenced
   // image-config digests separate so neither identity can stand in for the other.
   manifests: Object.freeze({
-    api: "sha256:9086204d9936343416162011fd8bb56219ef6f44f2f457df6ee042b997a8e1c3",
-    platform: "sha256:562112be91f8f51a261b0f48183b6d34e1c1b61c5cac1004093e949790a9474a",
-    migrate: "sha256:9afd6366876629b1d9a2d8e05f26e3fc09f8e7ab573551e49acb4b8b43b33c87",
+    api: "sha256:282153eec3ff91adf8d4f75a9fff27524ef052b634d69be8a9c8a398be621294",
+    platform: "sha256:d7c91ab1a1676533794611683f2058eeaa2b25d5f85dcb094cf60eb592573fae",
+    migrate: "sha256:e63563ec322cb4aac38e9a1e996eb8e99229527a5031ac8bfcabec161441de33",
   }),
   configs: Object.freeze({
-    api: "sha256:619bdc0574fb887b57bd6352b241220ea7c0623d09d8d59e1db470fa568e1ff7",
-    platform: "sha256:43630f15e7ce4f2f660f0e046f4faaaca78705c59962b0946fef6d0674d8fd71",
-    migrate: "sha256:61ef354f00302d4c4e0a213e054e95c12f4bf685c34883f7620a9aee594f32ea",
+    api: "sha256:4ab8a3bef7e5ad2ebede293633b141954ef3955d1c3e387967c935378858fda8",
+    platform: "sha256:9d2c1d6ab0106a576e323660a17204d9dac7bdba653809a1d646a7c9374d8b19",
+    migrate: "sha256:bd243388e2a6619551e78ae22ed0c79e8d3cedf0c27f9341cfebb787699ca79b",
   }),
   revisions: Object.freeze({
-    api: "3f274ff7042d5dd5b85b500286256b24163974af",
-    platform: "3f274ff7042d5dd5b85b500286256b24163974af",
-    migrate: "3f274ff7042d5dd5b85b500286256b24163974af",
+    api: "780476d673b3e71005c277ce82c202d7c9add90b",
+    platform: "780476d673b3e71005c277ce82c202d7c9add90b",
+    migrate: "780476d673b3e71005c277ce82c202d7c9add90b",
   }),
   references: Object.freeze({
-    api: "ghcr.io/ldshawver/myorder-api@sha256:9086204d9936343416162011fd8bb56219ef6f44f2f457df6ee042b997a8e1c3",
-    platform: "ghcr.io/ldshawver/myorder-platform@sha256:562112be91f8f51a261b0f48183b6d34e1c1b61c5cac1004093e949790a9474a",
-    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:9afd6366876629b1d9a2d8e05f26e3fc09f8e7ab573551e49acb4b8b43b33c87",
+    api: "ghcr.io/ldshawver/myorder-api@sha256:282153eec3ff91adf8d4f75a9fff27524ef052b634d69be8a9c8a398be621294",
+    platform: "ghcr.io/ldshawver/myorder-platform@sha256:d7c91ab1a1676533794611683f2058eeaa2b25d5f85dcb094cf60eb592573fae",
+    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:e63563ec322cb4aac38e9a1e996eb8e99229527a5031ac8bfcabec161441de33",
   }),
 });
 // Candidate is pinned separately; this alternate controller is for FAQ/report-only
 // application code, with no reviewed-v1 payment writer.
 export const APPROVED_REVIEWED_CHECKOUT_WRITER=false;
-const FAQ_ONLY_CANDIDATE_SHA="3f274ff7042d5dd5b85b500286256b24163974af";
-const FAQ_ONLY_CANDIDATE_TREE="b94876e47b32e3d827d99dcd143aed5c1e7e908e";
+const FAQ_ONLY_CANDIDATE_SHA="780476d673b3e71005c277ce82c202d7c9add90b";
+const FAQ_ONLY_CANDIDATE_TREE="1b9afc1f1ed90110601c8e8f64078ff4f980af9c";
 const APPROVED_PREDECESSOR = Object.freeze({
-  // Last successful guarded production deployment (run 52189652530).
+  // Required predecessor is the exact #473 release; preflight independently rechecks it before deployment.
   // Preflight rechecks the actual runtime. This rollback target is application-only.
-  sha: "bdaee80ee7425a1116eba66744b7df4197e67928",
-  api: "sha256:1e0af42ee10470ac470df73942283ab6e743d7447318fa7899fdab0aaa9aa8ee",
-  platform: "sha256:49e26dcb0fb6c64243be1e8492d82d7da5ab03f912b8bfe4cb24907fb3b64c14",
+  sha: "3f274ff7042d5dd5b85b500286256b24163974af",
+  api: "sha256:9086204d9936343416162011fd8bb56219ef6f44f2f457df6ee042b997a8e1c3",
+  platform: "sha256:562112be91f8f51a261b0f48183b6d34e1c1b61c5cac1004093e949790a9474a",
 });
 export const PRODUCTION_BASELINE = Object.freeze({
   // Verified from the live Compose containers before preparing this release.
