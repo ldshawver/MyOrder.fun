@@ -11,7 +11,8 @@ export const POS_INVENTORY_STRICT_MODE = process.env.POS_INVENTORY_STRICT_MODE =
 type ReservationSumRow = { reservedQuantity: unknown };
 type NegativeAvailabilityRow = { productId: number; locationId: number; quantityOnHand: unknown; activeReserved: unknown; available: unknown };
 type OrphanReservationRow = { reservationId: number; orderId: number; catalogItemId: number; locationId: number; reason: string };
-type MismatchedDeductionRow = { reservationId: number; orderId: number; catalogItemId: number; locationId: number; quantity: number };
+type ReservationReviewRow = { reservationId: number; orderId: number; orderItemId: number | null; catalogItemId: number; locationId: number; quantity: number; quantityExact: string };
+type MismatchedDeductionRow = ReservationReviewRow & { reason: "missing_order_item" | "ambiguous_legacy_order_item" | "missing_deduction_snapshot" };
 
 function rowsFrom<T>(result: unknown): T[] {
   if (Array.isArray(result)) return result as T[];
@@ -59,13 +60,22 @@ export async function collectInventoryReconcileReport(tenantId: number): Promise
   negativeAvailability: NegativeAvailabilityRow[];
   mismatchedDeductions: MismatchedDeductionRow[];
   expiredReservations: number;
+  paymentProtectedExpiredReservations: number;
+  expiredWithoutActivePaymentAttempt: number;
+  missingSaleMovements: ReservationReviewRow[];
 }> {
-  const expiredReservations = Number(rowsFrom<{ count: unknown }>(await db.execute(sql`
-    SELECT count(*)::int AS count
-    FROM inventory_reservations
-    WHERE status = 'reserved' AND expires_at <= now()
-      AND order_id IN (SELECT id FROM orders WHERE tenant_id = ${tenantId})
-  `))[0]?.count ?? 0);
+  const expired = rowsFrom<{ total: number; protected: number }>(await db.execute(sql`
+    SELECT count(*)::int AS total,
+      count(*) FILTER (WHERE EXISTS (
+        SELECT 1 FROM payment_attempts p WHERE p.order_id = r.order_id AND p.tenant_id = ${tenantId}
+        AND p.state IN ('creating','created','approved','capturing','reconciliation_required')
+      ))::int AS protected
+    FROM inventory_reservations r
+    JOIN orders o ON o.id = r.order_id AND o.tenant_id = ${tenantId}
+    WHERE r.status = 'reserved' AND r.expires_at <= now()
+  `))[0];
+  const expiredReservations = Number(expired?.total ?? 0);
+  const paymentProtectedExpiredReservations = Number(expired?.protected ?? 0);
 
   const orphanReservations = rowsFrom<OrphanReservationRow>(await db.execute(sql`
     SELECT r.id AS "reservationId", r.order_id AS "orderId", r.catalog_item_id AS "catalogItemId", r.location_id AS "locationId",
@@ -96,16 +106,55 @@ export async function collectInventoryReconcileReport(tenantId: number): Promise
     HAVING ib.quantity_on_hand < COALESCE(SUM(r.quantity) FILTER (WHERE r.status = 'reserved' AND (r.expires_at > now() OR EXISTS (SELECT 1 FROM payment_attempts p WHERE p.order_id = r.order_id AND p.tenant_id = ${tenantId} AND p.state IN ('creating','created','approved','capturing','reconciliation_required')))), 0)
   `));
 
+  // A shared-stock reservation references its physical stock SKU, not the
+  // storefront variant. Resolve modern historic reservations by their exact
+  // order-item ID; only unambiguous direct-SKU legacy rows may fall back.
   const mismatchedDeductions = rowsFrom<MismatchedDeductionRow>(await db.execute(sql`
-    SELECT r.id AS "reservationId", r.order_id AS "orderId", r.catalog_item_id AS "catalogItemId", r.location_id AS "locationId", r.quantity::int AS "quantity"
-    FROM inventory_reservations r
-    JOIN orders o ON o.id = r.order_id
-    LEFT JOIN order_items oi ON oi.order_id = r.order_id AND oi.catalog_item_id = r.catalog_item_id
-    WHERE r.status = 'confirmed' AND o.tenant_id = ${tenantId}
-      AND (oi.id IS NULL OR oi.inventory_deductions IS NULL OR oi.inventory_deductions = '[]'::jsonb)
+    WITH item_matches AS (
+      SELECT r.id, COUNT(oi.id)::int AS item_count,
+        COALESCE(bool_or(jsonb_typeof(oi.inventory_deductions) = 'array'
+          AND oi.inventory_deductions <> '[]'::jsonb), false) AS has_snapshot
+      FROM inventory_reservations r
+      JOIN orders o ON o.id = r.order_id AND o.tenant_id = ${tenantId}
+      LEFT JOIN order_items oi ON oi.order_id = r.order_id AND (
+        (r.order_item_id IS NOT NULL AND oi.id = r.order_item_id)
+        OR (r.order_item_id IS NULL AND oi.catalog_item_id = r.catalog_item_id)
+      )
+      WHERE r.status = 'confirmed'
+      GROUP BY r.id
+    )
+    SELECT r.id AS "reservationId", r.order_id AS "orderId", r.order_item_id AS "orderItemId",
+      r.catalog_item_id AS "catalogItemId", r.location_id AS "locationId", r.quantity::double precision AS quantity, r.quantity::text AS "quantityExact",
+      CASE WHEN m.item_count = 0 THEN 'missing_order_item'
+        WHEN m.item_count > 1 THEN 'ambiguous_legacy_order_item'
+        ELSE 'missing_deduction_snapshot' END AS reason
+    FROM inventory_reservations r JOIN item_matches m ON m.id = r.id
+    WHERE m.item_count <> 1 OR NOT m.has_snapshot
+    ORDER BY r.id
   `));
 
-  return { orphanReservations, negativeAvailability, mismatchedDeductions, expiredReservations };
+  // A deduction snapshot is NOT proof that a physical movement posted.
+  // Surface unmatched canonical sales separately for human reconciliation;
+  // never infer or post a compensating movement from this diagnostic.
+  const missingSaleMovements = rowsFrom<ReservationReviewRow>(await db.execute(sql`
+    SELECT r.id AS "reservationId", r.order_id AS "orderId", r.order_item_id AS "orderItemId",
+      r.catalog_item_id AS "catalogItemId", r.location_id AS "locationId", r.quantity::double precision AS quantity, r.quantity::text AS "quantityExact"
+    FROM inventory_reservations r
+    JOIN orders o ON o.id = r.order_id AND o.tenant_id = ${tenantId}
+    WHERE r.status = 'confirmed' AND NOT EXISTS (
+      SELECT 1 FROM inventory_movements m
+      WHERE m.tenant_id = ${tenantId} AND m.order_id = r.order_id
+        AND m.order_item_id IS NOT DISTINCT FROM r.order_item_id
+        AND m.catalog_item_id = r.catalog_item_id AND m.location_id = r.location_id
+        AND m.movement_type = 'sale' AND m.quantity_delta = -r.quantity
+    )
+    ORDER BY r.id
+  `));
+
+  return { orphanReservations, negativeAvailability, mismatchedDeductions, expiredReservations,
+    paymentProtectedExpiredReservations,
+    expiredWithoutActivePaymentAttempt: expiredReservations - paymentProtectedExpiredReservations,
+    missingSaleMovements };
 }
 
 export async function reconcileInventoryState(tenantId: number): Promise<Awaited<ReturnType<typeof collectInventoryReconcileReport>> & { releasedExpiredReservations: number; releasedOrphanReservations: number }> {
@@ -130,7 +179,7 @@ export async function reconcileInventoryState(tenantId: number): Promise<Awaited
       RETURNING id
     `)).length);
   }
-  if (report.negativeAvailability.length > 0 || report.mismatchedDeductions.length > 0) {
+  if (report.negativeAvailability.length > 0 || report.mismatchedDeductions.length > 0 || report.missingSaleMovements.length > 0) {
     logger.error({ report }, "Inventory reconciliation detected unsafe inventory state");
   }
   return { ...report, releasedExpiredReservations, releasedOrphanReservations };
