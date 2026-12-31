@@ -139,8 +139,10 @@ jobs:
             // already-created table for a migration it still needs to apply.
             await client.query('DROP TABLE digital_checkout_attempts');
             // Rewind chat tables created by the current-schema fixture, child first.
-            await client.query('DROP TABLE support_messages, support_threads');
+            await client.query('DROP TABLE support_escalation_jobs, support_messages, support_threads');
             await client.query('DROP TABLE zappy_campaign_impressions, zappy_campaign_recipients, zappy_campaigns');
+            // The fixture also precreates the independent tenant FAQ revision table. Migration 0101 must create it.
+            await client.query('DROP TABLE zappy_knowledge_revisions');
             // Rewind notification schema to the already-verified predecessor;
             // remove only synthetic new channel jobs in this CI database.
             await client.query("DELETE FROM order_notification_jobs WHERE notification_type IN ('csr_claim_push','csr_claim_sms')");
@@ -180,8 +182,10 @@ jobs:
             await client.query('BEGIN');
             await client.query('DROP TABLE digital_checkout_attempts');
             // Rewind chat tables created by the current-schema fixture, child first.
-            await client.query('DROP TABLE support_messages, support_threads');
+            await client.query('DROP TABLE support_escalation_jobs, support_messages, support_threads');
             await client.query('DROP TABLE zappy_campaign_impressions, zappy_campaign_recipients, zappy_campaigns');
+            // The fixture also precreates the independent tenant FAQ revision table. Migration 0101 must create it.
+            await client.query('DROP TABLE zappy_knowledge_revisions');
             // Rewind notification schema to the already-verified predecessor;
             // remove only synthetic new channel jobs in this CI database.
             await client.query("DELETE FROM order_notification_jobs WHERE notification_type IN ('csr_claim_push','csr_claim_sms')");
@@ -200,6 +204,52 @@ jobs:
           }
           NODE
           pnpm db:migrate
+      - name: Apply tenant knowledge migration from its immediate verified predecessor
+        working-directory: lib/db
+        env:
+          DATABASE_URL: postgres://myorder_ci@localhost:5432/myorder_p0_owner_approval_checkout_ci
+          DB_SSL: "false"
+        run: |
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import pg from 'pg';
+          const entries = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')).entries;
+          const candidate = entries.findIndex(entry => entry.tag === '0101_zappy_tenant_knowledge');
+          if (candidate !== entries.length - 1 || entries[candidate - 1].tag !== '0100_zappy_adi_csr_handoff') throw new Error('Unexpected knowledge predecessor');
+          const digest = createHash('sha256').update(readFileSync(`drizzle/${entries[candidate].tag}.sql`)).digest('hex');
+          const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+          await client.connect();
+          try {
+            const { rows } = await client.query('SELECT current_database() AS name');
+            if (rows[0].name !== 'myorder_p0_owner_approval_checkout_ci') throw new Error('Expected disposable CI database');
+            await client.query('BEGIN');
+            const ledger = await client.query('SELECT id, hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id');
+            const last = ledger.rows.at(-1);
+            if (ledger.rows.length !== entries.length || last.hash !== digest || last.created_at !== String(entries[candidate].when)) throw new Error('Unexpected current CI migration ledger');
+            await client.query('DROP TABLE zappy_knowledge_revisions');
+            await client.query('DELETE FROM drizzle.__drizzle_migrations WHERE id=$1 AND hash=$2 AND created_at=$3', [last.id, digest, entries[candidate].when]);
+            await client.query('COMMIT');
+          } finally {
+            await client.end();
+          }
+          NODE
+          pnpm db:migrate
+          node --input-type=module <<'NODE'
+          import { createHash } from 'node:crypto';
+          import { readFileSync } from 'node:fs';
+          import pg from 'pg';
+          const entries = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')).entries;
+          const last = entries.at(-1);
+          const hash = createHash('sha256').update(readFileSync(`drizzle/${last.tag}.sql`)).digest('hex');
+          const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
+          await client.connect();
+          try {
+            const ledger = await client.query('SELECT hash,created_at FROM drizzle.__drizzle_migrations ORDER BY id');
+            if (ledger.rows.length !== entries.length || ledger.rows.at(-1).hash !== hash || ledger.rows.at(-1).created_at !== String(last.when)) throw new Error('Knowledge migration was not applied exactly');
+            if ((await client.query('SELECT count(*)::int AS count FROM zappy_knowledge_revisions')).rows[0].count !== 0) throw new Error('Unexpected seeded knowledge');
+          } finally { await client.end(); }
+          NODE
       - name: Run PostgreSQL-backed closed PayPal payment recovery
         env:
           MYORDER_CHECKOUT_DATABASE_URL: postgres://myorder_ci@localhost:5432/myorder_p0_owner_approval_checkout_ci
@@ -211,7 +261,7 @@ jobs:
       - run: pnpm --filter @workspace/scripts inventory:lockdown
       - run: pnpm test
       - name: Verify payment approval, storage recovery and unpaid customer messaging
-        run: pnpm --filter @workspace/platform exec vitest run src/components/__tests__/PayPalCheckoutButton.dom.test.tsx src/components/__tests__/PayPalCheckoutButton.test.tsx src/components/__tests__/CustomerOrderStage.payment.dom.test.tsx src/components/__tests__/SessionActivityGuard.dom.test.tsx src/components/__tests__/zappy-login-campaign.dom.test.tsx
+        run: pnpm --filter @workspace/platform exec vitest run src/components/__tests__/PayPalCheckoutButton.dom.test.tsx src/components/__tests__/PayPalCheckoutButton.test.tsx src/components/__tests__/CustomerOrderStage.payment.dom.test.tsx src/components/__tests__/SessionActivityGuard.dom.test.tsx src/components/__tests__/zappy-login-campaign.dom.test.tsx src/pages/__tests__/zappy-concierge-cart.dom.test.tsx src/components/__tests__/staff-zappy-chat.test.tsx src/components/__tests__/zappy-knowledge.dom.test.tsx
       - name: Validate migration history, lineage, and schema fingerprints
         run: >-
           pnpm --filter @workspace/db exec tsx --test

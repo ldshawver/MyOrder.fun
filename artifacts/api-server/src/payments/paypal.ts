@@ -84,7 +84,7 @@ function validMoney(value: Json | undefined): value is Json & { value: string; c
 }
 
 export class PayPalProviderError extends Error {
-  constructor(public readonly failureClass: "declined" | "timeout" | "provider_error" | "invalid_response" | "unknown_outcome", message: string) { super(message); this.name = "PayPalProviderError"; }
+  constructor(public readonly failureClass: "declined" | "timeout" | "provider_error" | "invalid_response" | "unknown_outcome", message: string, public readonly providerIssue?: "INSTRUMENT_DECLINED" | "ORDER_NOT_APPROVED") { super(message); this.name = "PayPalProviderError"; }
 }
 
 export class PayPalProvider implements PaymentProvider {
@@ -131,7 +131,14 @@ export class PayPalProvider implements PaymentProvider {
     }
     const body = await boundedJson(response);
     if (!response.ok) {
-      if (response.status === 422) throw new PayPalProviderError("declined", `PayPal request rejected (${response.status})`);
+      if (response.status === 422) {
+        // HTTP 422 alone is not proof of a funding decline (it can also
+        // mean ORDER_ALREADY_CAPTURED). Retain only exact allowlisted issues.
+        const details = Array.isArray(body.details) ? body.details : [];
+        const issues = details.map(detail => detail && typeof detail === "object" ? (detail as Json).issue : null);
+        const providerIssue = issues.length === 1 && (issues[0] === "INSTRUMENT_DECLINED" || issues[0] === "ORDER_NOT_APPROVED") ? issues[0] : undefined;
+        throw new PayPalProviderError("declined", `PayPal request rejected (${response.status})`, providerIssue);
+      }
       if (requestId && response.status >= 500) {
         throw new PayPalProviderError("unknown_outcome", `PayPal request outcome is unknown (${response.status})`);
       }
