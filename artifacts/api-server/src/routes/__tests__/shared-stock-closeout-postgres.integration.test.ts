@@ -54,6 +54,32 @@ suite("shared-stock reservations and closeout (PostgreSQL 16)", () => {
     });
   }
 
+  it("reports shared-stock deductions, fractional ledger exceptions, and protected expiry without modifying records", async () => {
+    const f = await fixture("20");
+    const authority = await import("../../lib/inventoryAuthority");
+    const variant = (await model.db.insert(model.catalogItemsTable).values({ tenantId: f.tenant.id, name: "Retail variant", category: "Menu", price: "10", isAvailable: true }).returning())[0]!;
+    const verified = await f.order();
+    await model.pool.query("UPDATE order_items SET catalog_item_id=$1 WHERE id=$2", [variant.id, verified.item.id]);
+    await model.db.transaction(tx => reservations.reserveCheckoutInventoryByOrderType(tx, f.tenant.id, verified.row.id, f.product.id, "3.5", "ONLINE", verified.item.id, "PER_LOCATION"));
+    const deductions = await model.db.transaction(tx => reservations.confirmInventoryReservationsForOrder(tx, f.tenant.id, verified.row.id, { id: f.actor.id, email: f.actor.email, role: "admin" }));
+    await model.pool.query("UPDATE order_items SET inventory_deductions=$1::jsonb WHERE id=$2", [JSON.stringify(deductions), verified.item.id]);
+    const historical = await f.order();
+    await model.pool.query("UPDATE order_items SET catalog_item_id=$1, inventory_deductions=$2::jsonb WHERE id=$3", [variant.id, JSON.stringify([{ locationId: f.location.id, quantity: 0.125 }]), historical.item.id]);
+    const missing = await model.pool.query("INSERT INTO inventory_reservations(order_id,order_item_id,catalog_item_id,location_id,quantity,status,idempotency_key,expires_at) VALUES($1,$2,$3,$4,.125,'confirmed',$5,now()) RETURNING id", [historical.row.id,historical.item.id,f.product.id,f.location.id,`audit-missing-${historical.row.id}`]);
+    const protectedOrder = await f.order(); const expiredOrder = await f.order();
+    for (const order of [protectedOrder, expiredOrder]) {
+      await model.pool.query("INSERT INTO inventory_reservations(order_id,order_item_id,catalog_item_id,location_id,quantity,status,idempotency_key,expires_at) VALUES($1,$2,$3,$4,.5,'reserved',$5,now()-interval '1 hour')", [order.row.id,order.item.id,f.product.id,f.location.id,`audit-expired-${order.row.id}`]);
+    }
+    await model.pool.query("INSERT INTO payment_attempts(tenant_id,order_id,provider,provider_environment,idempotency_key,requested_amount,requested_currency,state) VALUES($1,$2,'paypal','sandbox',$3,10,'USD','reconciliation_required')", [f.tenant.id, protectedOrder.row.id, `audit-payment-${protectedOrder.row.id}`]);
+    const snapshot = async () => (await model.pool.query("SELECT id,status,quantity::text FROM inventory_reservations WHERE catalog_item_id=$1 ORDER BY id", [f.product.id])).rows;
+    const before = await snapshot();
+    const report = await authority.collectInventoryReconcileReport(f.tenant.id);
+    expect(report.mismatchedDeductions).toEqual([]);
+    expect(report.missingSaleMovements).toEqual([expect.objectContaining({ reservationId: missing.rows[0].id, orderItemId: historical.item.id, quantity: 0.125, quantityExact: "0.125000" })]);
+    expect(report).toMatchObject({ expiredReservations: 2, paymentProtectedExpiredReservations: 1, expiredWithoutActivePaymentAttempt: 1 });
+    expect(await snapshot()).toEqual(before);
+  });
+
   it("serializes concurrent reservations so only one of two competing shared-stock holds succeeds", async () => {
     const f = await fixture("3.5"); const [left, right] = await Promise.all([f.order(), f.order()]);
     const held = await Promise.all([
