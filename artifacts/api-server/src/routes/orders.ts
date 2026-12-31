@@ -510,7 +510,9 @@ function queryRows<T>(value: unknown): T[] {
 // The new storefront sends option IDs. Resolve them under the authorized tenant
 // before the existing conversion and order schemas see a catalogue identity.
 router.use(async (req, res, next) => {
-  if (req.method !== "POST" || !CUSTOMER_CHECKOUT_POST_PATHS.has(req.path)) { next(); return; }
+  // Digital preparation uses this same option mapping but deliberately retains
+  // its stricter approval gate and does not accept staff member impersonation.
+  if (req.method !== "POST" || !(CUSTOMER_CHECKOUT_POST_PATHS.has(req.path) || req.path === "/checkout/digital/prepare")) { next(); return; }
   const singleLine = req.path === "/cart/availability";
   const incoming = singleLine ? [req.body] : (req.body as { items?: unknown } | undefined)?.items;
   if (!Array.isArray(incoming) || !incoming.some(line => line && typeof line === "object" && "optionId" in line)) { next(); return; }
@@ -1428,7 +1430,7 @@ router.post("/checkout/digital/prepare", async (req, res): Promise<void> => {
       isCurrentEmployee: actor.isCurrentEmployee === true,
     });
     await requireCartLinesAvailable(verified.lines, tenantId, { includeLocal: false });
-    const plan = await buildServerCheckoutPlan(tenantId, verified.lines, new Map());
+    const plan = await buildServerCheckoutPlan(tenantId, verified.lines, (req as OptionCheckoutRequest).selectedOptionByCatalog ?? new Map());
     const requestHash = createHash("sha256").update(JSON.stringify({
       paymentMethod: body.data.paymentMethod,
       items: verified.lines.map(line => ({ catalogItemId: line.catalog_item_id, quantity: line.quantity, unitPrice: line.unit_price })),
@@ -1439,7 +1441,15 @@ router.post("/checkout/digital/prepare", async (req, res): Promise<void> => {
       eq(digitalCheckoutAttemptsTable.idempotencyKey, idempotencyKey),
     )).limit(1);
     if (existing) {
-      if ((existing.checkoutSnapshot as { requestHash?: string }).requestHash !== requestHash) {
+      // Keep the historical request hash compatible with earlier attempts,
+      // but never replay a cart whose immutable option identity was replaced.
+      const currentOptions = plan.lines.map(line => [line.catalogItemId, line.optionId, line.quantity]).sort((a, b) => a[0]! - b[0]!);
+      const storedPlan = z.array(z.object({
+        catalogItemId: z.number().int().positive(), optionId: z.number().int().positive(), quantity: z.number().int().positive(),
+      })).safeParse(existing.stockMappingSnapshot);
+      const storedOptions = storedPlan.success ? storedPlan.data.map(line => [line.catalogItemId, line.optionId, line.quantity]).sort((a, b) => a[0]! - b[0]!) : null;
+      if ((existing.checkoutSnapshot as { requestHash?: string }).requestHash !== requestHash
+          || JSON.stringify(currentOptions) !== JSON.stringify(storedOptions)) {
         res.status(409).json({ error: "Idempotency key was already used for a different checkout" });
         return;
       }
