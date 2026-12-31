@@ -7,6 +7,7 @@ export const notificationPreferencesSchema = z
   .object({
     inAppAlerts: z.boolean().default(true),
     smsTexts: z.boolean().default(true),
+    pickupReminderSms: z.boolean().optional(),
     emails: z.boolean().default(true),
     inAppAlertMode: inAppAlertModeSchema.default("sound"),
   })
@@ -29,6 +30,7 @@ export function normalizeNotificationPreferences(raw: unknown): NotificationPref
   const candidate = {
     inAppAlerts: legacy.inAppAlerts ?? true,
     smsTexts: legacy.smsTexts ?? true,
+    ...(typeof legacy.pickupReminderSms === "boolean" ? { pickupReminderSms: legacy.pickupReminderSms } : {}),
     emails: legacy.emails ?? true,
     inAppAlertMode: legacy.inAppAlertMode ?? normalizeLegacyInAppMode(legacy.orderAlerts),
   };

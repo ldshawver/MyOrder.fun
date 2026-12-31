@@ -2275,6 +2275,7 @@ export const GetCurrentUserResponse = zod.object({
   "notificationPreferences": zod.object({
   "inAppAlerts": zod.boolean(),
   "smsTexts": zod.boolean(),
+  "pickupReminderSms": zod.boolean().optional().describe('Explicit opt-in for pickup reminder texts; absent is off.'),
   "emails": zod.boolean(),
   "inAppAlertMode": zod.enum(['silent', 'sound', 'vibrate', 'sound_vibrate'])
 }).optional(),
@@ -2302,6 +2303,7 @@ export const UpdateCurrentUserBody = zod.object({
   "notificationPreferences": zod.object({
   "inAppAlerts": zod.boolean(),
   "smsTexts": zod.boolean(),
+  "pickupReminderSms": zod.boolean().optional().describe('Explicit opt-in for pickup reminder texts; absent is off.'),
   "emails": zod.boolean(),
   "inAppAlertMode": zod.enum(['silent', 'sound', 'vibrate', 'sound_vibrate'])
 }).nullish(),
@@ -2326,6 +2328,7 @@ export const UpdateCurrentUserResponse = zod.object({
   "notificationPreferences": zod.object({
   "inAppAlerts": zod.boolean(),
   "smsTexts": zod.boolean(),
+  "pickupReminderSms": zod.boolean().optional().describe('Explicit opt-in for pickup reminder texts; absent is off.'),
   "emails": zod.boolean(),
   "inAppAlertMode": zod.enum(['silent', 'sound', 'vibrate', 'sound_vibrate'])
 }).optional(),
@@ -2361,6 +2364,7 @@ export const ListUsersResponse = zod.object({
   "notificationPreferences": zod.object({
   "inAppAlerts": zod.boolean(),
   "smsTexts": zod.boolean(),
+  "pickupReminderSms": zod.boolean().optional().describe('Explicit opt-in for pickup reminder texts; absent is off.'),
   "emails": zod.boolean(),
   "inAppAlertMode": zod.enum(['silent', 'sound', 'vibrate', 'sound_vibrate'])
 }).optional(),
@@ -2401,6 +2405,7 @@ export const UpdateUserRoleResponse = zod.object({
   "notificationPreferences": zod.object({
   "inAppAlerts": zod.boolean(),
   "smsTexts": zod.boolean(),
+  "pickupReminderSms": zod.boolean().optional().describe('Explicit opt-in for pickup reminder texts; absent is off.'),
   "emails": zod.boolean(),
   "inAppAlertMode": zod.enum(['silent', 'sound', 'vibrate', 'sound_vibrate'])
 }).optional(),
@@ -2488,6 +2493,7 @@ export const ListPendingUsersResponse = zod.object({
   "notificationPreferences": zod.object({
   "inAppAlerts": zod.boolean(),
   "smsTexts": zod.boolean(),
+  "pickupReminderSms": zod.boolean().optional().describe('Explicit opt-in for pickup reminder texts; absent is off.'),
   "emails": zod.boolean(),
   "inAppAlertMode": zod.enum(['silent', 'sound', 'vibrate', 'sound_vibrate'])
 }).optional(),
@@ -2547,6 +2553,7 @@ export const AdminUpdateUserRoleResponse = zod.object({
   "notificationPreferences": zod.object({
   "inAppAlerts": zod.boolean(),
   "smsTexts": zod.boolean(),
+  "pickupReminderSms": zod.boolean().optional().describe('Explicit opt-in for pickup reminder texts; absent is off.'),
   "emails": zod.boolean(),
   "inAppAlertMode": zod.enum(['silent', 'sound', 'vibrate', 'sound_vibrate'])
 }).optional(),

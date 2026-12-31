@@ -533,6 +533,13 @@
       "when": 1799478000000,
       "tag": "0101_zappy_tenant_knowledge",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1799481600000,
+      "tag": "0102_customer_order_credit_alerts",
+      "breakpoints": true
     }
   ]
 }

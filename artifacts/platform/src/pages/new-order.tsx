@@ -548,6 +548,7 @@ export default function NewOrder() {
       headers: { "Content-Type": "application/json", "Idempotency-Key": digitalPreparationKey.current ??= `digital-prepare:${crypto.randomUUID()}`, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify({
         items: checkoutOptionLines(cart), paymentMethod: "paypal",
+        checkoutTaxQuoteToken: checkoutQuote.checkoutTaxQuoteToken,
         checkoutConversionToken: conversionPreview.checkoutConversionToken ?? conversionPreview.conversionToken,
         checkoutConversionSnapshot: checkoutSnapshotFromConversion(conversionPreview),
         checkoutConfirmation: { acceptedAllSalesFinal: true, confirmedAt: conversionPreview.confirmation.confirmedAt, legalDisclaimerText: conversionPreview.confirmation.legalDisclaimerText },
