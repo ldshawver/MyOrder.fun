@@ -118,3 +118,30 @@ export async function restoreCustomerCredit(tx: Tx, input: { tenantId: number; c
   const [entry] = await tx.insert(customerCreditLedgerTable).values({ tenantId: input.tenantId, accountId: account.id, customerId: input.customerId, entryType: "refund_restoration", amount: money(input.amountCents), reason: input.reason, actorUserId: input.actorUserId, orderId: input.orderId, paymentRefundId: input.paymentRefundId, idempotencyKey: input.idempotencyKey }).returning();
   return { account: updated, entry, idempotent: false };
 }
+
+// Attempt-native holds reuse the credit account's existing reserved balance.
+// The immutable per-attempt ledger key owns this hold before an order exists.
+// Completion links its consumption to the newly created paid order.
+export async function reserveDigitalCheckoutCredit(tx: Tx, input: { tenantId: number; customerId: number; attemptId: number; amountCents: number }) {
+  if (!Number.isSafeInteger(input.amountCents) || input.amountCents <= 0) throw new CustomerCreditError(400, "INVALID_CREDIT_AMOUNT", "Invalid digital checkout credit");
+  const account = await lockedAccount(tx, input.tenantId, input.customerId);
+  const key = `digital-reserve:${input.attemptId}`;
+  const [existing] = await tx.select().from(customerCreditLedgerTable).where(and(eq(customerCreditLedgerTable.tenantId, input.tenantId), eq(customerCreditLedgerTable.idempotencyKey, key))).limit(1);
+  if (existing) throw new CustomerCreditError(409, "CREDIT_RESERVATION_MISMATCH", "Digital credit hold already exists");
+  if (cents(account.amountOwed) > 0 || input.amountCents > cents(account.balance) - cents(account.reservedBalance)) throw new CustomerCreditError(409, "INSUFFICIENT_CUSTOMER_CREDIT", "Insufficient Customer Credit");
+  await tx.update(customerCreditAccountsTable).set({ reservedBalance: money(cents(account.reservedBalance) + input.amountCents) }).where(eq(customerCreditAccountsTable.id, account.id));
+  await tx.insert(customerCreditLedgerTable).values({ tenantId: input.tenantId, accountId: account.id, customerId: input.customerId, entryType: "order_reservation", amount: money(-input.amountCents), reason: "Reserved for digital checkout", actorUserId: input.customerId, idempotencyKey: key });
+}
+
+export async function resolveDigitalCheckoutCredit(tx: Tx, input: { tenantId: number; customerId: number; attemptId: number; amountCents: number; orderId?: number }) {
+  if (input.amountCents === 0) return;
+  const account = await lockedAccount(tx, input.tenantId, input.customerId);
+  const [hold] = await tx.select().from(customerCreditLedgerTable).where(and(eq(customerCreditLedgerTable.tenantId, input.tenantId), eq(customerCreditLedgerTable.idempotencyKey, `digital-reserve:${input.attemptId}`))).limit(1);
+  const [resolution] = await tx.select().from(customerCreditLedgerTable).where(and(eq(customerCreditLedgerTable.tenantId, input.tenantId), eq(customerCreditLedgerTable.idempotencyKey, `digital-resolve:${input.attemptId}`))).limit(1);
+  if (resolution || !hold || hold.customerId !== input.customerId || hold.entryType !== "order_reservation" || cents(hold.amount) !== -input.amountCents || input.amountCents > cents(account.reservedBalance)) throw new CustomerCreditError(409, "CREDIT_RESERVATION_MISMATCH", "Digital credit hold could not be resolved");
+  await tx.update(customerCreditAccountsTable).set({
+    reservedBalance: money(cents(account.reservedBalance) - input.amountCents),
+    ...(input.orderId ? { balance: money(cents(account.balance) - input.amountCents) } : {}),
+  }).where(eq(customerCreditAccountsTable.id, account.id));
+  await tx.insert(customerCreditLedgerTable).values({ tenantId: input.tenantId, accountId: account.id, customerId: input.customerId, entryType: input.orderId ? "payment_consumption" : "reservation_release", amount: money(input.orderId ? -input.amountCents : input.amountCents), reason: input.orderId ? "Consumed by verified digital payment" : "Cancelled unpaid digital checkout", actorUserId: input.customerId, orderId: input.orderId, idempotencyKey: `digital-resolve:${input.attemptId}` });
+}

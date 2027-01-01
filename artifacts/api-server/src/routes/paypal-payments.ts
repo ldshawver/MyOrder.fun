@@ -1,3 +1,5 @@
+import { hasSpeedHandoff, readSpeedHandoff, SPEED_HANDOFF_CUSTOMER_TERMS } from "../payments/speedHandoff";
+import { readReviewedDigitalFinancial, reviewedQuoteMatchesLines } from "../payments/reviewedDigitalQuote";
 import { Router, type IRouter, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
@@ -7,11 +9,12 @@ import { requireOnlinePayments } from "../payments/config";
 import { loadTenantPaymentConfig, loadTenantPayPalMerchantId } from "../payments/tenantConfig";
 import { PayPalProvider, PayPalProviderError } from "../payments/paypal";
 import { PaymentService, PaymentServiceError } from "../payments/service";
+import { classifyPaymentHold } from "../payments/paymentHoldPreview";
 import type { PayPalTransmissionHeaders } from "../payments/provider";
 import { deductPaidOrderInventory } from "../payments/inventory";
-import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, paymentRefundsTable, paymentRecoveryInventoryReviewsTable, auditLogsTable, digitalCheckoutAttemptsTable, paymentWebhookEventsTable } from "@workspace/db";
-import { and, eq, sql } from "drizzle-orm";
-import { releaseCustomerCredit } from "../payments/customerCredit";
+import { db, ordersTable, paymentAttemptsTable, paymentCapturesTable, paymentRefundsTable, paymentRecoveryInventoryReviewsTable, inventoryReservationsTable, auditLogsTable, digitalCheckoutAttemptsTable, paymentWebhookEventsTable } from "@workspace/db";
+import { and, eq, isNull, sql, inArray } from "drizzle-orm";
+import { releaseCustomerCredit, resolveDigitalCheckoutCredit, CustomerCreditError } from "../payments/customerCredit";
 import { queueUberDeliveryForPaidOrder } from "../lib/uberFulfillment";
 import { logger } from "../lib/logger";
 import { requireTenantContext } from "../lib/tenantContext";
@@ -38,7 +41,7 @@ function key(value: unknown): string {
 async function service(tenantId: number) { const config = requireOnlinePayments(await loadTenantPaymentConfig(tenantId)); return new PaymentService(config, new PayPalProvider(config)); }
 function fail(res: Response, error: unknown) {
   const known = error as { statusCode?: number; code?: string };
-  res.status(known.statusCode ?? 502).json({ error: known.code ?? "PAYMENT_PROVIDER_ERROR" });
+  res.status(known.statusCode ?? (error instanceof CustomerCreditError ? error.status : 502)).json({ error: known.code ?? "PAYMENT_PROVIDER_ERROR" });
 }
 
 /**
@@ -84,11 +87,107 @@ router.get("/payments/config", ...customerAuth, async (req, res) => {
 // Attempt-native checkout deliberately has no /orders/:id before capture.
 // These endpoints coexist with the legacy order-first endpoints for recovery
 // of historical orders only; new storefront checkout must use these paths.
+// Do not let an attempt ID address the unrelated orders table.
+router.get("/payments/paypal/attempts/active", ...customerAuth, async (req, res) => {
+  try {
+    const [attempt] = await db.select({ attemptId: digitalCheckoutAttemptsTable.id, state: digitalCheckoutAttemptsTable.state }).from(digitalCheckoutAttemptsTable).where(and(
+      eq(digitalCheckoutAttemptsTable.tenantId, req.authorizedTenantId!), eq(digitalCheckoutAttemptsTable.customerId, req.dbUser!.id),
+      inArray(digitalCheckoutAttemptsTable.state, ["creating", "created", "approved", "capturing", "captured", "reconciliation_required"]),
+    )).limit(1);
+    res.setHeader("Cache-Control", "no-store");
+    res.json(attempt ?? null);
+  } catch (error) { fail(res, error); }
+});
+router.get("/payments/paypal/attempts/:attemptId", ...customerAuth, async (req, res) => {
+  try {
+    const attemptId = Id.parse(req.params.attemptId);
+    const [attempt] = await db.select().from(digitalCheckoutAttemptsTable).where(and(
+      eq(digitalCheckoutAttemptsTable.id, attemptId), eq(digitalCheckoutAttemptsTable.tenantId, req.authorizedTenantId!), eq(digitalCheckoutAttemptsTable.customerId, req.dbUser!.id),
+    )).limit(1);
+    if (!attempt) throw new PaymentServiceError(404, "DIGITAL_ATTEMPT_NOT_FOUND", "Digital checkout attempt not found");
+    res.setHeader("Cache-Control", "no-store");
+    const handoff = readSpeedHandoff(attempt.checkoutSnapshot);
+    if (hasSpeedHandoff(attempt.checkoutSnapshot) && !handoff) throw new PaymentServiceError(409, "DIGITAL_ATTEMPT_CORRUPT", "Payment handoff unavailable");
+    const snapshot = attempt.checkoutSnapshot as { lines?: Array<{ catalog_display_name?: string; receipt_name?: string; quantity: number; unit_price: number }>; reviewedFinancial?: unknown; quoteExpiresAt?: string };
+    const financial = readReviewedDigitalFinancial(snapshot.reviewedFinancial);
+    if (handoff && (!financial || !Array.isArray(snapshot.lines) || !reviewedQuoteMatchesLines(financial, snapshot.lines) || !snapshot.quoteExpiresAt)) throw new PaymentServiceError(409, "DIGITAL_ATTEMPT_CORRUPT", "Payment handoff unavailable");
+    res.json({ amount: String(attempt.requestedAmount), currency: attempt.requestedCurrency, state: attempt.state,
+      ...(handoff && financial ? { handoff: { consented: !!handoff.consentAt, expiresAt: snapshot.quoteExpiresAt, terms: SPEED_HANDOFF_CUSTOMER_TERMS,
+        items: snapshot.lines!.map(line => ({ name: line.catalog_display_name ?? line.receipt_name ?? "Item", quantity: line.quantity, unitPrice: line.unit_price })),
+        subtotal: financial.merchandiseCents / 100, discount: financial.discountCents / 100, tax: financial.taxCents / 100,
+        total: financial.totalCents / 100, pickup: financial.pickup ? { ...financial.pickup, locationName: (financial.pickupSchedule as { locationName?: string } | null)?.locationName ?? null } : null, orderId: attempt.finalizedOrderId } } : {}),
+    });
+  } catch (error) { fail(res, error); }
+});
+
+// Customer consent can only be recorded by the authenticated owner of the
+// member-owned attempt. The staff review did not constitute buyer approval.
+router.post("/payments/paypal/attempts/:attemptId/consent", ...customerAuth, async (req, res) => {
+  try {
+    if (!z.object({ acceptedAllSalesFinal: z.literal(true) }).strict().safeParse(req.body).success) throw new PaymentServiceError(422, "CUSTOMER_CONSENT_REQUIRED", "Explicit final-sale confirmation is required");
+    const attemptId = Id.parse(req.params.attemptId);
+    const tenantId = req.authorizedTenantId!;
+    const actor = req.dbUser!;
+    const result = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${attemptId})`);
+      const [attempt] = await tx.select().from(digitalCheckoutAttemptsTable).where(and(
+        eq(digitalCheckoutAttemptsTable.id, attemptId), eq(digitalCheckoutAttemptsTable.tenantId, tenantId), eq(digitalCheckoutAttemptsTable.customerId, actor.id),
+      )).for("update").limit(1);
+      const handoff = readSpeedHandoff(attempt?.checkoutSnapshot);
+      if (!attempt || !handoff) throw new PaymentServiceError(404, "DIGITAL_ATTEMPT_NOT_FOUND", "Payment handoff not found");
+      if (handoff.consentAt) return { consented: true, replayed: true };
+      const snapshot = attempt.checkoutSnapshot as Record<string, unknown>;
+      if (attempt.state !== "prepared" || attempt.providerOrderId || typeof snapshot.quoteExpiresAt !== "string" || !Number.isFinite(Date.parse(snapshot.quoteExpiresAt)) || Date.parse(snapshot.quoteExpiresAt) <= Date.now()) throw new PaymentServiceError(409, "CHECKOUT_QUOTE_STALE", "Ask staff to review a new checkout");
+      const financial = readReviewedDigitalFinancial(snapshot.reviewedFinancial);
+      if (!financial || !Array.isArray(snapshot.lines) || !reviewedQuoteMatchesLines(financial, snapshot.lines)) throw new PaymentServiceError(409, "DIGITAL_ATTEMPT_CORRUPT", "Payment handoff unavailable");
+      const consentAt = new Date().toISOString();
+      await tx.update(digitalCheckoutAttemptsTable).set({ checkoutSnapshot: { ...snapshot, speedHandoff: { ...handoff, consentAt }, confirmation: { acceptedAllSalesFinal: true, confirmedAt: consentAt, legalDisclaimerText: SPEED_HANDOFF_CUSTOMER_TERMS } } }).where(eq(digitalCheckoutAttemptsTable.id, attempt.id));
+      await tx.insert(auditLogsTable).values({ tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role, action: "SPEED_PAYMENT_HANDOFF_CONSENTED", resourceType: "digital_checkout_attempt", resourceId: String(attempt.id), metadata: { consentAt }, ipAddress: req.ip });
+      return { consented: true, replayed: false };
+    });
+    res.setHeader("Cache-Control", "no-store");
+    res.json(result);
+  } catch (error) { fail(res, error); }
+});
+
+// A cancellation is allowed only before any ambiguous or completed capture.
+// The same advisory lock serializes cancellation with capture's durable claim.
+router.post("/payments/paypal/attempts/:attemptId/cancel", ...customerAuth, async (req, res) => {
+  try {
+    const attemptId = Id.parse(req.params.attemptId);
+    const tenantId = req.authorizedTenantId!;
+    const customerId = req.dbUser!.id;
+    const result = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${attemptId})`);
+      const [attempt] = await tx.select().from(digitalCheckoutAttemptsTable).where(and(
+        eq(digitalCheckoutAttemptsTable.id, attemptId), eq(digitalCheckoutAttemptsTable.tenantId, tenantId), eq(digitalCheckoutAttemptsTable.customerId, customerId),
+      )).for("update").limit(1);
+      if (!attempt) throw new PaymentServiceError(404, "DIGITAL_ATTEMPT_NOT_FOUND", "Digital checkout attempt not found");
+      if (attempt.state === "cancelled") return { status: "cancelled", replayed: true };
+      if (attempt.finalizedOrderId || !["prepared", "created"].includes(attempt.state)) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Payment must be reconciled");
+      if (attempt.providerOrderId) {
+        const config = requireOnlinePayments(await loadTenantPaymentConfig(tenantId));
+        if (attempt.providerEnvironment !== config.environment) throw new PaymentServiceError(409, "PAYMENT_ENVIRONMENT_MISMATCH", "Original provider required");
+        const providerOrder = await new PayPalProvider(config).getOrder(attempt.providerOrderId);
+        const merchantId = await loadTenantPayPalMerchantId(tenantId, config.environment);
+        if (providerOrder.id !== attempt.providerOrderId || (providerOrder.status !== "CREATED" && !(attempt.failureClass === "confirmed_instrument_declined" && providerOrder.status === "APPROVED")) || providerOrder.capture || providerOrder.payeeMerchantId !== merchantId || providerOrder.amount.currency !== attempt.requestedCurrency || Number(providerOrder.amount.value).toFixed(2) !== Number(attempt.requestedAmount).toFixed(2)) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Provider state prevents cancellation");
+      } else if (attempt.state !== "prepared") throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Provider identity missing");
+      const reviewed = readReviewedDigitalFinancial((attempt.checkoutSnapshot as { reviewedFinancial?: unknown }).reviewedFinancial);
+      if (attempt.state === "created" && reviewed && reviewed.creditCents > 0) await resolveDigitalCheckoutCredit(tx, { tenantId, customerId, attemptId, amountCents: reviewed.creditCents });
+      await tx.update(digitalCheckoutAttemptsTable).set({ state: "cancelled", failureClass: "buyer_cancelled" }).where(eq(digitalCheckoutAttemptsTable.id, attempt.id));
+      return { status: "cancelled", replayed: false };
+    });
+    res.json(result);
+  } catch (error) { fail(res, error); }
+});
+
 router.post("/payments/paypal/attempts/:attemptId", ...customerAuth, async (req, res) => {
   try {
     await requireOrderingOpen(req.authorizedTenantId!);
     const attemptId = Id.parse(req.params.attemptId);
-    const result = await createDigitalProviderOrder({ tenantId: req.authorizedTenantId!, customerId: req.dbUser!.id, attemptId, provider: new PayPalProvider(requireOnlinePayments(await loadTenantPaymentConfig(req.authorizedTenantId!))) });
+    const { fundingSource } = Create.parse(req.body);
+    const config = requireOnlinePayments(await loadTenantPaymentConfig(req.authorizedTenantId!));
+    const result = await createDigitalProviderOrder({ tenantId: req.authorizedTenantId!, customerId: req.dbUser!.id, attemptId, fundingSource, providerEnvironment: config.environment, provider: new PayPalProvider(config) });
     res.status(result.replayed ? 200 : 201).json(result);
   } catch (error) { fail(res, error); }
 });
@@ -102,6 +201,7 @@ router.post("/payments/paypal/attempts/:attemptId/capture", ...customerAuth, asy
       eq(digitalCheckoutAttemptsTable.id, attemptId), eq(digitalCheckoutAttemptsTable.tenantId, tenantId), eq(digitalCheckoutAttemptsTable.customerId, actor.id),
     )).limit(1);
     if (!attempt?.providerOrderId) throw new PaymentServiceError(409, "PAYMENT_NOT_READY", "Digital checkout is not ready for capture");
+    if (hasSpeedHandoff(attempt.checkoutSnapshot) && !readSpeedHandoff(attempt.checkoutSnapshot)?.consentAt) throw new PaymentServiceError(409, "CUSTOMER_CONSENT_REQUIRED", "Customer must review and approve this payment");
     const config = requireOnlinePayments(await loadTenantPaymentConfig(tenantId));
     if (attempt.providerEnvironment !== config.environment) throw new PaymentServiceError(409, "PAYMENT_ENVIRONMENT_MISMATCH", "Digital checkout requires its original provider environment");
     const provider = new PayPalProvider(config);
@@ -113,10 +213,55 @@ router.post("/payments/paypal/attempts/:attemptId/capture", ...customerAuth, asy
     const expectedMerchantId = await loadTenantPayPalMerchantId(tenantId, config.environment);
     const authoritative = await provider.getOrder(attempt.providerOrderId);
     if (authoritative.id !== attempt.providerOrderId || authoritative.payeeMerchantId !== expectedMerchantId
-      || String(authoritative.amount.value) !== String(attempt.requestedAmount) || authoritative.amount.currency !== attempt.requestedCurrency) {
+      || Number(authoritative.amount.value).toFixed(2) !== Number(attempt.requestedAmount).toFixed(2) || authoritative.amount.currency !== attempt.requestedCurrency) {
       throw new PaymentServiceError(409, "CAPTURE_MISMATCH", "Provider order does not match this checkout");
     }
-    const capture = await provider.captureOrder(attempt.providerOrderId, `digital-capture-${attempt.id}`);
+    // Never claim an order that the provider has not approved. A stale SDK
+    // callback must not strand an unapproved order in a capturing state.
+    if (authoritative.capture && authoritative.capture.status !== "COMPLETED") throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Existing provider capture requires verification");
+    if (authoritative.capture?.status !== "COMPLETED" && authoritative.status !== "APPROVED") throw new PaymentServiceError(409, "PAYMENT_APPROVAL_REQUIRED", "Provider approval is required before capture");
+    // Claim capture before the external write. Cancellation cannot pass once
+    // the claim exists; retries use the identical provider request identity.
+    const finalizedDuringClaim = await db.transaction(async tx => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${attemptId})`);
+      const [current] = await tx.select().from(digitalCheckoutAttemptsTable).where(and(
+        eq(digitalCheckoutAttemptsTable.id, attemptId), eq(digitalCheckoutAttemptsTable.tenantId, tenantId), eq(digitalCheckoutAttemptsTable.customerId, actor.id),
+      )).for("update").limit(1);
+      if (!current || current.providerOrderId !== attempt.providerOrderId || !["created", "capturing", "finalized"].includes(current.state)) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Checkout cannot be captured");
+      if (current.finalizedOrderId) return current.finalizedOrderId;
+      if (current.failureClass === "confirmed_instrument_declined" && authoritative.capture?.status !== "COMPLETED") throw new PaymentServiceError(409, "PAYMENT_DECLINED_RESTART", "Cancel the declined attempt and start a new checkout");
+      if (current.state === "capturing" && authoritative.capture?.status !== "COMPLETED") throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Capture still pending provider verification");
+      if (current.state === "created") await tx.update(digitalCheckoutAttemptsTable).set({ state: "capturing" }).where(eq(digitalCheckoutAttemptsTable.id, current.id));
+      return null;
+    });
+    if (finalizedDuringClaim) { res.json({ orderId: finalizedDuringClaim, replayed: true }); return; }
+    let capture;
+    try {
+      capture = authoritative.capture?.status === "COMPLETED"
+        ? await provider.getCapture(authoritative.capture.captureId)
+        : await provider.captureOrder(attempt.providerOrderId, `digital-capture-${attempt.id}`);
+    } catch (error) {
+      // Only an explicit instrument decline + a fresh matching provider order
+      // with no capture lets the buyer abandon this attempt. Do not convert
+      // timeout, generic 422, pending capture, or failed lookup into a decline.
+      if (error instanceof PayPalProviderError && error.providerIssue === "INSTRUMENT_DECLINED") {
+        const fresh = await provider.getOrder(attempt.providerOrderId).catch(() => null);
+        if (fresh && fresh.id === attempt.providerOrderId && fresh.payeeMerchantId === expectedMerchantId
+          && Number(fresh.amount.value).toFixed(2) === Number(attempt.requestedAmount).toFixed(2) && fresh.amount.currency === attempt.requestedCurrency
+          && ["APPROVED", "CREATED"].includes(fresh.status) && !fresh.capture) {
+          const recovered = await db.transaction(async tx => {
+            await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${attemptId})`);
+            const [updated] = await tx.update(digitalCheckoutAttemptsTable).set({ state: "created", failureClass: "confirmed_instrument_declined" }).where(and(
+              eq(digitalCheckoutAttemptsTable.id, attemptId), eq(digitalCheckoutAttemptsTable.tenantId, tenantId),
+              eq(digitalCheckoutAttemptsTable.customerId, actor.id), eq(digitalCheckoutAttemptsTable.state, "capturing"), isNull(digitalCheckoutAttemptsTable.finalizedOrderId),
+            )).returning({ id: digitalCheckoutAttemptsTable.id });
+            return Boolean(updated);
+          });
+          if (recovered) throw new PaymentServiceError(409, "PAYMENT_DECLINED_RESTART", "Choose another funding method after cancelling this unpaid attempt");
+        }
+      }
+      throw error;
+    }
     const finalized = await finalizeDigitalCheckoutAttempt({ tenantId, attemptId, capture, actor: { id: actor.id, email: actor.email, role: actor.role, ipAddress: req.ip } });
     res.json({ orderId: finalized.order.id, replayed: finalized.replayed });
   } catch (error) { fail(res, error); }
@@ -221,6 +366,48 @@ async function loadRecoveryProvider(tenantId: number, environment: string) {
 
 export function createPayPalRecoveryRouter(factory: RecoveryProviderFactory = loadRecoveryProvider): IRouter {
   const recoveryRouter: IRouter = Router();
+  // Diagnostic only: no local writes, captures, refunds, cancellation, or release.
+  recoveryRouter.get("/admin/payments/paypal/orders/:orderId/inventory-hold-preview", ...adminAuth, requirePermission("orders.refund"), requirePermission("inventory.manage"), async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const parsed = Id.safeParse(req.params.orderId);
+    if (!parsed.success) { res.status(400).json({ error: "INVALID_ORDER_ID" }); return; }
+    const orderId = parsed.data;
+    const tenantId = req.authorizedTenantId!;
+    try {
+      const [order] = await db.select({ paymentStatus: ordersTable.paymentStatus }).from(ordersTable)
+        .where(and(eq(ordersTable.id, orderId), eq(ordersTable.tenantId, tenantId))).limit(1);
+      if (!order) { res.status(404).json({ error: "ORDER_NOT_FOUND" }); return; }
+      const [reservation] = await db.select({ id: inventoryReservationsTable.id }).from(inventoryReservationsTable)
+        .where(and(eq(inventoryReservationsTable.orderId, orderId), eq(inventoryReservationsTable.status, "reserved"))).limit(1);
+      if (!reservation) { res.json({ outcome: "no_open_reservation", holdPreserved: true }); return; }
+      const attempts = await db.select().from(paymentAttemptsTable)
+        .where(and(eq(paymentAttemptsTable.orderId, orderId), eq(paymentAttemptsTable.tenantId, tenantId))).limit(2);
+      const [attempt] = attempts;
+      if (attempts.length !== 1 || !attempt?.providerOrderId || attempt.provider !== "paypal") {
+        res.json({ outcome: "manual_review", holdPreserved: true }); return;
+      }
+      const [capture] = await db.select({ id: paymentCapturesTable.id }).from(paymentCapturesTable)
+        .where(and(eq(paymentCapturesTable.tenantId, tenantId), eq(paymentCapturesTable.paymentAttemptId, attempt.id))).limit(1);
+      if (capture || attempt.state === "captured" || Number(attempt.capturedAmount ?? 0) > 0 || order.paymentStatus !== "unpaid") {
+        res.json({ outcome: "paid_or_capture_hold", holdPreserved: true }); return;
+      }
+      let result: Awaited<ReturnType<RecoveryProviderFactory>>;
+      try { result = await factory(tenantId, attempt.providerEnvironment); } catch {
+        res.json({ outcome: "merchant_verification_required", holdPreserved: true }); return;
+      }
+      if (!result.trustedMerchantId) { res.json({ outcome: "merchant_verification_required", holdPreserved: true }); return; }
+      let remote;
+      try { remote = await result.provider.getOrder(attempt.providerOrderId); } catch {
+        res.json({ outcome: "provider_unknown", holdPreserved: true }); return;
+      }
+      const outcome = classifyPaymentHold(remote, {
+        providerOrderId: attempt.providerOrderId, amount: attempt.requestedAmount, currency: attempt.requestedCurrency,
+        merchantId: result.trustedMerchantId, localCapture: false, paymentStatus: order.paymentStatus,
+      });
+      res.json({ outcome, holdPreserved: true });
+    } catch (error) { fail(res, error); }
+  });
+
   recoveryRouter.post("/admin/payments/paypal/orders/:orderId/recover-closed-review", ...adminAuth, requirePermission("orders.refund"), async (req, res) => {
     try {
       const orderId = Id.parse(req.params.orderId); const body = Recovery.parse(req.body); const actor = req.dbUser!; const tenantId = req.authorizedTenantId!;

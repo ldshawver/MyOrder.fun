@@ -6,6 +6,20 @@ const root = resolve(import.meta.dirname, "../../../..");
 const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 
 describe("customer checkout approval wiring", () => {
+  it("keeps the inventory hold preview tenant-scoped, permission-gated, and read-only", () => {
+    const paypal = read("api-server/src/routes/paypal-payments.ts");
+    const start = paypal.indexOf('recoveryRouter.get("/admin/payments/paypal/orders/:orderId/inventory-hold-preview"');
+    expect(start).toBeGreaterThan(0);
+    const route = paypal.slice(start, paypal.indexOf("recoveryRouter.post(", start));
+    expect(route).toContain('...adminAuth, requirePermission("orders.refund"), requirePermission("inventory.manage")');
+    for (const table of ["ordersTable", "paymentAttemptsTable", "paymentCapturesTable"]) {
+      expect(route).toContain(`eq(${table}.tenantId, tenantId)`);
+    }
+    expect(route).toContain("result.provider.getOrder(");
+    expect(route).toContain('outcome: "provider_unknown", holdPreserved: true');
+    expect(route).not.toMatch(/db\.(?:insert|update|delete|transaction)|releaseInventoryReservationsForOrder|captureOrder/);
+  });
+
   it("scopes the compatibility policy to customer checkout POST routes", () => {
     const orders = read("api-server/src/routes/orders.ts");
     expect(orders).toContain("CUSTOMER_CHECKOUT_POST_PATHS");

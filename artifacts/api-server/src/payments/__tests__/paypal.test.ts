@@ -6,6 +6,18 @@ const config: EnabledPaymentConfig = { enabled: true, provider: "paypal", mode: 
 function json(body: unknown, status = 200) { return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }); }
 
 describe("PayPal provider", () => {
+  it.each([[undefined, true], [{ authorizations: [] }, true], [{ authorizations: [{ id: "AUTH1" }] }, false], [{ authorizations: null }, false], ["invalid", false]])(
+    "checks authorization evidence in read-only order responses", async (payments, noProviderAuthorization) => {
+      const fetcher = vi.fn().mockResolvedValueOnce(json({ access_token: "token" })).mockResolvedValueOnce(json({
+        id: "ORDER1", status: "VOIDED",
+        purchase_units: [{ amount: { value: "10.80", currency_code: "USD" }, payee: { merchant_id: "merchant" }, payments }],
+      }));
+      const order = await new PayPalProvider(config, fetcher as typeof fetch).getOrder("ORDER1");
+      expect(order.noProviderAuthorization).toBe(noProviderAuthorization);
+      expect(fetcher.mock.calls[1][1].method).toBe("GET");
+    },
+  );
+
   it("configures Google Pay on the provider order without changing the server amount", async () => {
     const amount = { value: "10.80", currency: "USD" };
     const fetcher = vi.fn()
@@ -139,6 +151,15 @@ describe("PayPal provider", () => {
       ? new PayPalProvider(config, fetcher as typeof fetch).getOrder("ORDER1")
       : new PayPalProvider(config, fetcher as typeof fetch).getCapture("CAP1");
     await expect(result).rejects.toMatchObject({ failureClass: "invalid_response" });
+  });
+  it("only exposes an exact allowlisted instrument decline as restart evidence", async () => {
+    const request = (details: unknown[]) => {
+      const fetcher = vi.fn().mockResolvedValueOnce(json({ access_token: "token" })).mockResolvedValueOnce(json({ details }, 422));
+      return new PayPalProvider(config, fetcher as typeof fetch).captureOrder("ORDER1", "key");
+    };
+    await expect(request([{ issue: "INSTRUMENT_DECLINED" }])).rejects.toMatchObject({ failureClass: "declined", providerIssue: "INSTRUMENT_DECLINED" });
+    await expect(request([{ issue: "ORDER_ALREADY_CAPTURED" }])).rejects.toMatchObject({ failureClass: "declined", providerIssue: undefined });
+    await expect(request([{ issue: "INSTRUMENT_DECLINED" }, { issue: "ORDER_ALREADY_CAPTURED" }])).rejects.toMatchObject({ failureClass: "declined", providerIssue: undefined });
   });
   it("classifies provider declines", async () => { const fetcher = vi.fn().mockResolvedValueOnce(json({ access_token: "token" })).mockResolvedValueOnce(json({}, 422)); await expect(new PayPalProvider(config, fetcher as typeof fetch).captureOrder("ORDER1", "key")).rejects.toMatchObject({ failureClass: "declined" }); });
   it("treats a transport failure after sending a mutation as an unknown outcome", async () => {

@@ -84,7 +84,7 @@ function validMoney(value: Json | undefined): value is Json & { value: string; c
 }
 
 export class PayPalProviderError extends Error {
-  constructor(public readonly failureClass: "declined" | "timeout" | "provider_error" | "invalid_response" | "unknown_outcome", message: string) { super(message); this.name = "PayPalProviderError"; }
+  constructor(public readonly failureClass: "declined" | "timeout" | "provider_error" | "invalid_response" | "unknown_outcome", message: string, public readonly providerIssue?: "INSTRUMENT_DECLINED" | "ORDER_NOT_APPROVED") { super(message); this.name = "PayPalProviderError"; }
 }
 
 export class PayPalProvider implements PaymentProvider {
@@ -131,7 +131,14 @@ export class PayPalProvider implements PaymentProvider {
     }
     const body = await boundedJson(response);
     if (!response.ok) {
-      if (response.status === 422) throw new PayPalProviderError("declined", `PayPal request rejected (${response.status})`);
+      if (response.status === 422) {
+        // HTTP 422 alone is not proof of a funding decline (it can also
+        // mean ORDER_ALREADY_CAPTURED). Retain only exact allowlisted issues.
+        const details = Array.isArray(body.details) ? body.details : [];
+        const issues = details.map(detail => detail && typeof detail === "object" ? (detail as Json).issue : null);
+        const providerIssue = issues.length === 1 && (issues[0] === "INSTRUMENT_DECLINED" || issues[0] === "ORDER_NOT_APPROVED") ? issues[0] : undefined;
+        throw new PayPalProviderError("declined", `PayPal request rejected (${response.status})`, providerIssue);
+      }
       if (requestId && response.status >= 500) {
         throw new PayPalProviderError("unknown_outcome", `PayPal request outcome is unknown (${response.status})`);
       }
@@ -156,14 +163,19 @@ export class PayPalProvider implements PaymentProvider {
   async getOrder(id: string): Promise<ProviderOrder> {
     const body = await this.request(`/v2/checkout/orders/${encodeURIComponent(id)}`, { method: "GET" }); const unit = onlyObject(body.purchase_units); const amount = unit?.amount as Json | undefined;
     if (body.id !== id || typeof body.status !== "string" || !ORDER_STATUSES.has(body.status) || !validMoney(amount)) throw new PayPalProviderError("invalid_response", "PayPal order response invalid");
-    const captures = (unit?.payments as Json | undefined)?.captures;
+    const payments = unit?.payments;
+    const paymentDetails = payments && typeof payments === "object" && !Array.isArray(payments) ? payments as Json : undefined;
+    const authorizations = paymentDetails?.authorizations;
+    const noProviderAuthorization = (payments === undefined || Boolean(paymentDetails)) &&
+      (authorizations === undefined || (Array.isArray(authorizations) && authorizations.length === 0));
+    const captures = paymentDetails?.captures;
     const rawCapture = captures === undefined ? undefined : onlyObject(captures); const captureAmount = rawCapture?.amount as Json | undefined;
     if (captures !== undefined && !rawCapture) throw new PayPalProviderError("invalid_response", "PayPal order response invalid");
     const capture = nonEmptyString(rawCapture?.id) && typeof rawCapture.status === "string" && CAPTURE_STATUSES.has(rawCapture.status) && validMoney(captureAmount) ? { orderId: body.id, captureId: rawCapture.id, status: rawCapture.status, amount: { value: captureAmount.value, currency: captureAmount.currency_code } } : undefined;
     if (rawCapture && !capture) throw new PayPalProviderError("invalid_response", "PayPal order response invalid");
     const payee = unit?.payee as Json | undefined;
     const payeeMerchantId = nonEmptyString(payee?.merchant_id) ? payee.merchant_id : undefined;
-    return { id: body.id, status: body.status, amount: { value: amount.value, currency: amount.currency_code }, capture, payeeMerchantId };
+    return { id: body.id, status: body.status, amount: { value: amount.value, currency: amount.currency_code }, capture, payeeMerchantId, noProviderAuthorization };
   }
   async captureOrder(id: string, requestId: string): Promise<ProviderCapture> {
     const body = await this.request(`/v2/checkout/orders/${encodeURIComponent(id)}/capture`, { method: "POST", headers: { Prefer: "return=representation" }, body: "{}" }, requestId); return this.parseCapture(body, id);
