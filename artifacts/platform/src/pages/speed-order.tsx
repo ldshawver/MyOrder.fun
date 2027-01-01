@@ -126,9 +126,8 @@ export default function SpeedOrder() {
   const digitalPayment = useQuery({
     queryKey: ["speed-order", sessionId, "payment", digitalOrder?.id],
     enabled: digitalOrder !== null && !!sessionId,
-    queryFn: ({ signal }) => request<{ paymentStatus: string; status: string }>(`/api/orders/${digitalOrder!.id}`, { signal, cache: "no-store" }),
-    refetchInterval: query => ["paid", "refunded", "failed"].includes(query.state.data?.paymentStatus ?? "")
-      || ["cancelled", "voided", "archived"].includes(query.state.data?.status ?? "") ? false : 4_000,
+    queryFn: ({ signal }) => request<{ status: "awaiting_payment" | "verification_pending" | "paid" | "cancelled" | "expired"; orderId?: number }>(`/api/speed-order/payment-attempts/${digitalOrder!.id}`, { signal, cache: "no-store" }),
+    refetchInterval: query => ["paid", "cancelled", "expired"].includes(query.state.data?.status ?? "") ? false : 4_000,
   });
   useEffect(() => {
     if (!digitalOrder) return;
@@ -259,6 +258,20 @@ export default function SpeedOrder() {
     setBusy("order"); setActionError(null);
     try {
       const pickup = pickupAt && pickupAt !== "immediate" ? pickupAt : undefined;
+      if (paymentMethod === "paypal") {
+        const prepared = await request<{ attemptId: number }>("/api/checkout/digital/prepare", {
+          method: "POST",
+          headers: { "Idempotency-Key": `speed-qr-${quote.checkoutTaxQuoteToken}` },
+          body: JSON.stringify({ items: lines, paymentMethod: "paypal", checkoutTaxQuoteToken: quote.checkoutTaxQuoteToken,
+            checkoutConversionToken: conversion.checkoutConversionToken ?? conversion.conversionToken,
+            checkoutConversionSnapshot: Object.fromEntries(Object.entries(conversion).filter(([key]) => !["conversionToken", "checkoutConversionToken"].includes(key))),
+            checkoutConfirmation: conversion.confirmation }),
+        }, selectedMember.id);
+        const url = new URL(`${import.meta.env.BASE_URL}pay-attempt/${prepared.attemptId}`, window.location.origin).href;
+        setPaymentQr(null); setDigitalOrder({ id: prepared.attemptId, url });
+        setQuantities({}); setAccepted(false); invalidateReview();
+        return;
+      }
       const order = await request<{ id: number }>("/api/orders", { method: "POST",
         headers: selectedMember.terms ? { "X-Speed-Order-Guest-Terms-Version": String(selectedMember.terms.version) } : undefined,
         body: JSON.stringify({
@@ -267,15 +280,6 @@ export default function SpeedOrder() {
         checkoutConversionSnapshot: Object.fromEntries(Object.entries(conversion).filter(([key]) => !["conversionToken", "checkoutConversionToken"].includes(key))),
         checkoutConfirmation: { ...conversion.confirmation, paymentMethod, checkoutTaxQuoteToken: quote.checkoutTaxQuoteToken, customerCreditAmount: 0, tipAmount: 0 },
       }) }, selectedMember.id);
-      if (paymentMethod === "paypal") {
-        const url = new URL(`${import.meta.env.BASE_URL}pay/${order.id}`, window.location.origin).href;
-        setPaymentQr(null);
-        setDigitalOrder({ id: order.id, url });
-        setQuantities({});
-        setAccepted(false);
-        invalidateReview();
-        return;
-      }
       setCashOrder({ id: order.id, due: quote.tenderDue, key: `speed-order-${order.id}-cash` });
       setDrawerRequested(false);
       setDrawerMessage("");
@@ -321,19 +325,25 @@ export default function SpeedOrder() {
   </section>;
 
   if (digitalOrder) {
-    const paid = digitalPayment.data?.paymentStatus === "paid";
-    const closed = ["cancelled", "voided", "archived"].includes(digitalPayment.data?.status ?? "")
-      || digitalPayment.data?.paymentStatus === "refunded";
+    const paid = digitalPayment.data?.status === "paid";
+    const closed = ["cancelled", "expired"].includes(digitalPayment.data?.status ?? "");
     return <section className="mx-auto max-w-xl space-y-4 rounded-xl border bg-card p-6" aria-label="Customer payment">
-      <h1 className="text-xl font-semibold">Order #{digitalOrder.id}</h1>
-      <p role="status">{paid ? "Payment confirmed" : closed ? "Order closed" : "Awaiting customer payment"}</p>
+      <h1 className="text-xl font-semibold">{paid && digitalPayment.data?.orderId ? `Order #${digitalPayment.data.orderId}` : "Customer payment handoff"}</h1>
+      <p role="status">{paid ? "Payment confirmed" : closed ? "Payment link cancelled or expired; no order was placed" : digitalPayment.data?.status === "verification_pending" ? "Payment verification pending – do not hand over items" : "Awaiting customer payment"}</p>
       {!paid && !closed && <>
-        <p>Ask the customer to scan the code and sign in to the account selected for this order. Their checkout shows the payment methods available on their device.</p>
-        {paymentQr && <img src={paymentQr} alt={`Scan to pay for order ${digitalOrder.id}`} width={240} height={240} />}
+        <p>Ask the customer to scan the code and sign in to the account selected for this checkout. They must review and approve the amount. Their checkout shows the payment methods available on their device.</p>
+        {paymentQr && <img src={paymentQr} alt="Scan to review and pay" width={240} height={240} />}
         <a className="text-primary underline" href={digitalOrder.url} target="_blank" rel="noreferrer">Open customer payment link</a>
-        {digitalPayment.isError && <p role="alert">Could not verify payment here. Check the order before handing it over.</p>}
+        {digitalPayment.isError && <p role="alert">Could not verify payment here. Do not hand over items until payment is confirmed.</p>}
       </>}
-      <Button type="button" variant="outline" onClick={() => { setDigitalOrder(null); setPaymentQr(null); }}>
+      {(!paid && digitalPayment.data?.status !== "cancelled") && <Button type="button" variant="outline" disabled={busy !== null} onClick={async () => {
+        setBusy("order"); setActionError(null);
+        try { await request(`/api/speed-order/payment-attempts/${digitalOrder.id}/abandon`, { method: "POST", body: "{}" }); await digitalPayment.refetch(); }
+        catch (err) { setActionError(err instanceof Error ? err.message : "Payment handoff could not be cancelled."); }
+        finally { setBusy(null); }
+      }}>Cancel unpaid link</Button>}
+      {actionError && <p role="alert">{actionError}</p>}
+      <Button type="button" variant="outline" disabled={busy !== null} onClick={() => { setDigitalOrder(null); setPaymentQr(null); setActionError(null); }}>
         Start another order
       </Button>
     </section>;
@@ -482,7 +492,7 @@ export default function SpeedOrder() {
         Guest orders accept cash. Select a member for digital payment.
       </p>}
     </fieldset>
-    <div className="rounded-xl border bg-card p-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2"><ShoppingBasket className="h-5 w-5" /><span className="font-semibold">{itemCount} item{itemCount === 1 ? "" : "s"}</span></div>{quote && <span className="text-xl font-bold">${quote.tenderDue.toFixed(2)}</span>}</div>{quote && <div className="mt-3 space-y-1 rounded-lg bg-muted p-3 text-sm"><div className="flex justify-between"><span>Merchandise</span><span>${quote.merchandiseSubtotal.toFixed(2)}</span></div><div className="flex justify-between"><span>Tax</span><span>${quote.customerTax.toFixed(2)}</span></div><div className="flex justify-between font-bold"><span>Server total</span><span>${quote.finalAmountDue.toFixed(2)}</span></div></div>}<label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" className="mt-1 h-4 w-4" checked={accepted} onChange={event => { setAccepted(event.target.checked); invalidateReview(); }} /><span>{selectedMember?.terms && <span className="mb-2 block whitespace-pre-wrap">{selectedMember.terms.text}</span>}{FINAL_SALE_TEXT}{selectedMember?.terms && " I confirm the guest accepted the customer terms."}</span></label>{actionError && <div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{actionError}</div>}{quote && pickupLocations.length > 0 && <div className="mt-3 text-xs text-muted-foreground">Pickup: {pickupLocations.find(location => location.locationId === pickupLocationId)?.locationName} · {pickupAt === "immediate" ? "as soon as available" : pickupLocations.flatMap(location => location.slots).find(slot => slot.at === pickupAt)?.label}</div>}<Button className="mt-3 min-h-12 w-full text-base" disabled={!selectedMember || !lines.length || !accepted || !pickupSelected || busy !== null} onClick={() => void (quote ? placeOrder() : reviewOrder())}>{busy ? "Working…" : quote ? (paymentMethod === "cash" ? "Place cash order" : "Create order & show payment QR") : "Review server total"}</Button></div>
+    <div className="rounded-xl border bg-card p-4"><div className="flex items-center justify-between"><div className="flex items-center gap-2"><ShoppingBasket className="h-5 w-5" /><span className="font-semibold">{itemCount} item{itemCount === 1 ? "" : "s"}</span></div>{quote && <span className="text-xl font-bold">${quote.tenderDue.toFixed(2)}</span>}</div>{quote && <div className="mt-3 space-y-1 rounded-lg bg-muted p-3 text-sm"><div className="flex justify-between"><span>Merchandise</span><span>${quote.merchandiseSubtotal.toFixed(2)}</span></div><div className="flex justify-between"><span>Tax</span><span>${quote.customerTax.toFixed(2)}</span></div><div className="flex justify-between font-bold"><span>Server total</span><span>${quote.finalAmountDue.toFixed(2)}</span></div></div>}<label className="mt-3 flex items-start gap-2 text-xs"><input type="checkbox" className="mt-1 h-4 w-4" checked={accepted} onChange={event => { setAccepted(event.target.checked); invalidateReview(); }} /><span>{selectedMember?.terms && <span className="mb-2 block whitespace-pre-wrap">{selectedMember.terms.text}</span>}{paymentMethod === "paypal" ? "I reviewed the item list and pickup selection. The customer must confirm the final sale and authorize payment on their device." : FINAL_SALE_TEXT}{selectedMember?.terms && " I confirm the guest accepted the customer terms."}</span></label>{actionError && <div role="alert" className="mt-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-sm">{actionError}</div>}{quote && pickupLocations.length > 0 && <div className="mt-3 text-xs text-muted-foreground">Pickup: {pickupLocations.find(location => location.locationId === pickupLocationId)?.locationName} · {pickupAt === "immediate" ? "as soon as available" : pickupLocations.flatMap(location => location.slots).find(slot => slot.at === pickupAt)?.label}</div>}<Button className="mt-3 min-h-12 w-full text-base" disabled={!selectedMember || !lines.length || !accepted || !pickupSelected || busy !== null} onClick={() => void (quote ? placeOrder() : reviewOrder())}>{busy ? "Working…" : quote ? (paymentMethod === "cash" ? "Place cash order" : "Create payment QR") : "Review server total"}</Button></div>
         </div>
       </div>
     <div className="grid min-w-0 gap-2 lg:min-h-0 lg:grid-rows-[minmax(0,1fr)_auto]">

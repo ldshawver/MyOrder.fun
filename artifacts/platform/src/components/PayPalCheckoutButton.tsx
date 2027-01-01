@@ -72,6 +72,7 @@ type Props = {
   prepareAttempt?: () => Promise<number>;
   /** Server-generated quote amount used only for provider eligibility messaging. */
   eligibilityAmount?: number;
+  checkoutIntent?: string;
   getToken: () => Promise<string | null>;
   onCaptured: (orderId: number) => void;
   onAbandoned?: (orderId: number) => void;
@@ -92,9 +93,14 @@ function readPending(): unknown { try { return JSON.parse(sessionStorage.getItem
  * publishable client ID.  Advanced Card Fields deliberately stay hidden until
  * the merchant's v6 eligibility and hosted-fields integration are confirmed.
  */
-export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eligibilityAmount, getToken, onCaptured, onAbandoned, disabled = false }: Props) {
+export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eligibilityAmount, checkoutIntent, getToken, onCaptured, onAbandoned, disabled = false }: Props) {
   const walletContainer = useRef<HTMLDivElement>(null);
   const internalOrderId = useRef<number | undefined>(orderId);
+  const preparedIntent = useRef<string | undefined>(checkoutIntent);
+  const latestIntent = useRef(checkoutIntent); latestIntent.current = checkoutIntent;
+  const quotedAmountRef = useRef(eligibilityAmount); quotedAmountRef.current = eligibilityAmount;
+  const prepareAttemptRef = useRef(prepareAttempt); prepareAttemptRef.current = prepareAttempt;
+  const isDigital = Boolean(prepareAttempt);
   // The checkout page supplies callbacks inline. Keep their latest values in
   // refs so a normal parent re-render does not recreate PayPal's hosted card
   // iframes and erase the buyer's in-progress card entry.
@@ -107,72 +113,116 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
   const applePay = useRef<ApplePaySetup | null>(null);
   const googlePay = useRef<{ session: GooglePaySessionApi; client: GooglePaymentsClient; config: ReturnType<GooglePaySessionApi["formatConfigForPaymentRequest"]> } | null>(null);
   const [walletEligible, setWalletEligible] = useState<boolean | null>(null);
+  const [unresolvedCheckout, setUnresolvedCheckout] = useState(false);
+  const [declinedRestart, setDeclinedRestart] = useState(false);
   const [busy, setBusy] = useState(false); const [message, setMessage] = useState<string | null>(null);
 
   const authHeaders = useCallback(async (): Promise<Record<string, string>> => { const token = await getTokenRef.current(); return token ? { Authorization: `Bearer ${token}` } : {}; }, []);
   const resolveInternalOrder = useCallback(async () => {
-    if (internalOrderId.current) return internalOrderId.current;
-    if (prepareAttempt) { const prepared = await prepareAttempt(); internalOrderId.current = prepared; return prepared; }
+    if (internalOrderId.current) {
+      if (isDigital && preparedIntent.current !== latestIntent.current) { setUnresolvedCheckout(true); throw new Error("Checkout changed; resolve the previous payment attempt first"); }
+      return internalOrderId.current;
+    }
+    if (prepareAttemptRef.current) {
+      const pending = readPending() as { orderId?: number; digital?: boolean } | null;
+      if (pending?.digital && Number.isSafeInteger(pending.orderId)) {
+        internalOrderId.current = pending.orderId;
+        preparedIntent.current = undefined; setUnresolvedCheckout(true);
+        throw new Error("Resolve your previous unpaid checkout before starting a new one");
+      }
+      const intent = latestIntent.current;
+      const prepared = await prepareAttemptRef.current();
+      internalOrderId.current = prepared; preparedIntent.current = intent;
+      savePending({ orderId: prepared, digital: true });
+      if (intent !== latestIntent.current) throw new Error("Checkout changed while being prepared");
+      return prepared;
+    }
     if (!createOrderRef.current) throw new Error("Checkout order is not ready");
     const created = await createOrderRef.current(); internalOrderId.current = created; return created;
-  }, [prepareAttempt]);
+  }, [isDigital]);
   const createProviderOrder = useCallback(async (fundingSource?: "google_pay") => {
+    const checkoutOrderId = await resolveInternalOrder();
     if (attempt.current) {
-      if (attempt.current.fundingSource !== fundingSource) throw new Error("Resolve the current payment attempt before changing payment methods");
+      if (attempt.current.fundingSource !== fundingSource) { setUnresolvedCheckout(true); throw new Error("Resolve the current payment attempt before changing payment methods"); }
       return attempt.current;
     }
-    const checkoutOrderId = await resolveInternalOrder();
-    const response = await fetch(prepareAttempt ? `/api/payments/paypal/attempts/${checkoutOrderId}` : `/api/payments/paypal/orders/${checkoutOrderId}`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey(`paypal-create-${checkoutOrderId}${fundingSource ? "-google-pay" : ""}`), ...await authHeaders() }, body: JSON.stringify(fundingSource ? { fundingSource } : {}) });
+    if (isDigital) {
+      const amountResponse = await fetch(`/api/payments/paypal/attempts/${checkoutOrderId}`, { headers: await authHeaders(), credentials: "same-origin", cache: "no-store" });
+      const amount = await amountResponse.json() as { amount?: string | number; state?: string };
+      if (!amountResponse.ok || !["prepared", "created"].includes(amount.state ?? "") || !Number.isFinite(quotedAmountRef.current) || Number(amount.amount).toFixed(2) !== Number(quotedAmountRef.current).toFixed(2)) throw new Error("Prepared amount does not match your reviewed checkout. No payment was submitted.");
+    }
+    if (isDigital && preparedIntent.current !== latestIntent.current) { setUnresolvedCheckout(true); throw new Error("Checkout changed before payment"); }
+    const response = await fetch(isDigital ? `/api/payments/paypal/attempts/${checkoutOrderId}` : `/api/payments/paypal/orders/${checkoutOrderId}`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey(`paypal-create-${checkoutOrderId}${fundingSource ? "-google-pay" : ""}`), ...await authHeaders() }, body: JSON.stringify(fundingSource ? { fundingSource } : {}) });
     const body = await response.json() as { attemptId?: number; providerOrderId?: string; error?: string };
-    if (!response.ok || !body.attemptId || !body.providerOrderId) throw new Error(body.error ?? "Could not create PayPal order");
+    if (!response.ok || !body.attemptId || !body.providerOrderId) {
+      if (isDigital && body.error === "PAYMENT_DECLINED_RESTART") { setDeclinedRestart(true); setUnresolvedCheckout(true); }
+      if (isDigital && body.error === "DIGITAL_PAYMENT_ALREADY_PENDING") {
+        const activeResponse = await fetch("/api/payments/paypal/attempts/active", { headers: await authHeaders(), cache: "no-store" });
+        const active = await activeResponse.json() as { attemptId?: number } | null;
+        if (activeResponse.ok && active && Number.isSafeInteger(active.attemptId)) {
+          internalOrderId.current = active.attemptId; attempt.current = undefined; preparedIntent.current = undefined;
+          savePending({ orderId: active.attemptId, digital: true }); setUnresolvedCheckout(true);
+        }
+      }
+      throw new Error(body.error ?? "Could not create PayPal order");
+    }
     attempt.current = { id: body.attemptId, providerOrderId: body.providerOrderId, fundingSource };
-    savePending({ orderId: checkoutOrderId, ...attempt.current });
+    savePending({ orderId: checkoutOrderId, digital: isDigital, ...attempt.current });
     return attempt.current;
-  }, [authHeaders, prepareAttempt, resolveInternalOrder]);
+  }, [authHeaders, isDigital, resolveInternalOrder]);
   const capture = useCallback(async (providerOrderId: string) => {
-    const current = attempt.current; const checkoutOrderId = await resolveInternalOrder();
+    const current = attempt.current;
+    // Capture the provider identity the buyer already approved, not a freshly
+    // prepared cart. A changed cart cannot rewrite an in-flight payment.
+    const checkoutOrderId = internalOrderId.current;
+    if (!checkoutOrderId) throw new Error("Checkout identity missing");
     if (!current || current.providerOrderId !== providerOrderId) throw new Error("Payment attempt mismatch");
-    const response = await fetch(prepareAttempt ? `/api/payments/paypal/attempts/${checkoutOrderId}/capture` : `/api/payments/paypal/orders/${checkoutOrderId}/capture`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": `paypal-capture-${checkoutOrderId}-${providerOrderId}`, ...await authHeaders() }, body: JSON.stringify(prepareAttempt ? {} : { attemptId: current.id }) });
+    const response = await fetch(isDigital ? `/api/payments/paypal/attempts/${checkoutOrderId}/capture` : `/api/payments/paypal/orders/${checkoutOrderId}/capture`, { method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": `paypal-capture-${checkoutOrderId}-${providerOrderId}`, ...await authHeaders() }, body: JSON.stringify(isDigital ? {} : { attemptId: current.id }) });
     const body = await response.json() as { error?: string; orderId?: number };
-    if (!response.ok) throw new Error(body.error ?? "PayPal capture requires reconciliation");
+    if (!response.ok) {
+      if (isDigital && body.error === "PAYMENT_DECLINED_RESTART") { attempt.current = undefined; setDeclinedRestart(true); setUnresolvedCheckout(true); }
+      throw new Error(body.error ?? "PayPal capture requires reconciliation");
+    }
+    const completedOrderId = isDigital ? body.orderId : checkoutOrderId;
+    if (!Number.isSafeInteger(completedOrderId) || Number(completedOrderId) <= 0) throw new Error("PayPal capture did not return an order");
     clearPending();
-    const completedOrderId = prepareAttempt ? body.orderId : checkoutOrderId;
-    if (!Number.isSafeInteger(completedOrderId)) throw new Error("PayPal capture did not return an order");
     setMessage("PayPal payment captured and verified."); onCapturedRef.current(completedOrderId!);
-  }, [authHeaders, prepareAttempt, resolveInternalOrder]);
+  }, [authHeaders, isDigital]);
   const readWalletOrderInfo = useCallback(async (): Promise<WalletOrderInfo> => {
     const id = await resolveInternalOrder();
-    const response = await fetch(`/api/orders/${id}`, { headers: await authHeaders(), credentials: "same-origin", cache: "no-store" });
-    const order = await response.json() as { total?: number | string; remainingTenderAmount?: number | string; currency?: string };
-    if (!response.ok || order.remainingTenderAmount == null || !Number.isFinite(Number(order.remainingTenderAmount)) || Number(order.remainingTenderAmount) <= 0) throw new Error("Server order amount is unavailable");
-    return { amount: Number(order.remainingTenderAmount).toFixed(2), currency: order.currency ?? "USD", countryCode: "US" };
-  }, [authHeaders, resolveInternalOrder]);
+    const response = await fetch(isDigital ? `/api/payments/paypal/attempts/${id}` : `/api/orders/${id}`, { headers: await authHeaders(), credentials: "same-origin", cache: "no-store" });
+    const order = await response.json() as { total?: number | string; remainingTenderAmount?: number | string; amount?: number | string; currency?: string };
+    const amount = isDigital ? order.amount : order.remainingTenderAmount;
+    if (!response.ok || amount == null || !Number.isFinite(Number(amount)) || Number(amount) <= 0 || (isDigital && Number(amount).toFixed(2) !== Number(quotedAmountRef.current).toFixed(2))) throw new Error("Server order amount is unavailable or changed");
+    return { amount: Number(amount).toFixed(2), currency: order.currency ?? "USD", countryCode: "US" };
+  }, [authHeaders, isDigital, resolveInternalOrder]);
   const cancelAfterBuyerCancellation = useCallback(async () => {
     const checkoutOrderId = internalOrderId.current;
     const currentAttempt = attempt.current;
-    if (!checkoutOrderId || !currentAttempt) {
+    if (!checkoutOrderId || (!isDigital && !currentAttempt)) {
       setMessage("Apple Pay was canceled. No payment was submitted.");
       return;
     }
     try {
-      const response = await fetch(`/api/payments/paypal/orders/${checkoutOrderId}/cancel`, {
+      const response = await fetch(isDigital ? `/api/payments/paypal/attempts/${checkoutOrderId}/cancel` : `/api/payments/paypal/orders/${checkoutOrderId}/cancel`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": `paypal-cancel-${checkoutOrderId}-${currentAttempt.id}`, ...await authHeaders() },
-        body: JSON.stringify({ attemptId: currentAttempt.id }),
+        headers: { "Content-Type": "application/json", "Idempotency-Key": `paypal-cancel-${checkoutOrderId}-${currentAttempt?.id ?? checkoutOrderId}`, ...await authHeaders() },
+        body: JSON.stringify(isDigital ? {} : { attemptId: currentAttempt!.id }),
       });
       if (!response.ok) throw new Error("Provider-verified cancellation needs review");
       // The server verifies that PayPal still reports an uncaptured CREATED
       // order before atomically releasing the local reservation and credit.
       const abandonedOrderId = checkoutOrderId;
-      internalOrderId.current = undefined; attempt.current = undefined; clearPending();
+      internalOrderId.current = undefined; preparedIntent.current = undefined; attempt.current = undefined; clearPending(); setUnresolvedCheckout(false); setDeclinedRestart(false);
       onAbandonedRef.current?.(abandonedOrderId);
       setMessage("PayPal approval was canceled. Your cart is unchanged and no payment was captured.");
     } catch {
       // Do not discard a pending provider identity if local cancellation did
       // not complete. It remains recoverable and cannot be silently retried.
+      setUnresolvedCheckout(true);
       setMessage("PayPal approval was canceled, but checkout recovery is still pending. Do not retry payment until the order status is confirmed.");
     }
-  }, [authHeaders]);
+  }, [authHeaders, isDigital]);
   const startApplePay = useCallback(() => {
     const setup = applePay.current;
     const ApplePay = window.ApplePaySession;
@@ -222,7 +272,7 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
         transactionInfo: { countryCode: wallet.config.countryCode, currencyCode: info.currency, totalPriceStatus: "FINAL", totalPrice: info.amount },
         callbackIntents: ["PAYMENT_AUTHORIZATION"],
       });
-    } catch { setMessage("Google Pay could not start. No payment was confirmed."); }
+    } catch { setUnresolvedCheckout(true); setMessage("Google Pay did not confirm payment. Resolve the unpaid checkout before restarting."); }
     finally { busyRef.current = false; setBusy(false); }
   }, [disabled, readWalletOrderInfo]);
   const startWallet = useCallback(async (method: Method) => {
@@ -321,9 +371,9 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
         container?.replaceChildren();
         setWalletEligible(true);
         try {
-          const pending = readPending() as { orderId?: number; id?: number; providerOrderId?: string } | null;
-          if (!pending || !Number.isSafeInteger(pending.orderId) || !Number.isSafeInteger(pending.id) || !/^[A-Za-z0-9_-]{1,150}$/.test(pending.providerOrderId ?? "")) throw new Error("Missing checkout identity");
-          internalOrderId.current = pending.orderId; attempt.current = { id: pending.id!, providerOrderId: pending.providerOrderId! };
+          const pending = readPending() as { orderId?: number; id?: number; providerOrderId?: string; digital?: boolean; fundingSource?: "google_pay" } | null;
+          if (!pending || Boolean(pending.digital) !== isDigital || !Number.isSafeInteger(pending.orderId) || !Number.isSafeInteger(pending.id) || !/^[A-Za-z0-9_-]{1,150}$/.test(pending.providerOrderId ?? "")) throw new Error("Missing checkout identity");
+          internalOrderId.current = pending.orderId; attempt.current = { id: pending.id!, providerOrderId: pending.providerOrderId!, fundingSource: pending.fundingSource };
           await returned.resume();
         } catch { setMessage("PayPal return needs order recovery. Do not start another payment until the order is checked."); }
         return;
@@ -345,7 +395,10 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
         for (const field of fields) {
           const fieldContainer = document.createElement("div");
           fieldContainer.dataset.testid = field.testId;
-          fieldContainer.className = "min-h-11 rounded-sm border border-border bg-background px-2";
+          // PayPal's hosted field fills its parent and requires definite dimensions.
+          fieldContainer.className = "w-full rounded-sm border border-border bg-background px-2";
+          fieldContainer.style.height = "48px";
+          fieldContainer.style.width = "100%";
           fieldContainer.appendChild(cardSession.createCardFieldsComponent({ type: field.type, placeholder: field.placeholder, style: { input: { fontSize: "16px" } } }));
           cardForm.appendChild(fieldContainer);
         }
@@ -424,12 +477,14 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
     }
     start().catch(() => { if (!disposed) { setWalletEligible(false); setMessage("Online PayPal checkout is unavailable."); } });
     return () => { disposed = true; };
-  }, [authHeaders, cancelAfterBuyerCancellation, capture, createProviderOrder, eligibilityAmount, orderId, prepareAttempt, readWalletOrderInfo, startApplePay, startGooglePay, startWallet, submitCardFields]);
+  }, [authHeaders, cancelAfterBuyerCancellation, capture, createProviderOrder, eligibilityAmount, orderId, isDigital, readWalletOrderInfo, startApplePay, startGooglePay, startWallet, submitCardFields]);
 
   return <div className="space-y-3" aria-busy={busy}>
     <div ref={walletContainer} data-testid="paypal-wallet-container" aria-label="PayPal Wallet" />
     {walletEligible === null && <p className="text-xs text-muted-foreground">Loading secure PayPal checkout…</p>}
     {walletEligible === false && <p className="text-xs text-muted-foreground">PayPal Wallet is unavailable for this account or session.</p>}
+    {isDigital && declinedRestart && <p className="text-xs text-muted-foreground" role="status">Payment was declined. Cancel the previous unpaid checkout to choose another payment method.</p>}
+    {isDigital && unresolvedCheckout && <button type="button" disabled={busy} className="rounded-sm border px-3 py-2 text-sm" onClick={() => { void cancelAfterBuyerCancellation(); }}>Cancel previous unpaid checkout</button>}
     {message && <p className="text-xs text-muted-foreground" role="status">{message}</p>}
   </div>;
 }

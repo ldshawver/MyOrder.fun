@@ -1,3 +1,5 @@
+import { readSpeedHandoff } from "../payments/speedHandoff";
+import { readReviewedDigitalFinancial, reviewedQuoteMatchesLines } from "../payments/reviewedDigitalQuote";
 import { loadOrderPaymentEvidence } from "../lib/orderPaymentEvidence";
 import { closeOrderForPaymentReview } from "../lib/closeOrderForPaymentReview";
 import { PAYMENT_REVIEW_CLOSED, isClosedForPaymentReview } from "../lib/paymentReviewClosure";
@@ -326,6 +328,7 @@ const CUSTOMER_CHECKOUT_POST_PATHS = new Set([
   "/cart/availability",
   "/cart/convert",
   "/checkout/quote",
+  "/checkout/digital/prepare",
   "/checkout/carrier-quote",
   "/orders/preview-conversion",
   "/orders/delivery-quote",
@@ -402,7 +405,7 @@ function requireOrderRouteApproval(req: Request, res: Response, next: NextFuncti
   const customerOrderRead = req.method === "GET"
     && normalizeRole(req.dbUser?.role ?? "") === "user"
     && (/^\/orders(?:\/[1-9]\d*(?:\/(?:stage|notes))?)?\/?$/.test(req.path) || req.path === "/orders/customer-status");
-  if ((req.method === "POST" && CUSTOMER_CHECKOUT_POST_PATHS.has(req.path))
+  if ((req.method === "POST" && (CUSTOMER_CHECKOUT_POST_PATHS.has(req.path) || req.path === "/checkout/digital/prepare"))
     || (req.method === "GET" && CUSTOMER_CHECKOUT_GET_PATHS.has(req.path))
     || customerOrderRead) {
     requireCustomerCheckoutAccess(req, res, next);
@@ -706,8 +709,9 @@ const CheckoutQuoteBody = z.object({
 const DigitalCheckoutPreparationBody = z.object({
   items: z.array(DeliveryQuoteCartLineInput).min(1),
   paymentMethod: z.enum(["paypal", "paypal_card"]),
+  checkoutTaxQuoteToken: z.string().min(1).max(100),
+  notes: z.string().max(2000).optional(),
   checkoutConversionToken: z.string().min(1),
-  checkoutTaxQuoteToken: z.string().min(1).max(100).optional(),
   checkoutConversionSnapshot: z.unknown(),
   checkoutConfirmation: z.object({
     acceptedAllSalesFinal: z.literal(true),
@@ -996,6 +1000,7 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
     const { targetLocationId } = await resolveCheckoutRouting(tenantId);
     let pickup: { locationId: number; pickupAt: string; mode: "immediate" | "scheduled"; timeZone: string } | null = null;
     let checkoutLocationId = targetLocationId;
+    let reviewedPickupSchedule: unknown = null;
     if (hasPickupGroup) {
       const location = await resolvePickupLocation(tenantId, parsed.data.pickupLocationId);
       const schedule = await loadPickupSchedule(tenantId, location.id);
@@ -1004,6 +1009,7 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
       if (scheduledClosure) { res.status(409).json({ code: "PICKUP_DURING_CLOSURE", error: scheduledClosure.message }); return; }
       checkoutLocationId = location.id;
       pickup = { locationId: location.id, pickupAt: selection.pickupAt.toISOString(), mode: selection.mode, timeZone: schedule.timeZone };
+      reviewedPickupSchedule = pickupScheduleSnapshot(schedule, location, selection);
     } else if (parsed.data.pickupLocationId != null || parsed.data.pickupAt != null) {
       res.status(422).json({ error: "PICKUP_SELECTION_NOT_ALLOWED" }); return;
     }
@@ -1023,6 +1029,7 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
     const merchandiseCents = dollarsToCents(financial.taxableSubtotal) + dollarsToCents(financial.nonTaxableSubtotal);
     let deliveryFeeCents = 0;
     let deliveryEta: string | null = null;
+    let reviewedDelivery: Record<string, unknown> | null = null;
     let trustedCarrierQuote: typeof carrierQuotesTable.$inferSelect | null = null;
     if (deliveryMethod === "csr_delivery" || deliveryMethod === "uber_direct") {
       const [quote] = await db.select().from(uberDeliveryQuotesTable).where(and(
@@ -1036,6 +1043,8 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
         && (parsed.data.pickupAt == null || quote.pickupAt?.toISOString() === new Date(parsed.data.pickupAt).toISOString()));
       if (!quote || quote.cartFingerprint !== checkoutFingerprint(lines) || !pickupMatches) { res.status(422).json({ error: "DELIVERY_QUOTE_UNAVAILABLE" }); return; }
       if (!quote.dropoffEta) { res.status(409).json({ error: "Delivery quote is missing provider ETA; request a fresh quote" }); return; }
+      if (!sameUberAddress(normalizeUberAddress(parsed.data.shippingAddress!), quote.dropoffAddress as UberAddress)) { res.status(409).json({ error: "DELIVERY_QUOTE_UNAVAILABLE" }); return; }
+      reviewedDelivery = { provider: "uber_direct", quoteId: quote.id, feeCents: quote.feeCents, fee: quote.feeCents / 100, currency: quote.currency, dropoffEta: quote.dropoffEta.toISOString(), expires: quote.expiresAt.toISOString(), fulfillment: deliveryMethod === "csr_delivery" ? "csr" : "uber_direct" };
       deliveryFeeCents = quote.feeCents;
       deliveryEta = quote.dropoffEta.toISOString();
     }
@@ -1080,6 +1089,22 @@ router.post("/checkout/quote", async (req, res): Promise<void> => {
       quoteSnapshot: {
         ...(coupon ? { coupon, merchandiseCents } : {}),
         ...(parsed.data.applyCouponIfEligible && parsed.data.couponCode ? { couponSelection: parsed.data.couponCode } : {}),
+        selectedOptions: [...((req as OptionCheckoutRequest).selectedOptionByCatalog ?? new Map<number, number>())].sort((a, b) => a[0] - b[0]),
+        reviewedFinancial: {
+          schemaVersion: 1,
+          grossSubtotalCents: dollarsToCents(totals.subtotal),
+          merchandiseCents, taxableSubtotalCents: dollarsToCents(financial.taxableSubtotal),
+          nonTaxableSubtotalCents: dollarsToCents(financial.nonTaxableSubtotal),
+          discountCents: dollarsToCents(totals.subtotal) - merchandiseCents,
+          taxCents, deliveryFeeCents, tipCents, totalCents, creditCents, dueCents,
+          taxSnapshot: financial.taxSnapshot, cashDiscountSnapshot: financial.cashDiscountSnapshot,
+          pickup, shippingAddress: parsed.data.shippingAddress ?? null,
+          groupPlans: fulfillmentGroupPlans,
+          pickupSchedule: reviewedPickupSchedule, deliveryQuote: reviewedDelivery,
+          carrierQuote: trustedCarrierQuote ? { provider: trustedCarrierQuote.provider, quoteId: trustedCarrierQuote.id, providerQuoteId: trustedCarrierQuote.providerQuoteId, service: trustedCarrierQuote.serviceSnapshot, feeCents: trustedCarrierQuote.feeCents, currency: trustedCarrierQuote.currency, expiresAt: trustedCarrierQuote.expiresAt.toISOString() } : null,
+          locationId: checkoutLocationId, deliveryMethod,
+          couponDiscounts: coupon?.lineDiscountCents ?? [],
+        },
         taxRate: taxSettings.taxRate,
         taxableBaseCents: dollarsToCents(financial.taxSnapshot.customerTaxableTenderBase),
         taxCents,
@@ -1418,6 +1443,7 @@ router.post("/checkout/digital/prepare", async (req, res): Promise<void> => {
   if (!idempotencyKey) { res.status(400).json({ error: "A valid Idempotency-Key header is required" }); return; }
 
   const tenantId = req.authorizedTenantId!;
+  const staff = speedOrderStaffActors.get(req);
   try {
     const verified = await requireVerifiedCheckoutConversion({
       tenantId,
@@ -1430,10 +1456,16 @@ router.post("/checkout/digital/prepare", async (req, res): Promise<void> => {
       isCurrentEmployee: actor.isCurrentEmployee === true,
     });
     await requireCartLinesAvailable(verified.lines, tenantId, { includeLocal: false });
-    const plan = await buildServerCheckoutPlan(tenantId, verified.lines, (req as OptionCheckoutRequest).selectedOptionByCatalog ?? new Map());
+    const selectedOptions = (req as OptionCheckoutRequest).selectedOptionByCatalog ?? new Map<number, number>();
+    const plan = await buildServerCheckoutPlan(tenantId, verified.lines, selectedOptions);
     const requestHash = createHash("sha256").update(JSON.stringify({
       paymentMethod: body.data.paymentMethod,
       items: verified.lines.map(line => ({ catalogItemId: line.catalog_item_id, quantity: line.quantity, unitPrice: line.unit_price })),
+      totals: verified.totals,
+      checkoutPlan: plan,
+      quoteToken: body.data.checkoutTaxQuoteToken,
+      notes: body.data.notes ?? "",
+      ...(staff ? { handoffCreator: staff.id } : {}),
     })).digest("hex");
     const [existing] = await db.select().from(digitalCheckoutAttemptsTable).where(and(
       eq(digitalCheckoutAttemptsTable.tenantId, tenantId),
@@ -1449,14 +1481,26 @@ router.post("/checkout/digital/prepare", async (req, res): Promise<void> => {
       })).safeParse(existing.stockMappingSnapshot);
       const storedOptions = storedPlan.success ? storedPlan.data.map(line => [line.catalogItemId, line.optionId, line.quantity]).sort((a, b) => a[0]! - b[0]!) : null;
       if ((existing.checkoutSnapshot as { requestHash?: string }).requestHash !== requestHash
-          || JSON.stringify(currentOptions) !== JSON.stringify(storedOptions)) {
+          || JSON.stringify(currentOptions) !== JSON.stringify(storedOptions)
+          || (readSpeedHandoff(existing.checkoutSnapshot)?.creatorUserId ?? null) !== (staff?.id ?? null)) {
         res.status(409).json({ error: "Idempotency key was already used for a different checkout" });
         return;
       }
       res.status(200).json({ attemptId: existing.id, state: existing.state, replayed: true });
       return;
     }
+    const [quote] = await db.select().from(checkoutQuotesTable).where(and(
+      eq(checkoutQuotesTable.id, body.data.checkoutTaxQuoteToken), eq(checkoutQuotesTable.tenantId, tenantId), eq(checkoutQuotesTable.customerId, actor.id), eq(checkoutQuotesTable.status, "quoted"), gt(checkoutQuotesTable.expiresAt, new Date()),
+    )).limit(1);
+    const quoteSnapshot = quote?.quoteSnapshot as { reviewedFinancial?: unknown; selectedOptions?: unknown; paymentMethod?: string; fulfillmentGroups?: unknown; coupon?: unknown; deliveryQuoteId?: unknown; carrierQuoteId?: unknown; deliveryMethod?: unknown } | undefined;
+    const financial = readReviewedDigitalFinancial(quoteSnapshot?.reviewedFinancial);
+    if (!quote || !financial || !reviewedQuoteMatchesLines(financial, verified.lines) || quote.cartFingerprint !== checkoutFingerprint(verified.lines) || quoteSnapshot?.paymentMethod !== body.data.paymentMethod || !isDeepStrictEqual(quoteSnapshot?.selectedOptions ?? [], [...selectedOptions].sort((a, b) => a[0] - b[0]))) {
+      res.status(409).json({ error: "CHECKOUT_QUOTE_STALE" }); return;
+    }
     const paymentConfig = await loadTenantPaymentConfig(tenantId);
+    if (staff && (body.data.paymentMethod !== "paypal" || financial.creditCents !== 0 || financial.tipCents !== 0 || financial.deliveryMethod !== "pickup" || !financial.pickup || financial.groupPlans.some(group => group.provider !== "alavont" || group.method !== "pickup"))) {
+      res.status(422).json({ error: "SPEED_HANDOFF_PICKUP_ONLY" }); return;
+    }
     if (!paymentConfig.enabled) { res.status(402).json({ error: "Online payments are unavailable" }); return; }
     // Add alert-only pickup provenance from an unexpired, owned server quote
     // matching this exact verified cart. No change to financial finalization,
@@ -1479,32 +1523,55 @@ router.post("/checkout/digital/prepare", async (req, res): Promise<void> => {
       && Array.isArray(pickupQuoteSnapshot.fulfillmentGroups) && pickupQuoteSnapshot.fulfillmentGroups.length>0
       && pickupQuoteSnapshot.fulfillmentGroups.every(g=>g.method==="pickup" && (g.provider==="alavont"||g.provider==="lucifer_direct"))
       ? "verified_pickup" : null;
+    const commissionRows = await db.select({ id: catalogItemsTable.id, eligibility: catalogItemsTable.commissionEligibility }).from(catalogItemsTable).where(and(eq(catalogItemsTable.tenantId, tenantId), inArray(catalogItemsTable.id, verified.lines.map(line => line.catalog_item_id))));
     const snapshot = {
       requestHash,
       ...(pickupAlertProvenance ? {pickupAlertProvenance} : {}),
+      employeeSale: actor.isCurrentEmployee === true,
+      commissionEligibility: Object.fromEntries(commissionRows.map(row => [row.id, row.eligibility])),
       conversionToken: body.data.checkoutConversionToken,
       conversionExpiresAt: verified.conversionExpiresAt.toISOString(),
       paymentMethod: body.data.paymentMethod,
-      confirmation: body.data.checkoutConfirmation,
+      confirmation: staff ? undefined : body.data.checkoutConfirmation,
+      ...(staff ? { speedHandoff: { schemaVersion: 1, creatorUserId: staff.id, createdAt: new Date().toISOString(), consentAt: null } } : {}),
       lines: verified.lines,
-      totals: verified.totals,
+      totals: { subtotal: financial.merchandiseCents / 100, tax: financial.taxCents / 100, total: financial.totalCents / 100 },
+      reviewedFinancial: financial,
+      reviewedQuote: quoteSnapshot,
+      checkoutTaxQuoteToken: quote.id,
+      quoteExpiresAt: quote.expiresAt.toISOString(),
+      notes: body.data.notes ?? "",
       checkoutPlan: plan,
     };
-    const [attempt] = await db.insert(digitalCheckoutAttemptsTable).values({
+    const [attempt] = await db.transaction(async tx => {
+      const inserted = await tx.insert(digitalCheckoutAttemptsTable).values({
       tenantId,
       customerId: actor.id,
       provider: "paypal",
       providerEnvironment: paymentConfig.mode,
       idempotencyKey,
-      requestedAmount: String(verified.totals.total.toFixed(2)),
+      requestedAmount: centsToDollars(financial.dueCents),
       requestedCurrency: "USD",
       fundingSource: body.data.paymentMethod === "paypal_card" ? "card" : null,
       state: "prepared",
       checkoutSnapshot: snapshot,
       stockMappingSnapshot: plan.lines,
       reservationSnapshot: [],
-    }).returning({ id: digitalCheckoutAttemptsTable.id, state: digitalCheckoutAttemptsTable.state });
-    res.status(201).json({ attemptId: attempt!.id, state: attempt!.state, replayed: false });
+      }).onConflictDoNothing({ target: [digitalCheckoutAttemptsTable.tenantId, digitalCheckoutAttemptsTable.customerId, digitalCheckoutAttemptsTable.idempotencyKey] }).returning({ id: digitalCheckoutAttemptsTable.id, state: digitalCheckoutAttemptsTable.state });
+      if (staff && inserted[0]) await tx.insert(auditLogsTable).values({ tenantId, actorId: staff.id, actorEmail: staff.email ?? "", actorRole: staff.role, action: "SPEED_PAYMENT_HANDOFF_CREATED", resourceType: "digital_checkout_attempt", resourceId: String(inserted[0].id), metadata: { customerId: actor.id }, ipAddress: req.ip });
+      return inserted;
+    });
+    if (!attempt) {
+      const [winner] = await db.select().from(digitalCheckoutAttemptsTable).where(and(
+        eq(digitalCheckoutAttemptsTable.tenantId, tenantId),
+        eq(digitalCheckoutAttemptsTable.customerId, actor.id),
+        eq(digitalCheckoutAttemptsTable.idempotencyKey, idempotencyKey),
+      )).limit(1);
+      if (!winner || (winner.checkoutSnapshot as { requestHash?: string }).requestHash !== requestHash || (readSpeedHandoff(winner.checkoutSnapshot)?.creatorUserId ?? null) !== (staff?.id ?? null)) { res.status(409).json({ error: "Idempotency key was already used for a different checkout" }); return; }
+      res.status(200).json({ attemptId: winner.id, state: winner.state, replayed: true });
+      return;
+    }
+    res.status(201).json({ attemptId: attempt.id, state: attempt.state, replayed: false });
   } catch (error) {
     if (sendCartAvailabilityError(res, error)) return;
     if (error instanceof CheckoutConversionRequiredError) { sendCheckoutConversionRequired(res); return; }
@@ -1632,6 +1699,9 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
     res.status(422).json({ error: "PayPal checkout is unavailable until live payment configuration is completed" });
     return;
   }
+  // New digital checkouts, including staff QR, must use member-owned attempts.
+  // Existing legacy orders retain their separate read/capture/recovery routes.
+  if (processor === "paypal") { res.status(409).json({ error: "DIGITAL_CHECKOUT_PREPARATION_REQUIRED" }); return; }
   const requestedCreditAmount = (body.data.checkoutConfirmation as { customerCreditAmount?: number } | undefined)?.customerCreditAmount;
   const { routing, targetLocationId } = await resolveCheckoutRouting(houseTenantId);
   const deliveryResolution = body.data.deliveryMethod === "carrier"
@@ -1965,6 +2035,14 @@ router.post("/orders", requireSpeedOrderDisclaimer, async (req, res): Promise<vo
         (pickupSelection ? activeStorefrontClosure(windows, pickupSelection.pickupAt.getTime()) : null);
       if (activeClosure) throw new StorefrontClosedError(activeClosure);
       await assertCustomerCanOrder(tx, houseTenantId, actor.id);
+      // The same customer lock is held while creating a digital provider order.
+      // A pending/ambiguous external payment must be resolved before the buyer
+      // can create an alternative order; a cash fallback cannot double-fulfill.
+      const [activeDigital] = await tx.select({ id: digitalCheckoutAttemptsTable.id }).from(digitalCheckoutAttemptsTable).where(and(
+        eq(digitalCheckoutAttemptsTable.tenantId, houseTenantId), eq(digitalCheckoutAttemptsTable.customerId, actor.id),
+        inArray(digitalCheckoutAttemptsTable.state, ["creating", "created", "approved", "capturing", "captured", "reconciliation_required"]),
+      )).limit(1);
+      if (activeDigital) throw new CustomerCreditError(409, "DIGITAL_PAYMENT_ALREADY_PENDING", "Resolve your previous digital payment before changing tender");
       if (pickupLocation && pickupSchedule) {
         // Hold the schedule row stable until the order and its immutable
         // snapshot commit. Admin edits wait for this transaction, and a
