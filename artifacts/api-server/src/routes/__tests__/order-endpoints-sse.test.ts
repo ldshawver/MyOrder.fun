@@ -247,6 +247,7 @@ vi.mock("@workspace/db", () => {
   const orderFulfillmentGroupsTable = { __t: "fulfillment_groups", id: "id", tenantId: "tenantId", orderId: "orderId", status: "status", provider: "provider" };
   const carrierQuotesTable = { __t: "carrier_quotes", id: "id", tenantId: "tenantId", customerId: "customerId", status: "status", expiresAt: "expiresAt" };
   const auditLogsTable = { __t: "audit_logs" };
+  const digitalCheckoutAttemptsTable = { __t: "digital_checkout_attempts", id: "id", tenantId: "tenantId", customerId: "customerId", state: "state" };
   const paymentAttemptsTable = { __t: "payment_attempts", providerOrderId: "providerOrderId", providerEnvironment: "providerEnvironment", fundingSource: "fundingSource", id: "id", tenantId: "tenantId", orderId: "orderId", state: "state", failureClass: "failureClass", reconciliationState: "reconciliationState" };
   const paymentCapturesTable = { __t: "payment_captures", providerCaptureId: "providerCaptureId", state: "state", id: "id", tenantId: "tenantId", paymentAttemptId: "paymentAttemptId" };
   const paymentWebhookEventsTable = { __t: "webhook_events", id: "id", tenantId: "tenantId", paymentAttemptId: "paymentAttemptId", providerCaptureId: "providerCaptureId", eventType: "eventType", processingState: "processingState" };
@@ -272,6 +273,7 @@ vi.mock("@workspace/db", () => {
     if (t.__t === "checkout_quotes") return dbState.checkoutQuotes;
     if (t.__t === "fulfillment_groups") return dbState.fulfillmentGroups;
     if (t.__t === "audit_logs") return dbState.auditLogs;
+    if (t.__t === "digital_checkout_attempts") return []; // no active digital attempt in these legacy/cash route fixtures
     if (t.__t === "payment_attempts") return dbState.paymentAttempts;
     if (t.__t === "payment_captures") return dbState.captures;
     if (t.__t === "webhook_events") return dbState.webhookEvents;
@@ -421,7 +423,7 @@ vi.mock("@workspace/db", () => {
 
   return {
     db: { execute, select, insert, update, delete: vi.fn(), transaction: vi.fn(async (fn) => fn({ select, insert, update, execute })) },
-    ordersTable, usersTable, labTechShiftsTable, adminSettingsTable, tenantsTable, orderItemsTable, catalogItemsTable, inventoryLocationsTable, locationPickupSchedulesTable, inventoryBalancesTable, csrBoxesTable, generalQueueCashSessionsTable, customerDisclaimerAcceptancesTable, orderTaxSnapshotsTable, uberDeliveryQuotesTable, checkoutQuotesTable, orderFulfillmentGroupsTable, carrierQuotesTable, auditLogsTable, paymentAttemptsTable, paymentCapturesTable, paymentWebhookEventsTable, cashLedgerEntriesTable,
+    ordersTable, usersTable, labTechShiftsTable, adminSettingsTable, tenantsTable, orderItemsTable, catalogItemsTable, inventoryLocationsTable, locationPickupSchedulesTable, inventoryBalancesTable, csrBoxesTable, generalQueueCashSessionsTable, customerDisclaimerAcceptancesTable, orderTaxSnapshotsTable, uberDeliveryQuotesTable, checkoutQuotesTable, orderFulfillmentGroupsTable, carrierQuotesTable, auditLogsTable, digitalCheckoutAttemptsTable, paymentAttemptsTable, paymentCapturesTable, paymentWebhookEventsTable, cashLedgerEntriesTable,
     orderNotesTable: { __t: "order_notes" },
   };
 });

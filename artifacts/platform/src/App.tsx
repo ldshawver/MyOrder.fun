@@ -35,6 +35,7 @@ import Catalog from "@/pages/catalog";
 import CatalogItemDetail from "@/pages/catalog-item";
 import Orders from "@/pages/orders";
 import OrderDetail from "@/pages/order-detail";
+import PaymentHandoff from "@/pages/payment-handoff";
 import NewOrder from "@/pages/new-order";
 import SpeedOrder from "@/pages/speed-order";
 import AiConcierge from "@/pages/ai-concierge";
@@ -131,15 +132,15 @@ function AuthBrandWrapper({ children, registration = false }: { children: ReactN
   );
 }
 
-function SignInPage({ orderId }: { orderId?: string }) {
+function SignInPage({ orderId, attemptId }: { orderId?: string; attemptId?: string }) {
   return (
     <AuthBrandWrapper>
       <SignIn
         appearance={luciferAuthAppearance}
         routing="path"
-        path={orderId ? `${basePath}/pay/${orderId}` : `${basePath}/sign-in`}
+        path={attemptId ? `${basePath}/pay-attempt/${attemptId}` : orderId ? `${basePath}/pay/${orderId}` : `${basePath}/sign-in`}
         signUpUrl={`${basePath}/sign-up`}
-        forceRedirectUrl={orderId ? `${basePath}/orders/${orderId}` : `${basePath}/catalog`}
+        forceRedirectUrl={attemptId ? `${basePath}/checkout/handoff/${attemptId}` : orderId ? `${basePath}/orders/${orderId}` : `${basePath}/catalog`}
       />
       <details className="mx-auto mt-4 max-w-sm rounded-lg border border-white/20 p-4 text-sm">
         <summary className="cursor-pointer font-medium">Forgot your password or locked out?</summary>
@@ -557,6 +558,7 @@ function AuthenticatedApp({ registerActivation }: { registerActivation: Register
           <Route path="/orders" component={Orders} />
           <Route path="/cart" component={NewOrder} />
           <Route path="/checkout" component={NewOrder} />
+          <Route path="/checkout/handoff/:id">{({ id }) => /^[1-9]\d{0,9}$/.test(id) ? protect(<PaymentHandoff attemptId={Number(id)} />) : <Redirect to="/catalog" />}</Route>
           <Route path="/order-workspace" component={LegacyCartRedirect} />
           <Route path="/orders/new" component={LegacyCartRedirect} />
           <Route path="/orders/:id">{() => protect(<OrderDetail />)}</Route>
@@ -655,6 +657,10 @@ function Router() {
       <Route path="/terms-of-service" component={Terms} />
       <Route path="/privacy" component={Privacy} />
       <Route path="/sign-in/*?"><SignInPage /></Route>
+      <Route path="/pay-attempt/:id/*?">{({ id }) => /^[1-9]\d{0,9}$/.test(id) ? <>
+        <Show when="signed-in"><Redirect to={`/checkout/handoff/${id}`} /></Show>
+        <Show when="signed-out"><SignInPage attemptId={id} /></Show>
+      </> : <Redirect to="/catalog" />}</Route>
       <Route path="/pay/:id/*?">{({ id }) => /^[1-9]\d{0,9}$/.test(id) ? <>
         <Show when="signed-in"><Redirect to={`/orders/${id}`} /></Show>
         <Show when="signed-out"><SignInPage orderId={id} /></Show>

@@ -156,6 +156,10 @@ describe("Zappy server-only provider wiring", () => {
       expect(source).toContain(`      ${name}: \u0024{${name}:-}`);
       expect(source.match(new RegExp(name, "g"))).toHaveLength(2);
     }
+    if (filename === "deploy/docker-compose.yml") {
+      expect(source).toContain("NODE_EXTRA_CA_CERTS: ${ZAPPY_AI_CA_CERT_PATH:-}");
+      expect(source).toContain("${ZAPPY_AI_CA_CERT_HOST_PATH:-/dev/null}:/run/secrets/zappy-ai-ca.crt:ro");
+    }
     const platform = source.slice(source.indexOf("\n  platform:"), source.indexOf("\n  nginx:"));
     expect(platform).not.toMatch(/OPENAI|ZAPPY_AI/);
   });

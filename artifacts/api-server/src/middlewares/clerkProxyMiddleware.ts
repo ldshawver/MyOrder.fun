@@ -22,6 +22,7 @@ import { createProxyMiddleware } from "http-proxy-middleware";
 import type { RequestHandler, Request, Response, NextFunction } from "express";
 import https from "https";
 import { URL } from "url";
+import { removeUpstreamCors } from "./browserOriginPolicy";
 
 const CLERK_FAPI = "https://frontend-api.clerk.dev";
 // The production network provides IPv4 egress to Clerk. Scope address selection
@@ -41,7 +42,7 @@ export const CLERK_PROXY_PATH = "/api/__clerk";
  */
 function oauthCallbackHandler(secretKey: string): RequestHandler {
   return (req: Request, res: Response, next: NextFunction) => {
-    if (!req.url.startsWith("/v1/oauth_callback")) {
+    if (req.url.split("?")[0] !== "/v1/oauth_callback") {
       return next();
     }
 
@@ -67,6 +68,8 @@ function oauthCallbackHandler(secretKey: string): RequestHandler {
         host: target.hostname,
         "clerk-proxy-url": proxyUrl,
         "clerk-secret-key": secretKey,
+        ...(req.method === "POST" && req.headers["content-type"] ? { "content-type": req.headers["content-type"] } : {}),
+        ...(req.method === "POST" && req.headers["content-length"] ? { "content-length": req.headers["content-length"] } : {}),
         ...(clientIp ? { "x-forwarded-for": clientIp } : {}),
       },
     };
@@ -124,6 +127,7 @@ export function clerkProxyMiddleware(): RequestHandler {
     pathRewrite: (path: string) =>
       path.replace(new RegExp(`^${CLERK_PROXY_PATH}`), ""),
     on: {
+      proxyRes: (proxyRes) => removeUpstreamCors(proxyRes.headers),
       proxyReq: (proxyReq, req) => {
         const protocol = req.headers["x-forwarded-proto"] || "https";
         const host = req.headers.host || "";

@@ -46,6 +46,11 @@ it("shows the matching order chat and lets staff claim and reply inline", async 
     await act(async () => container.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
     await vi.waitFor(() => expect(container.textContent).toContain("Yes, it’s ready."));
     expect(fetch.mock.calls.some(([url]) => url.endsWith("/matching-thread/messages"))).toBe(true);
+    const teach=[...container.querySelectorAll("button")].find(button=>button.textContent==="Teach Zappy");
+    await act(async()=>teach!.click());
+    expect(container.textContent).toContain("Submit for review");
+    expect(container.querySelector("textarea")?.value).toBe("");
+    expect([...container.querySelectorAll("button")].find(b=>b.textContent==="Submit for review")?.disabled).toBe(true);
   } finally {
     await act(async () => root.unmount());
     container.remove();

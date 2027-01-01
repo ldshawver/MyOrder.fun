@@ -62,7 +62,7 @@ describe("PayPal release security structure", () => {
   });
   it("starts a durable checkout only from the provider payment action and reuses an active provider order", () => {
     expect(checkout).toContain("prepareAttempt={prepareDigitalCheckout}");
-    expect(checkout).toContain("Your order is created only after you start a provider-controlled payment.");
+    expect(checkout).toContain("Your order is created only after a verified payment.");
     expect(service).toContain("A new browser session must resume an existing durable PayPal order");
     expect(service).toContain("if (unresolved) return this.resumeCreatedAttempt(tx, order, unresolved, input.fundingSource)");
     expect(service).toContain('authoritative.status !== "CREATED"');
