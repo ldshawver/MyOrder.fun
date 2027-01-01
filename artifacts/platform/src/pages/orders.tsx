@@ -7,12 +7,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useAuth } from "@clerk/react";
 import { useGetCurrentUser, type Order } from "@workspace/api-client-react";
 import { Link } from "wouter";
-import { canAccessStaffRoute } from "@/lib/routingPolicy";
+import { canAccessStaffRoute, normalizeApplicationRole } from "@/lib/routingPolicy";
 import { Plus, Package, Clock, ShieldAlert } from "lucide-react";
 import AnimatedHourglass from "@/components/AnimatedHourglass";
 import { CustomerOrders } from "@/components/CustomerOrders";
 import { SupervisorDelayedOrders } from "@/components/SupervisorDelayedOrders";
-import { normalizeNotificationRole } from "@/hooks/usePushNotifications";
 import { OrderCourier } from "@/components/OrderCourier";
 import { staffFulfillmentAction, staffVisibleFulfillmentState } from "@/lib/staffFulfillmentAction";
 
@@ -108,7 +107,7 @@ export default function Orders() {
   const speedOrderEntry = useSpeedOrderEntry();
   const { unreadIds } = useOrderAttention();
   const { data: user, isLoading } = useGetCurrentUser({ query: { queryKey: ["getCurrentUser"] } });
-  const userRole = normalizeNotificationRole(user?.role);
+  const userRole = normalizeApplicationRole(user?.role);
   const isCustomer = userRole === "user";
   const isSupervisor = ["global_admin", "admin", "supervisor"].includes(userRole);
   const [reviewMode, setReviewMode] = useState(false);

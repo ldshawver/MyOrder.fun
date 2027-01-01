@@ -39,7 +39,7 @@ import { normalizeNotificationRole, usePushNotifications } from "@/hooks/usePush
 import { FloatingFeedbackButton } from "@/components/FloatingFeedbackButton";
 import { useListNotifications, getListNotificationsQueryKey } from "@workspace/api-client-react";
 import { shouldShowGeneralQueueBanner } from "@/lib/queueVisibility";
-import { canAccessStaffRoute, canAccessCrawlerSettings } from "@/lib/routingPolicy";
+import { canAccessStaffRoute, canAccessCrawlerSettings, normalizeApplicationRole } from "@/lib/routingPolicy";
 import { speedOrderEntry, useSpeedOrderEntry, useOrderAttention } from "@/components/speed-order-navigation";
 import { isRegisterRoute, isShiftControlledCsr, useRegisterMode } from "@/components/register-mode";
 
@@ -83,8 +83,8 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
   const activeDisplayName = isLC ? (branding.supplier.displayName ?? "Supplier catalog") : branding.customer.displayName;
   const activeLogo = isLC ? (branding.supplier.logoUrl ?? branding.platform.mobileLogoUrl) : branding.customer.logoUrl;
 
-  const userRole = normalizeNotificationRole(user.role);
-  const notificationRole = userRole;
+  const userRole = normalizeApplicationRole(user.role);
+  const notificationRole = normalizeNotificationRole(user.role);
 
   usePushNotifications({ role: notificationRole });
 
@@ -98,6 +98,13 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
   const SHIFT_ROLES = ["global_admin", "admin", "supervisor", "csr"];
   const ALL_ROLES = [...SHIFT_ROLES, "user"];
   const isCustomer = userRole === "user";
+  // The primary navigation should expose the right Orders destination to both
+  // members and authorized staff, without treating an operational role as a
+  // customer or granting any permissions. Route/API access remains server-side.
+  const staffOrders = canAccessStaffRoute(user.role);
+  const canShowOrders = user.isActive === true && user.status === "approved"
+    && Number.isSafeInteger(user.tenantId) && Number(user.tenantId) > 0
+    && (staffOrders || user.role === "user");
   const showOperationalQueueStatus = ["global_admin", "admin", "supervisor"].includes(userRole);
   const [queueStatus, setQueueStatus] = useState<{
     activeShift: { clockedInAt: string } | null;
@@ -126,14 +133,11 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
       items: [
         { href: "/catalog", label: "Catalogue", icon: FlaskConical, roles: ALL_ROLES, mobileShow: true },
         { href: "/cart", label: isCustomer ? "My Cart" : "Cart", icon: ShoppingCart, roles: ALL_ROLES, mobileShow: true },
-        {
-          href: "/orders",
-          label: "Order",
-          mobileLabel: "Order",
-          icon: ListTodo,
-          roles: ["user"],
-          mobileShow: true,
-        },
+        ...(canShowOrders ? staffOrders ? [
+          { href: "/staff/orders", label: "Orders", icon: ListTodo, roles: SHIFT_ROLES, mobileShow: true },
+        ] : [
+          { href: "/orders", label: "Order Status", icon: ListTodo, roles: ["user"], mobileShow: true },
+        ] : []),
         {
           href: "/ai-concierge",
           label: "Zappy Concierge",
@@ -162,7 +166,6 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
       defaultOpen: true,
       items: [
         { href: "/staff/speed-order", label: "Speed Order", icon: Zap, roles: SHIFT_ROLES },
-        { href: "/staff/orders", label: "Orders", icon: ListTodo, roles: SHIFT_ROLES },
         { href: "/staff", label: "Shift / Queue", icon: ListTodo, roles: SHIFT_ROLES },
         {
           href: "/csr-settings",
@@ -260,6 +263,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
   const mobileNavItems = visibleNavItems.filter(item => item.mobileShow);
 
   function isActive(href: string) {
+    if (staffOrders && href === "/staff/orders" && (location === "/orders" || /^\/orders\/\d+\/?$/.test(location))) return true;
     return location === href || (location.startsWith(href + "/") && href !== "/global-admin");
   }
 
@@ -281,6 +285,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
               ? "bg-primary/15 text-primary font-semibold"
               : "text-sidebar-foreground/70 hover:bg-sidebar-accent/60 hover:text-foreground"
           } ${nested ? "ml-6 py-1.5 text-xs" : ""}`}
+          aria-current={active ? "page" : undefined}
           data-testid={`link-nav-${item.label.toLowerCase().replace(/\s+/g, '-')}`}
         >
           {(active || childActive) && (
@@ -342,7 +347,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
         </div>
 
         {/* Nav */}
-        <nav className="flex-1 p-3 space-y-2 overflow-y-auto">
+        <nav aria-label="Desktop navigation" className="flex-1 p-3 space-y-2 overflow-y-auto">
           {visibleSections.map((section) => {
             const key = sectionKey(section.title);
             const open = openSections[key] ?? section.defaultOpen ?? section.title === "Navigation";
@@ -413,7 +418,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
                   <div className="text-[10px] text-primary/80 tracking-wide">{isLC ? "Supplier catalog" : "Powered by Lucifer Cruz"}</div>
                 </div>
               </Link>
-              <button onClick={() => setMobileMenuOpen(false)} className="text-muted-foreground hover:text-foreground p-1">
+              <button type="button" aria-label="Close navigation menu" onClick={() => setMobileMenuOpen(false)} className="text-muted-foreground hover:text-foreground p-1">
                 <X size={20} />
               </button>
             </div>
@@ -425,7 +430,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
               </div>
             )}
 
-            <nav className="flex-1 p-3 space-y-3 overflow-y-auto">
+            <nav aria-label="Mobile navigation menu" className="flex-1 p-3 space-y-3 overflow-y-auto">
               {visibleSections.map((section) => {
                 return (
                   <div key={section.title}>
@@ -475,6 +480,9 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
         {/* Mobile top bar */}
         {!register && <header className="md:hidden flex items-center justify-between px-4 py-3 border-b border-border/40 bg-sidebar/80 backdrop-blur shrink-0">
           <button
+            type="button"
+            aria-label="Open navigation menu"
+            aria-expanded={mobileMenuOpen}
             onClick={() => setMobileMenuOpen(true)}
             className="text-muted-foreground hover:text-foreground p-1.5 rounded-lg hover:bg-sidebar-accent/60 transition-colors"
           >
@@ -561,7 +569,7 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
         {!register && <FloatingFeedbackButton />}
 
         {/* ── Mobile Bottom Tab Bar ────────────────────────────────── */}
-        {!register && <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-sidebar/95 backdrop-blur-xl border-t border-border/50 bottom-nav-safe z-40">
+        {!register && <nav aria-label="Mobile navigation" className="md:hidden fixed bottom-0 left-0 right-0 bg-sidebar/95 backdrop-blur-xl border-t border-border/50 bottom-nav-safe z-40">
           <div className="flex items-center justify-around px-2 py-2">
             {mobileNavItems.map((item) => {
               const active = isActive(item.href);
@@ -570,20 +578,22 @@ export default function Layout({ children, user }: { children: ReactNode, user: 
                 <Link
                   key={item.href}
                   href={item.href}
-                  className={`flex flex-col items-center gap-0.5 px-3 py-2 rounded-xl transition-all min-w-[56px] ${
+                  aria-current={active ? "page" : undefined}
+                  className={`flex flex-1 min-w-0 flex-col items-center gap-0.5 px-1 py-2 rounded-xl transition-all ${
                     active ? "text-primary" : "text-muted-foreground"
                   }`}
                 >
                   <div className={`p-1.5 rounded-lg transition-colors ${active ? "bg-primary/15" : ""}`}>
                     <Icon size={20} strokeWidth={active ? 2.5 : 1.8} />
                   </div>
-                  <span className="text-[10px] font-medium">{item.mobileLabel ?? item.label}</span>
+                  <span className="text-[10px] text-center leading-tight font-medium">{item.mobileLabel ?? item.label}</span>
                 </Link>
               );
             })}
             <Link
               href="/account"
-              className={`flex flex-col items-center gap-0.5 px-3 py-2 rounded-xl transition-all min-w-[56px] ${
+              aria-current={isActive("/account") ? "page" : undefined}
+              className={`flex flex-1 min-w-0 flex-col items-center gap-0.5 px-1 py-2 rounded-xl transition-all ${
                 isActive("/account") ? "text-primary" : "text-muted-foreground"
               }`}
             >
