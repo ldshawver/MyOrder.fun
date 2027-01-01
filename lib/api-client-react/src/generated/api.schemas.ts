@@ -883,6 +883,8 @@ export const UserProfileNotificationPreferencesInAppAlertMode = {
 export type UserProfileNotificationPreferences = {
   inAppAlerts: boolean;
   smsTexts: boolean;
+  /** Explicit opt-in for pickup reminder texts; absent is off. */
+  pickupReminderSms?: boolean;
   emails: boolean;
   inAppAlertMode: UserProfileNotificationPreferencesInAppAlertMode;
 };
@@ -923,6 +925,8 @@ export const UpdateCurrentUserBodyNotificationPreferencesInAppAlertMode = {
 export type UpdateCurrentUserBodyNotificationPreferences = {
   inAppAlerts: boolean;
   smsTexts: boolean;
+  /** Explicit opt-in for pickup reminder texts; absent is off. */
+  pickupReminderSms?: boolean;
   emails: boolean;
   inAppAlertMode: UpdateCurrentUserBodyNotificationPreferencesInAppAlertMode;
 } | null;

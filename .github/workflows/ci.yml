@@ -111,6 +111,12 @@ jobs:
           DB_SSL: "false"
           RUN_ORDER_NOTIFICATION_INTEGRATION: "1"
         run: pnpm --filter @workspace/api-server exec vitest run src/lib/__tests__/orderNotifications.integration.test.ts --no-file-parallelism
+      - name: Run customer order and credit alert regression with mocked providers
+        env:
+          DATABASE_URL: postgres://myorder_ci@localhost:5432/myorder_p0_owner_approval_checkout_ci
+          DB_SSL: "false"
+          RUN_CUSTOMER_ALERT_INTEGRATION: "1"
+        run: pnpm --filter @workspace/api-server exec vitest run src/lib/__tests__/customerOrderAlerts.integration.test.ts --no-file-parallelism
       - name: Apply PayPal recovery migration from its predecessor
         working-directory: lib/db
         env:
@@ -143,6 +149,14 @@ jobs:
             await client.query('DROP TABLE zappy_campaign_impressions, zappy_campaign_recipients, zappy_campaigns');
             // The fixture also precreates the independent tenant FAQ revision table. Migration 0101 must create it.
             await client.query('DROP TABLE zappy_knowledge_revisions');
+            // Rewind the customer alert trigger-backed schema in the disposable DB.
+            await client.query('DROP TRIGGER customer_order_placed_alert ON order_notification_events');
+            await client.query('DROP TRIGGER customer_order_ready_alert ON orders');
+            await client.query('DROP TRIGGER customer_order_preserve_ready ON orders');
+            await client.query('DROP TRIGGER customer_credit_added_alert ON customer_credit_ledger');
+            await client.query('DROP FUNCTION enqueue_customer_placed_alert(), enqueue_customer_ready_alert(), preserve_customer_ready_timestamp(), notify_customer_credit_addition()');
+            await client.query('DROP FUNCTION customer_order_is_pickup_ready(orders)');
+            await client.query('DROP TABLE customer_order_alert_jobs');
             // Rewind notification schema to the already-verified predecessor;
             // remove only synthetic new channel jobs in this CI database.
             await client.query("DELETE FROM order_notification_jobs WHERE notification_type IN ('csr_claim_push','csr_claim_sms')");
@@ -186,6 +200,14 @@ jobs:
             await client.query('DROP TABLE zappy_campaign_impressions, zappy_campaign_recipients, zappy_campaigns');
             // The fixture also precreates the independent tenant FAQ revision table. Migration 0101 must create it.
             await client.query('DROP TABLE zappy_knowledge_revisions');
+            // Rewind the customer alert trigger-backed schema in the disposable DB.
+            await client.query('DROP TRIGGER customer_order_placed_alert ON order_notification_events');
+            await client.query('DROP TRIGGER customer_order_ready_alert ON orders');
+            await client.query('DROP TRIGGER customer_order_preserve_ready ON orders');
+            await client.query('DROP TRIGGER customer_credit_added_alert ON customer_credit_ledger');
+            await client.query('DROP FUNCTION enqueue_customer_placed_alert(), enqueue_customer_ready_alert(), preserve_customer_ready_timestamp(), notify_customer_credit_addition()');
+            await client.query('DROP FUNCTION customer_order_is_pickup_ready(orders)');
+            await client.query('DROP TABLE customer_order_alert_jobs');
             // Rewind notification schema to the already-verified predecessor;
             // remove only synthetic new channel jobs in this CI database.
             await client.query("DELETE FROM order_notification_jobs WHERE notification_type IN ('csr_claim_push','csr_claim_sms')");
@@ -216,8 +238,9 @@ jobs:
           import pg from 'pg';
           const entries = JSON.parse(readFileSync('drizzle/meta/_journal.json', 'utf8')).entries;
           const candidate = entries.findIndex(entry => entry.tag === '0101_zappy_tenant_knowledge');
-          if (candidate !== entries.length - 1 || entries[candidate - 1].tag !== '0100_zappy_adi_csr_handoff') throw new Error('Unexpected knowledge predecessor');
+          if (candidate !== entries.length - 2 || entries[candidate + 1].tag !== '0102_customer_order_credit_alerts' || entries[candidate - 1].tag !== '0100_zappy_adi_csr_handoff') throw new Error('Unexpected knowledge predecessor');
           const digest = createHash('sha256').update(readFileSync(`drizzle/${entries[candidate].tag}.sql`)).digest('hex');
+          const alertDigest = createHash('sha256').update(readFileSync(`drizzle/${entries[candidate+1].tag}.sql`)).digest('hex');
           const client = new pg.Client({ connectionString: process.env.DATABASE_URL });
           await client.connect();
           try {
@@ -225,10 +248,19 @@ jobs:
             if (rows[0].name !== 'myorder_p0_owner_approval_checkout_ci') throw new Error('Expected disposable CI database');
             await client.query('BEGIN');
             const ledger = await client.query('SELECT id, hash, created_at FROM drizzle.__drizzle_migrations ORDER BY id');
-            const last = ledger.rows.at(-1);
-            if (ledger.rows.length !== entries.length || last.hash !== digest || last.created_at !== String(entries[candidate].when)) throw new Error('Unexpected current CI migration ledger');
+            const last = ledger.rows.at(-1); const knowledge = ledger.rows.at(-2);
+            if (ledger.rows.length !== entries.length || last.hash !== alertDigest || last.created_at !== String(entries[candidate+1].when) || knowledge.hash !== digest || knowledge.created_at !== String(entries[candidate].when)) throw new Error('Unexpected current CI migration ledger');
             await client.query('DROP TABLE zappy_knowledge_revisions');
-            await client.query('DELETE FROM drizzle.__drizzle_migrations WHERE id=$1 AND hash=$2 AND created_at=$3', [last.id, digest, entries[candidate].when]);
+            // Rewind the customer alert trigger-backed schema in the disposable DB.
+            await client.query('DROP TRIGGER customer_order_placed_alert ON order_notification_events');
+            await client.query('DROP TRIGGER customer_order_ready_alert ON orders');
+            await client.query('DROP TRIGGER customer_order_preserve_ready ON orders');
+            await client.query('DROP TRIGGER customer_credit_added_alert ON customer_credit_ledger');
+            await client.query('DROP FUNCTION enqueue_customer_placed_alert(), enqueue_customer_ready_alert(), preserve_customer_ready_timestamp(), notify_customer_credit_addition()');
+            await client.query('DROP FUNCTION customer_order_is_pickup_ready(orders)');
+            await client.query('DROP TABLE customer_order_alert_jobs');
+            await client.query('DELETE FROM drizzle.__drizzle_migrations WHERE id=$1 AND hash=$2 AND created_at=$3', [last.id, alertDigest, entries[candidate+1].when]);
+            await client.query('DELETE FROM drizzle.__drizzle_migrations WHERE id=$1 AND hash=$2 AND created_at=$3', [knowledge.id, digest, entries[candidate].when]);
             await client.query('COMMIT');
           } finally {
             await client.end();
@@ -248,6 +280,7 @@ jobs:
             const ledger = await client.query('SELECT hash,created_at FROM drizzle.__drizzle_migrations ORDER BY id');
             if (ledger.rows.length !== entries.length || ledger.rows.at(-1).hash !== hash || ledger.rows.at(-1).created_at !== String(last.when)) throw new Error('Knowledge migration was not applied exactly');
             if ((await client.query('SELECT count(*)::int AS count FROM zappy_knowledge_revisions')).rows[0].count !== 0) throw new Error('Unexpected seeded knowledge');
+            if ((await client.query('SELECT count(*)::int AS count FROM customer_order_alert_jobs')).rows[0].count !== 0) throw new Error('Unexpected customer alert backfill');
           } finally { await client.end(); }
           NODE
       - name: Run PostgreSQL-backed closed PayPal payment recovery
@@ -261,7 +294,7 @@ jobs:
       - run: pnpm --filter @workspace/scripts inventory:lockdown
       - run: pnpm test
       - name: Verify payment approval, storage recovery and unpaid customer messaging
-        run: pnpm --filter @workspace/platform exec vitest run src/components/__tests__/PayPalCheckoutButton.dom.test.tsx src/components/__tests__/PayPalCheckoutButton.test.tsx src/components/__tests__/CustomerOrderStage.payment.dom.test.tsx src/components/__tests__/SessionActivityGuard.dom.test.tsx src/components/__tests__/zappy-login-campaign.dom.test.tsx src/pages/__tests__/zappy-concierge-cart.dom.test.tsx src/components/__tests__/staff-zappy-chat.test.tsx src/components/__tests__/zappy-knowledge.dom.test.tsx src/pages/__tests__/zappy-settings-tenant.dom.test.tsx src/pages/__tests__/zappy-legacy-prompt.dom.test.tsx src/pages/__tests__/crawler-settings.dom.test.tsx
+run: pnpm --filter @workspace/platform exec vitest run src/components/__tests__/PayPalCheckoutButton.dom.test.tsx src/components/__tests__/PayPalCheckoutButton.test.tsx src/components/__tests__/CustomerOrderStage.payment.dom.test.tsx src/components/__tests__/SessionActivityGuard.dom.test.tsx src/components/__tests__/zappy-login-campaign.dom.test.tsx src/pages/__tests__/zappy-concierge-cart.dom.test.tsx src/components/__tests__/staff-zappy-chat.test.tsx src/components/__tests__/zappy-knowledge.dom.test.tsx src/pages/__tests__/zappy-settings-tenant.dom.test.tsx src/pages/__tests__/zappy-legacy-prompt.dom.test.tsx src/pages/__tests__/crawler-settings.dom.test.tsx src/pages/__tests__/customer-notifications.dom.test.tsx
       - name: Verify role-aware order navigation and active customer order view
         run: pnpm --filter @workspace/platform exec vitest run src/components/__tests__/register-orders-layout.test.tsx src/components/__tests__/CustomerOrders.dom.test.tsx --no-file-parallelism --testTimeout=30000
       - name: Validate migration history, lineage, and schema fingerprints

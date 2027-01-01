@@ -347,16 +347,34 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     });
   }
 
-  async function prepareDigitalCheckout(who: keyof typeof identities, options: { catalogItemId?: number; quantity?: number; idempotencyKey?: string } = {}) {
+  async function prepareDigitalCheckout(who: keyof typeof identities, options: { catalogItemId?: number; quantity?: number; idempotencyKey?: string; alertQuote?: "pickup"|"delivery"|"missing" } = {}) {
     const itemId = options.catalogItemId ?? catalogItemId;
     const quantity = options.quantity ?? 1;
     const converted = await as(who).post("/api/cart/convert").send({ items: [{ catalogItemId: itemId, quantity }], confirmation: confirmation() });
     expect(converted.status, converted.text).toBe(200);
+    const now = new Date();
+    const pickupAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()+1,12)).toISOString();
+    const {db,adminSettingsTable}=dbModule;
+    const {eq}=await import("drizzle-orm");
+    const [settings]=await db.select().from(adminSettingsTable).where(eq(adminSettingsTable.tenantId,tenantId));
+    const prior=settings!.enabledProcessors;
+    await db.update(adminSettingsTable).set({enabledProcessors:[...new Set([...(prior??[]),"paypal"])]}).where(eq(adminSettingsTable.tenantId,tenantId));
+    const quote=await (async()=>{
+      try{return await as(who).post("/api/checkout/quote").send({items:[{catalogItemId:itemId,quantity}],paymentMethod:"paypal",deliveryMethod:"pickup",pickupLocationId,pickupAt});}
+      finally{await db.update(adminSettingsTable).set({enabledProcessors:prior}).where(eq(adminSettingsTable.tenantId,tenantId));}
+    })();
+    expect(quote.status,quote.text).toBe(200);
+    // Synthetic server-owned quote fixture for the delivery classification.
+    // Do not invoke any external delivery API or change the live quote flow.
+    if(options.alertQuote==="delivery")await dbModule.pool.query(`UPDATE checkout_quotes
+      SET quote_snapshot=jsonb_set(jsonb_set(quote_snapshot,'{deliveryMethod}','"uber_direct"'),'{fulfillmentGroups}'::text[],'[{"provider":"alavont","method":"uber_direct"}]')
+      WHERE id=$1 AND tenant_id=$2`,[quote.body.checkoutTaxQuoteToken,tenantId]);
     return as(who).post("/api/checkout/digital/prepare")
       .set("Idempotency-Key", options.idempotencyKey ?? "prepare-checkout-fixture-001")
       .send({
         items: [{ catalogItemId: itemId, quantity }],
         paymentMethod: "paypal",
+        checkoutTaxQuoteToken: options.alertQuote==="missing"?undefined:quote.body.checkoutTaxQuoteToken,
         checkoutConversionToken: converted.body.checkoutConversionToken,
         checkoutConversionSnapshot: converted.body,
         checkoutConfirmation: confirmation(),
@@ -538,6 +556,10 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const created = await placeOrder("legacyCustomer");
     expect(created.status, created.text).toBe(201);
     const orderId = created.body.id;
+    const placedAlerts = await as("legacyCustomer").get("/api/notifications");
+    expect(placedAlerts.status, placedAlerts.text).toBe(200);
+    expect(placedAlerts.body.notifications.filter((n:{resourceType:string;resourceId:number;title:string}) =>
+      n.resourceType==="order" && n.resourceId===orderId && n.title===`Order #${orderId} placed`)).toHaveLength(1);
     const unauthorizedDrawer = await as("legacyCustomer").post(`/api/orders/${orderId}/closeout`).send({ action: "open_cash_drawer" });
     expect(unauthorizedDrawer.status, unauthorizedDrawer.text).toBe(403);
     expect((await storedOrder(orderId)).paymentStatus).toBe("unpaid");
@@ -651,6 +673,10 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
           (SELECT count(*)::int FROM payment_captures pc JOIN payment_attempts pa ON pa.id=pc.payment_attempt_id WHERE pa.order_id=$1) AS captures,
           (SELECT count(*)::int FROM order_notification_events WHERE order_id=$1) AS events`, [capture.body.orderId]);
       expect(counts.rows[0]).toEqual({ orders: 1, captures: 1, events: 1 });
+      const placedAlerts=await as("legacyCustomer").get("/api/notifications");
+      expect(placedAlerts.status,placedAlerts.text).toBe(200);
+      expect(placedAlerts.body.notifications.filter((n:{resourceType:string;resourceId:number;title:string}) =>
+        n.resourceType==="order" && n.resourceId===capture.body.orderId && n.title===`Order #${capture.body.orderId} placed`)).toHaveLength(1);
       const assignment = await pool.query(
         "SELECT assigned_csr_user_id, assigned_shift_id, route_source, fulfillment_status FROM orders WHERE tenant_id=$1 AND id=$2",
         [tenantId, capture.body.orderId],
@@ -748,6 +774,13 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     const afterCapture = await pool.query<{ on_hand: string; deductions: number; sales: number }>("SELECT (SELECT quantity_on_hand::text FROM inventory_balances WHERE tenant_id=$1 AND product_id=$2) on_hand, (SELECT count(*)::int FROM inventory_reservations WHERE order_id=$3 AND status='confirmed') deductions, (SELECT count(*)::int FROM inventory_movements WHERE order_id=$3 AND movement_type='sale') sales", [tenantId, catalogItemId, orderId]);
     const ready = await as("checkoutAdmin").post(`/api/orders/${orderId}/mark-ready`).send({});
     expect(ready.status, ready.text).toBe(200);
+    const readyAlerts=await as("legacyCustomer").get("/api/notifications");
+    expect(readyAlerts.status,readyAlerts.text).toBe(200);
+    expect(readyAlerts.body.notifications.filter((n:{resourceType:string;resourceId:number;title:string}) =>
+      n.resourceType==="order" && n.resourceId===orderId && n.title===`Order #${orderId} is ready for pickup`)).toHaveLength(1);
+    const repeatedReady=await as("checkoutAdmin").post(`/api/orders/${orderId}/mark-ready`).send({});
+    expect(repeatedReady.status,repeatedReady.text).toBe(200);
+    expect(repeatedReady.body.readyAt).toBe(ready.body.readyAt);
     const completed = await as("checkoutAdmin").post(`/api/orders/${orderId}/complete`).send({});
     expect(completed.status, completed.text).toBe(200);
     const replay = await as("checkoutAdmin").post(`/api/orders/${orderId}/complete`).send({});
@@ -756,6 +789,28 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     expect(afterReplay.rows[0]).toEqual(afterCapture.rows[0]);
     expect(afterReplay.rows[0]?.deductions).toBe(1);
     expect(afterReplay.rows[0]).toMatchObject({ on_hand: "5.000000", sales: 1 });
+  });
+
+  it("suppresses ready pickup alerts for finalized digital delivery and unclassified older-client attempts",async()=>{
+    const {pool}=dbModule;
+    const accepted=await as("legacyCustomer").post("/api/customer/disclaimer/accept").send({version:1});
+    expect([200,201],accepted.text).toContain(accepted.status);
+    await pool.query("UPDATE inventory_balances SET quantity_on_hand=6 WHERE tenant_id=$1 AND product_id=$2",[tenantId,catalogItemId]);
+    for(const alertQuote of ["delivery","missing"] as const){
+      paypal.reset();
+      const prepared=await prepareDigitalCheckout("legacyCustomer",{idempotencyKey:`alert-provenance-${alertQuote}`,alertQuote});
+      expect(prepared.status,prepared.text).toBe(201);
+      const attemptId=prepared.body.attemptId;
+      const snapshot=await pool.query("SELECT checkout_snapshot FROM digital_checkout_attempts WHERE id=$1",[attemptId]);
+      expect(snapshot.rows[0].checkout_snapshot.pickupAlertProvenance).toBeUndefined();
+      expect((await as("legacyCustomer").post(`/api/payments/paypal/attempts/${attemptId}`).send({})).status).toBe(201);
+      const captured=await as("legacyCustomer").post(`/api/payments/paypal/attempts/${attemptId}/capture`).send({});
+      expect(captured.status,captured.text).toBe(200);
+      const orderId=captured.body.orderId;
+      expect((await as("checkoutAdmin").post(`/api/orders/${orderId}/mark-ready`).send({})).status).toBe(200);
+      const alerts=await pool.query("SELECT kind FROM customer_order_alert_jobs WHERE tenant_id=$1 AND order_id=$2",[tenantId,orderId]);
+      expect(alerts.rows).toEqual([{kind:"placed"}]);
+    }
   });
 
   it("calculates the cash tender on the server and replays closeout without another sale or ledger debit", async () => {

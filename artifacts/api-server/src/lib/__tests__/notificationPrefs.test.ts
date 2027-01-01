@@ -80,6 +80,11 @@ describe("notification preference normalization and enforcement", () => {
     expect(email).toHaveBeenCalledTimes(1);
   });
 
+  it("requires an explicit pickup SMS preference independently of legacy generic SMS defaults",()=>{
+    expect(normalizeNotificationPreferences({smsTexts:true}).pickupReminderSms).not.toBe(true);
+    expect(normalizeNotificationPreferences({smsTexts:true,pickupReminderSms:true}).pickupReminderSms).toBe(true);
+    expect(notificationPreferencesSchema.parse({smsTexts:true,pickupReminderSms:false}).pickupReminderSms).toBe(false);
+  });
   it("migrates legacy order alert mode without enabling client-controlled recipients", () => {
     expect(normalizeNotificationPreferences({ orderAlerts: "vibrate" }).inAppAlertMode).toBe("vibrate");
   });
