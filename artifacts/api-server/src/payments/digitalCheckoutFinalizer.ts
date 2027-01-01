@@ -1,3 +1,4 @@
+import { hasSpeedHandoff, readSpeedHandoff } from "./speedHandoff";
 import { getCheckoutTaxSettings } from "../lib/checkoutNormalizer";
 import { activeStorefrontClosure, loadStorefrontClosures, STOREFRONT_CLOSURE_LOCK } from "../lib/storefrontClosures";
 import { loadPickupSchedule, validatePickupSelection } from "../lib/pickupScheduling";
@@ -124,6 +125,7 @@ export async function finalizeInTransaction(tx: PaymentTransaction, input: {
     return { order, replayed: true as const };
   }
   const snapshot = attempt.checkoutSnapshot as Snapshot;
+  if (hasSpeedHandoff(snapshot) && !readSpeedHandoff(snapshot)?.consentAt) throw new PaymentServiceError(409, "CUSTOMER_CONSENT_REQUIRED", "Customer handoff consent is missing");
   const lines = snapshot.lines;
   const plan = snapshot.checkoutPlan?.lines;
   if (!Array.isArray(lines) || !Array.isArray(plan) || lines.length === 0 || lines.length !== plan.length) {
@@ -246,6 +248,7 @@ export async function createDigitalProviderOrder(input: { tenantId: number; cust
     const [attempt] = await tx.select().from(digitalCheckoutAttemptsTable).where(and(eq(digitalCheckoutAttemptsTable.id, input.attemptId), eq(digitalCheckoutAttemptsTable.tenantId, input.tenantId), eq(digitalCheckoutAttemptsTable.customerId, input.customerId))).for("update").limit(1);
     if (!attempt) throw new PaymentServiceError(404, "DIGITAL_ATTEMPT_NOT_FOUND", "Digital checkout attempt not found");
     if (input.providerEnvironment && attempt.providerEnvironment !== input.providerEnvironment) throw new PaymentServiceError(409, "PAYMENT_ENVIRONMENT_MISMATCH", "Original payment environment required");
+    if (hasSpeedHandoff(attempt.checkoutSnapshot) && !readSpeedHandoff(attempt.checkoutSnapshot)?.consentAt) throw new PaymentServiceError(409, "CUSTOMER_CONSENT_REQUIRED", "Customer must review and approve the handoff");
     if (attempt.providerOrderId) {
       if (attempt.failureClass === "confirmed_instrument_declined") throw new PaymentServiceError(409, "PAYMENT_DECLINED_RESTART", "Cancel the declined attempt and start a new checkout");
       if (!["created"].includes(attempt.state) || (attempt.fundingSource === "google_pay") !== (input.fundingSource === "google_pay")) throw new PaymentServiceError(409, "PAYMENT_RECONCILIATION_REQUIRED", "Resolve the current payment before changing method");

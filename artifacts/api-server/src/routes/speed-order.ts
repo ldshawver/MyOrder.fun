@@ -1,9 +1,10 @@
+import { readSpeedHandoff } from "../payments/speedHandoff";
 import { z } from "zod/v4";
 import { isShiftOrderRoutable } from "../lib/orderRouting";
 import { speedOrderGuestClerkId } from "../lib/speedOrderGuest";
 import { Router, type IRouter } from "express";
 import { and, asc, desc, eq, gt, ilike, inArray, or, sql } from "drizzle-orm";
-import { adminSettingsTable, auditLogsTable, catalogItemsTable, csrBoxesTable, db, inventoryLocationsTable, labTechShiftsTable, tenantsTable, usersTable } from "@workspace/db";
+import { adminSettingsTable, auditLogsTable, catalogItemsTable, csrBoxesTable, db, digitalCheckoutAttemptsTable, inventoryLocationsTable, labTechShiftsTable, tenantsTable, usersTable } from "@workspace/db";
 import { requireAuth, loadDbUser, requireDbUser, requireApproved, writeAuditLog } from "../lib/auth";
 import { publicCatalogEligibility } from "../lib/catalogEligibility";
 import { logger } from "../lib/logger";
@@ -54,6 +55,51 @@ async function paidUnitRankings(tenantId: number): Promise<RankedSale[]> {
 }
 
 router.use("/speed-order", requireAuth, loadDbUser, requireDbUser, requireApproved, requireTenantContext);
+
+// Minimal creator-only polling. Do not expose member details, tender state
+// internals, provider IDs or authorization evidence to the staff register.
+router.get("/speed-order/payment-attempts/:id", requirePermission("speed_order.use"), requirePermission("customers.view"), async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  if (typeof req.params.id !== "string" || !/^[1-9]\d{0,9}$/.test(req.params.id) || !Number.isSafeInteger(id) || id <= 0) { res.status(404).json({ error: "Payment handoff not found" }); return; }
+  const actor = req.dbUser!;
+  const tenantId = req.authorizedTenantId!;
+  const [attempt] = await db.select().from(digitalCheckoutAttemptsTable).where(and(eq(digitalCheckoutAttemptsTable.tenantId, tenantId), eq(digitalCheckoutAttemptsTable.id, id))).limit(1);
+  const handoff = readSpeedHandoff(attempt?.checkoutSnapshot);
+  if (!attempt || !handoff || handoff.creatorUserId !== actor.id) { res.status(404).json({ error: "Payment handoff not found" }); return; }
+  const expiresAt = (attempt.checkoutSnapshot as { quoteExpiresAt?: string }).quoteExpiresAt;
+  const status = attempt.finalizedOrderId && attempt.state === "finalized" ? "paid"
+    : attempt.state === "cancelled" ? "cancelled"
+    : attempt.state === "prepared" && expiresAt && Date.parse(expiresAt) <= Date.now() ? "expired"
+    : ["capturing", "captured", "reconciliation_required"].includes(attempt.state) ? "verification_pending"
+    : "awaiting_payment";
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ status, ...(status === "paid" ? { orderId: attempt.finalizedOrderId } : {}) });
+});
+
+// The creator may abandon an uninitiated request only. A consented/current
+// request belongs to the buyer, and provider-started or ambiguous payments
+// can only be reconciled/cancelled through the existing owner payment path.
+router.post("/speed-order/payment-attempts/:id/abandon", requirePermission("speed_order.use"), requirePermission("customers.view"), async (req, res): Promise<void> => {
+  const id = Number(req.params.id);
+  if (typeof req.params.id !== "string" || !/^[1-9]\d{0,9}$/.test(req.params.id) || !Number.isSafeInteger(id) || id <= 0) { res.status(404).json({ error: "Payment handoff not found" }); return; }
+  const actor = req.dbUser!;
+  const tenantId = req.authorizedTenantId!;
+  const result = await db.transaction(async tx => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${tenantId}, ${id})`);
+    const [attempt] = await tx.select().from(digitalCheckoutAttemptsTable).where(and(eq(digitalCheckoutAttemptsTable.tenantId, tenantId), eq(digitalCheckoutAttemptsTable.id, id))).for("update").limit(1);
+    const handoff = readSpeedHandoff(attempt?.checkoutSnapshot);
+    if (!attempt || !handoff || handoff.creatorUserId !== actor.id) return { code: 404 as const };
+    if (attempt.state === "cancelled") return { code: 200 as const };
+    const expiresAt = Date.parse((attempt.checkoutSnapshot as { quoteExpiresAt?: string }).quoteExpiresAt ?? "");
+    if (attempt.state !== "prepared" || attempt.providerOrderId || attempt.finalizedOrderId || (handoff.consentAt && !(Number.isFinite(expiresAt) && expiresAt <= Date.now()))) return { code: 409 as const };
+    await tx.update(digitalCheckoutAttemptsTable).set({ state: "cancelled", failureClass: "staff_handoff_abandoned" }).where(eq(digitalCheckoutAttemptsTable.id, id));
+    await tx.insert(auditLogsTable).values({ tenantId, actorId: actor.id, actorEmail: actor.email ?? "", actorRole: actor.role, action: "SPEED_PAYMENT_HANDOFF_ABANDONED", resourceType: "digital_checkout_attempt", resourceId: String(id), metadata: {}, ipAddress: req.ip });
+    return { code: 200 as const };
+  });
+  if (result.code !== 200) { res.status(result.code).json({ error: result.code === 404 ? "Payment handoff not found" : "Customer approval or payment already started; do not cancel from the register" }); return; }
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ status: "cancelled" });
+});
 
 const NoSaleRequest = z.strictObject({ requestId: z.uuid() });
 const NO_SALE_CLAIM = "NO_SALE_DRAWER_CLAIMED";
