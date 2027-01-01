@@ -116,6 +116,7 @@ type AdminOptionRow = Omit<OptionRow, "inventoryItemId" | "inventoryCatalogItemI
   stockOnHand: string | null;
   reservedQuantity: string | null;
   availableQuantity: string | null;
+  maxLocationAvailable: string | null;
   orderable: boolean;
 };
 
@@ -281,6 +282,7 @@ router.get("/admin/catalogue/products", admin, async (req, res): Promise<void> =
       CASE WHEN a.balance_row_count > 0 THEN a.stock_on_hand::text ELSE NULL END AS "stockOnHand",
       CASE WHEN a.balance_row_count > 0 THEN a.reserved_quantity::text ELSE NULL END AS "reservedQuantity",
       CASE WHEN a.balance_row_count > 0 THEN a.available_quantity::text ELSE NULL END AS "availableQuantity",
+      CASE WHEN a.balance_row_count > 0 THEN a.max_location_available::text ELSE NULL END AS "maxLocationAvailable",
       CASE WHEN ii.id IS NULL OR COALESCE(a.balance_row_count, 0) = 0 THEN false
         WHEN cp.location_evaluation = 'PER_LOCATION' THEN a.max_location_available >= co.consumption_quantity
         ELSE a.available_quantity >= co.consumption_quantity END AS orderable

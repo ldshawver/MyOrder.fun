@@ -6,7 +6,7 @@ import { parseVariantAxes, generateVariantCombinations } from "@/lib/variantComb
 import { useGetCurrentUser } from "@workspace/api-client-react";
 
 type SpecialComponentRow = { catalogItemId: number; productName: string; label: string; quantity: string };
-type Option = { id: number; catalogItemId: number; label: string; optionValues: Record<string, string>; sku: string | null; barcode?: string | null; price: string; compareAtPrice?: string | null; employeePrice?: string | null; active: boolean; isAvailable: boolean; inventoryItemId: number | null; baseUnit: string | null; consumptionQuantity: string; complianceHold: boolean; complianceReason: string | null; inventoryStatus: "ready" | "missing_identity" | "missing_balance"; balanceRowCount: number; stockOnHand: string | null; reservedQuantity: string | null; availableQuantity: string | null; orderable: boolean; components?: SpecialComponentRow[]; specialOrderable?: boolean; specialAvailableQuantity?: string | null };
+type Option = { id: number; catalogItemId: number; label: string; optionValues: Record<string, string>; sku: string | null; barcode?: string | null; price: string; compareAtPrice?: string | null; employeePrice?: string | null; active: boolean; isAvailable: boolean; inventoryItemId: number | null; baseUnit: string | null; consumptionQuantity: string; complianceHold: boolean; complianceReason: string | null; inventoryStatus: "ready" | "missing_identity" | "missing_balance"; balanceRowCount: number; stockOnHand: string | null; reservedQuantity: string | null; availableQuantity: string | null; maxLocationAvailable?: string | null; orderable: boolean; components?: SpecialComponentRow[]; specialOrderable?: boolean; specialAvailableQuantity?: string | null };
 type Product = { id: number; name: string; inventoryModel: "SHARED" | "SEPARATE_VARIANTS"; locationEvaluation: "PER_LOCATION" | "COMBINED_LOCATIONS"; options: Option[] };
 type Location = { locationId: number; name: string; hasBalance?: boolean; eligible?: boolean; quantityOnHand: string; par: string; reorderPoint: string; preferredReorderQuantity: string; moq: string };
 type Recommendation = { inventoryItemId: number; productName: string; baseUnit: string; recommendations: Array<{ locationId: number; locationName: string; internalTransfers: Array<{ fromLocationId: number; quantity: string }>; externalPurchaseQuantity: string }> };
@@ -69,7 +69,7 @@ function OptionEditor({ option, save, selectItem }: { option: Option; save: (val
           ? "Special: the sale price is this option. Stock comes from the component list."
           : option.inventoryStatus === "missing_balance" ? "No active sellable balance — ordering blocked"
           : option.inventoryStatus === "missing_identity" ? "Inventory setup incomplete"
-            : `On hand ${option.stockOnHand}; reserved ${option.reservedQuantity}; available ${option.availableQuantity}`}
+            : <>Combined across active locations — on hand {option.stockOnHand}; reserved {option.reservedQuantity}; available {option.availableQuantity}. Largest single-location availability: {option.maxLocationAvailable ?? option.availableQuantity}.</>}
       </span></div>
   </div>;
 }
