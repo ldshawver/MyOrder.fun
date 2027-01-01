@@ -45,9 +45,11 @@ describe("MyOrder active navigation reconciliation", () => {
   it("keeps current MyOrder admin routes visible to admin/global-admin without supervisor escalation", () => {
     expect(routingPolicySrc).toMatch(/normalized === "tenant_admin"[\s\S]*return "admin"/);
     expect(routingPolicySrc).toMatch(/if \(normalized === "supervisor"\) return "supervisor"/);
-    expect(appSrc).toMatch(/\["global_admin", "admin"\]\.includes\(appRole\)[\s\S]*<Route path="\/admin\/settings">\{\(\) => protect\(<AdminSettingsPage \/>\)\}<\/Route>/);
+    expect(appSrc).toMatch(/\["global_admin", "admin"\]\.includes\(appRole\)[\s\S]*<Route path="\/admin\/settings">\{\(\) => protect\(<AdminSettingsPage showCrawlerSettings=\{canAccessCrawlerSettings\(user.role\)\} \/>\)\}<\/Route>/);
     expect(appSrc).toMatch(/\["global_admin", "admin"\]\.includes\(appRole\)[\s\S]*<Route path="\/admin\/receipts">\{\(\) => protect\(<AdminReceipts \/>\)\}<\/Route>/);
-    expect(appSrc).toMatch(/\["global_admin", "admin"\]\.includes\(appRole\)[\s\S]*<Route path="\/admin\/web-editor" component=\{AdminWebEditor\} \/>/);
+    expect(appSrc).not.toContain('path="/admin/web-editor"');
+    expect(layoutSrc).not.toContain('href: "/admin/web-editor"');
+    expect(appSrc).toContain('path="/admin/settings/crawler-visibility"');
     expect(appSrc).toMatch(/\["global_admin", "admin"\]\.includes\(appRole\)[\s\S]*<Route path="\/admin\/visual-editor" component=\{AdminVisualEditor\} \/>/);
     expect(appSrc).toMatch(/\["global_admin", "admin"\]\.includes\(appRole\)[\s\S]*<Route path="\/admin\/roles-permissions">\{\(\) => protect\(<AdminRolesPermissions \/>\)\}<\/Route>/);
   });

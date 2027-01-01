@@ -109,6 +109,13 @@ export function resolveCrawlerPolicy(input: {
   };
 }
 
+/** Permission ceiling if a tenant explicitly opts in; never used as effective policy. */
+export function crawlerPolicyPermissionCeiling(input: Omit<Parameters<typeof resolveCrawlerPolicy>[0], "tenant">): TenantCrawlerSettings {
+  const optedIn = Object.fromEntries(BOOL_KEYS.map(key => [key, true])) as TenantCrawlerSettings;
+  const ceiling = resolveCrawlerPolicy({ ...input, tenant: optedIn });
+  return Object.fromEntries(BOOL_KEYS.map(key => [key, ceiling[key]])) as TenantCrawlerSettings;
+}
+
 export async function getTenantCrawlerPolicy(tenantId: number, isPublicStorefront = true): Promise<EffectiveCrawlerPolicy> {
   const global = await getGlobalCrawlerSettings();
   try {
