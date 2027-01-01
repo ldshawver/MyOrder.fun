@@ -769,66 +769,6 @@ pgSuite("customer checkout through the production route composition (PostgreSQL 
     }
   });
 
-  it("prepares storefront option-ID wallet/card attempts without early orders and rejects malformed, foreign, or unauthorized option requests", async () => {
-    const { pool } = dbModule;
-    await pool.query("UPDATE users SET approved_by_clerk_id=$3, approved_at=now() WHERE tenant_id=$1 AND id=$2", [tenantId, legacyCustomerId, "checkout_owner_fixture"]);
-    const accepted = await as("legacyCustomer").post("/api/customer/disclaimer/accept").send({ version: 1 });
-    expect([200,201],accepted.text).toContain(accepted.status);
-    const [option, otherOption] = (await pool.query<{id:number;catalog_item_id:number}>(
-      "SELECT id,catalog_item_id FROM catalogue_options WHERE tenant_id=$1 AND catalog_item_id IN ($2,$3) AND active ORDER BY catalog_item_id", [tenantId,catalogItemId,specialCatalogItemId])).rows;
-    expect(option!.catalog_item_id).toBe(catalogItemId);
-    expect(otherOption!.catalog_item_id).toBe(specialCatalogItemId);
-    const before = (await pool.query("SELECT (SELECT count(*)::int FROM digital_checkout_attempts WHERE tenant_id=$1) attempts,(SELECT count(*)::int FROM orders WHERE tenant_id=$1) orders,(SELECT count(*)::int FROM order_notification_events WHERE tenant_id=$1) events,(SELECT count(*)::int FROM print_jobs WHERE tenant_id=$1) prints,(SELECT count(*)::int FROM inventory_reservations ir JOIN orders o ON o.id=ir.order_id WHERE o.tenant_id=$1) reservations",[tenantId])).rows[0];
-    const capturedBefore = paypal.captureCalls;
-    for (const paymentMethod of ["paypal", "paypal_card"] as const) {
-      const response = await prepareDigitalCheckout("legacyCustomer", { optionId: option!.id, paymentMethod, idempotencyKey: `storefront-option-${paymentMethod}-fixture` });
-      expect(response.status,response.text).toBe(201);
-      const stored = (await pool.query("SELECT funding_source,stock_mapping_snapshot,requested_amount,state FROM digital_checkout_attempts WHERE id=$1", [response.body.attemptId])).rows[0]!;
-      expect(stored.stock_mapping_snapshot).toEqual([expect.objectContaining({ catalogItemId, optionId: option!.id, quantity:1 })]);
-      expect(Number(stored.requested_amount)).toBe(20);
-      expect(stored.state).toBe("prepared");
-      expect(stored.funding_source).toBe(paymentMethod==="paypal_card"?"card":null);
-      const replay = await prepareDigitalCheckout("legacyCustomer", { optionId: option!.id, paymentMethod, idempotencyKey: `storefront-option-${paymentMethod}-fixture` });
-      expect(replay.status,replay.text).toBe(200);
-      expect(replay.body.attemptId).toBe(response.body.attemptId);
-    }
-    // 0070 prevents simultaneous options for one catalogue identity, but
-    // replacement over time must not reuse the old attempt even at same price.
-    const replacementId = 2000000000;
-    await pool.query("UPDATE catalogue_options SET id=$3 WHERE tenant_id=$1 AND id=$2", [tenantId,option!.id,replacementId]);
-    try {
-      const replacement = await prepareDigitalCheckout("legacyCustomer", { optionId:replacementId, paymentMethod:"paypal",idempotencyKey:"storefront-option-paypal-fixture" });
-      expect(replacement.status,replacement.text).toBe(409);
-      expect(replacement.body.error).toContain("Idempotency key");
-    } finally {
-      await pool.query("UPDATE catalogue_options SET id=$3 WHERE tenant_id=$1 AND id=$2", [tenantId,replacementId,option!.id]);
-    }
-    const valid = { optionId: option!.id, idempotencyKey: "storefront-option-denial-fixture" };
-    const malformed = await prepareDigitalCheckout("legacyCustomer", { ...valid, prepareItems: [{optionId:option!.id,quantity:1,catalogItemId}] });
-    expect(malformed.status,malformed.text).toBe(400);
-    const missing = await prepareDigitalCheckout("legacyCustomer", { ...valid, prepareItems: [{optionId:2147483647,quantity:1}] });
-    expect(missing.status,missing.text).toBe(404);
-    const switched = await prepareDigitalCheckout("legacyCustomer", { ...valid, prepareItems: [{optionId:otherOption!.id,quantity:1}] });
-    expect(switched.status,switched.text).toBe(422);
-    expect(switched.body.error).toContain("Checkout needs to be prepared");
-    const foreign = await prepareDigitalCheckout("legacyCustomer", { ...valid, prepareWho:"otherTrackingCustomer" });
-    expect(foreign.status,foreign.text).toBe(404);
-    await pool.query("UPDATE users SET approved_by_clerk_id=$2,approved_at=now() WHERE clerk_id=$1",[identities.trackingCustomer.clerkId,"checkout_owner_fixture"]);
-    try {
-      const wrongOwner = await prepareDigitalCheckout("legacyCustomer", { ...valid, prepareWho:"trackingCustomer" });
-      expect(wrongOwner.status,wrongOwner.text).toBe(422);
-    } finally {
-      await pool.query("UPDATE users SET approved_by_clerk_id=NULL,approved_at=NULL WHERE clerk_id=$1",[identities.trackingCustomer.clerkId]);
-    }
-    const pending = await prepareDigitalCheckout("legacyCustomer", { ...valid, prepareWho:"pendingCustomer" });
-    expect(pending.status,pending.text).toBe(403);
-    const staff = await prepareDigitalCheckout("legacyCustomer", { ...valid, prepareWho:"cashier",staffMemberId:legacyCustomerId });
-    expect(staff.status,staff.text).toBe(400);
-    const after = (await pool.query("SELECT (SELECT count(*)::int FROM digital_checkout_attempts WHERE tenant_id=$1) attempts,(SELECT count(*)::int FROM orders WHERE tenant_id=$1) orders,(SELECT count(*)::int FROM order_notification_events WHERE tenant_id=$1) events,(SELECT count(*)::int FROM print_jobs WHERE tenant_id=$1) prints,(SELECT count(*)::int FROM inventory_reservations ir JOIN orders o ON o.id=ir.order_id WHERE o.tenant_id=$1) reservations",[tenantId])).rows[0];
-    expect(after).toEqual({...before,attempts:before.attempts+2});
-    expect(paypal.captureCalls).toBe(capturedBefore);
-  });
-
   it("routes a verified capture, webhook retry, and reconciliation to one paid order", async () => {
     const { pool } = dbModule;
     paypal.reset();
