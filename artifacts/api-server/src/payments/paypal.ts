@@ -163,14 +163,19 @@ export class PayPalProvider implements PaymentProvider {
   async getOrder(id: string): Promise<ProviderOrder> {
     const body = await this.request(`/v2/checkout/orders/${encodeURIComponent(id)}`, { method: "GET" }); const unit = onlyObject(body.purchase_units); const amount = unit?.amount as Json | undefined;
     if (body.id !== id || typeof body.status !== "string" || !ORDER_STATUSES.has(body.status) || !validMoney(amount)) throw new PayPalProviderError("invalid_response", "PayPal order response invalid");
-    const captures = (unit?.payments as Json | undefined)?.captures;
+    const payments = unit?.payments;
+    const paymentDetails = payments && typeof payments === "object" && !Array.isArray(payments) ? payments as Json : undefined;
+    const authorizations = paymentDetails?.authorizations;
+    const noProviderAuthorization = (payments === undefined || Boolean(paymentDetails)) &&
+      (authorizations === undefined || (Array.isArray(authorizations) && authorizations.length === 0));
+    const captures = paymentDetails?.captures;
     const rawCapture = captures === undefined ? undefined : onlyObject(captures); const captureAmount = rawCapture?.amount as Json | undefined;
     if (captures !== undefined && !rawCapture) throw new PayPalProviderError("invalid_response", "PayPal order response invalid");
     const capture = nonEmptyString(rawCapture?.id) && typeof rawCapture.status === "string" && CAPTURE_STATUSES.has(rawCapture.status) && validMoney(captureAmount) ? { orderId: body.id, captureId: rawCapture.id, status: rawCapture.status, amount: { value: captureAmount.value, currency: captureAmount.currency_code } } : undefined;
     if (rawCapture && !capture) throw new PayPalProviderError("invalid_response", "PayPal order response invalid");
     const payee = unit?.payee as Json | undefined;
     const payeeMerchantId = nonEmptyString(payee?.merchant_id) ? payee.merchant_id : undefined;
-    return { id: body.id, status: body.status, amount: { value: amount.value, currency: amount.currency_code }, capture, payeeMerchantId };
+    return { id: body.id, status: body.status, amount: { value: amount.value, currency: amount.currency_code }, capture, payeeMerchantId, noProviderAuthorization };
   }
   async captureOrder(id: string, requestId: string): Promise<ProviderCapture> {
     const body = await this.request(`/v2/checkout/orders/${encodeURIComponent(id)}/capture`, { method: "POST", headers: { Prefer: "return=representation" }, body: "{}" }, requestId); return this.parseCapture(body, id);

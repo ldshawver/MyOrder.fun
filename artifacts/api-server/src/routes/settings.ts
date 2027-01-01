@@ -2,7 +2,7 @@ import { Router, type IRouter, type Request, type Response, type NextFunction } 
 import { and, eq, sql } from "drizzle-orm";
 import { db, holidayDecorationsTable, adminSettingsTable, auditLogsTable, customerDisclaimerAcceptancesTable, inventoryLocationsTable, locationPickupSchedulesTable, uberDirectSettingsTable } from "@workspace/db";
 import { requireAuth, loadDbUser, requireDbUser, requireRole, requireApproved, requireCustomerCheckoutAccess, writeAuditLog } from "../lib/auth";
-import { requirePermission, isGlobalAdmin } from "../lib/roles";
+import { requirePermission, isGlobalAdmin, normalizeRole } from "../lib/roles";
 import { encrypt, hasConfiguredSettingsEncryptionKey, safeDecrypt } from "../lib/crypto";
 import { getTenantPayPalStatus, loadTenantPaymentConfig, paypalSettingsBody, saveTenantPayPalSettings } from "../payments/tenantConfig";
 import { PayPalProvider } from "../payments/paypal";
@@ -117,9 +117,17 @@ async function ensureAdminSettingsSchema(): Promise<void> {
   adminSettingsSchemaEnsured = true;
 }
 
-function mapSettings(s: typeof adminSettingsTable.$inferSelect) {
+function mayEditLegacyPrompt(role:unknown){return ["admin","global_admin"].includes(normalizeRole(role));}
+function parseLegacyPrompt(input:unknown):{value:string|null}|{error:string}{
+  if(input===null)return {value:null};
+  if(typeof input!=="string")return {error:"aiConciergePrompt must be a string or null"};
+  if(!input.trim())return {value:null};
+  if(input.length>AI_CONCIERGE_PROMPT_MAX_CHARS)return {error:`aiConciergePrompt exceeds maximum length of ${AI_CONCIERGE_PROMPT_MAX_CHARS} characters`};
+  return {value:input};
+}
+function mapSettings(s: typeof adminSettingsTable.$inferSelect, includeLegacyPrompt=true) {
   const csrSettings = s as AdminSettingsWithCsr;
-  const aiPrompt = s.aiConciergePrompt ?? null;
+  const aiPrompt = includeLegacyPrompt ? s.aiConciergePrompt ?? null : null;
   return {
     id: s.id,
     orderRoutingRule: (s.orderRoutingRule ?? "round_robin") as RoutingRule,
@@ -551,10 +559,33 @@ router.put("/admin/settings/customer-disclaimer", requireRole("global_admin", "a
   res.json({ text: updated.customerDisclaimerText, version: updated.customerDisclaimerVersion ?? 1, updatedAt: updated.updatedAt });
 });
 
+// The legacy catalogue-assistant prompt is only editable by tenant admins.
+const legacyPromptPath="/admin/settings/zappy-legacy-prompt";
+function legacyPromptView(s:typeof adminSettingsTable.$inferSelect){
+  const prompt=s.aiConciergePrompt??null;
+  return {aiConciergePrompt:prompt,aiConciergePromptIsDefault:prompt===null||!prompt.trim()};
+}
+router.get(legacyPromptPath,requireRole("admin","global_admin"),requirePermission("settings.view"),requireTenantAssignedOrGlobal,async(req,res):Promise<void>=>{
+  res.set("Cache-Control","no-store");
+  res.json(legacyPromptView(await getOrCreateSettings({tenantId:req.authorizedTenantId!})));
+});
+router.put(legacyPromptPath,requireRole("admin","global_admin"),requirePermission("settings.manage_tenant"),requireTenantAssignedOrGlobal,async(req,res):Promise<void>=>{
+  res.set("Cache-Control","no-store");
+  const body=z.object({aiConciergePrompt:z.string().nullable()}).strict().safeParse(req.body);
+  if(!body.success){res.status(400).json({error:"Provide only the legacy prompt text or null."});return;}
+  const parsed=parseLegacyPrompt(body.data.aiConciergePrompt);
+  if("error" in parsed){res.status(400).json({error:parsed.error});return;}
+  const tenantId=req.authorizedTenantId!;
+  const existing=await getOrCreateSettings({tenantId});
+  const [updated]=await db.update(adminSettingsTable).set({aiConciergePrompt:parsed.value}).where(and(eq(adminSettingsTable.id,existing.id),eq(adminSettingsTable.tenantId,tenantId))).returning();
+  if(!updated){res.status(404).json({error:"Tenant settings not found"});return;}
+  await writeAuditLog({actorId:req.dbUser!.id,actorEmail:req.dbUser!.email,actorRole:req.dbUser!.role,tenantId,action:"settings.zappy_legacy_prompt.updated",resourceType:"admin_settings",resourceId:String(updated.id),metadata:{default:parsed.value===null},ipAddress:req.ip});
+  res.json(legacyPromptView(updated));
+});
 // GET /api/admin/settings
 router.get("/admin/settings", requirePermission("settings.view"), requireTenantAssignedOrGlobal, async (_req, res): Promise<void> => {
   const s = await getOrCreateSettings({ tenantId: _req.authorizedTenantId! });
-  res.json(mapSettings(s));
+  res.json(mapSettings(s,mayEditLegacyPrompt(_req.dbUser?.role)));
 });
 
 /** Tenant-scoped PayPal status; secrets are never returned. */
@@ -678,31 +709,18 @@ router.put("/admin/settings", requirePermission("settings.manage_tenant"), requi
     }
     update.defaultEtaMinutes = n;
   }
+  // Backwards-compatible legacy API callers retain the same validation,
+  // but the current Admin Settings page never sends this separate field.
   if (body.aiConciergePrompt !== undefined) {
-    if (body.aiConciergePrompt === null) {
-      update.aiConciergePrompt = null;
-    } else if (typeof body.aiConciergePrompt !== "string") {
-      res.status(400).json({ error: "aiConciergePrompt must be a string or null" });
-      return;
-    } else {
-      const trimmed = body.aiConciergePrompt.trim();
-      if (trimmed.length === 0) {
-        // Empty string === revert to default.
-        update.aiConciergePrompt = null;
-      } else if (body.aiConciergePrompt.length > AI_CONCIERGE_PROMPT_MAX_CHARS) {
-        res.status(400).json({
-          error: `aiConciergePrompt exceeds maximum length of ${AI_CONCIERGE_PROMPT_MAX_CHARS} characters`,
-        });
-        return;
-      } else {
-        update.aiConciergePrompt = body.aiConciergePrompt;
-      }
-    }
+    if(!mayEditLegacyPrompt(req.dbUser?.role)){res.status(403).json({error:"Only administrators can edit the legacy Zappy prompt."});return;}
+    const parsed=parseLegacyPrompt(body.aiConciergePrompt);
+    if("error" in parsed){res.status(400).json({error:parsed.error});return;}
+    update.aiConciergePrompt=parsed.value;
   }
 
   const existing = await getOrCreateSettings({ tenantId: req.authorizedTenantId! });
   if (Object.keys(update).length === 0) {
-    res.json(mapSettings(existing));
+    res.json(mapSettings(existing,mayEditLegacyPrompt(req.dbUser?.role)));
     return;
   }
   const [updated] = await db.update(adminSettingsTable)
@@ -711,7 +729,7 @@ router.put("/admin/settings", requirePermission("settings.manage_tenant"), requi
     .returning();
   const financialFields = Object.keys(update).filter(key => ["salesTaxMode", "salesTaxRate", "cashDiscountEnabled", "cashDiscountType", "cashDiscountValue"].includes(key));
   if (financialFields.length) await writeAuditLog({ actorId: req.dbUser!.id, actorEmail: req.dbUser!.email, actorRole: req.dbUser!.role, tenantId: updated.tenantId, action: "settings.financial_rules.updated", resourceType: "admin_settings", resourceId: String(updated.id), metadata: { fields: financialFields }, ipAddress: req.ip });
-  res.json(mapSettings(updated));
+  res.json(mapSettings(updated,mayEditLegacyPrompt(req.dbUser?.role)));
 });
 
 /**

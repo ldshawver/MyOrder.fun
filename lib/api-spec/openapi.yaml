@@ -2681,6 +2681,9 @@ components:
               type: boolean
             smsTexts:
               type: boolean
+            pickupReminderSms:
+              type: boolean
+              description: Explicit opt-in for pickup reminder texts; absent is off.
             emails:
               type: boolean
             inAppAlertMode:
@@ -2719,6 +2722,9 @@ components:
               type: boolean
             smsTexts:
               type: boolean
+            pickupReminderSms:
+              type: boolean
+              description: Explicit opt-in for pickup reminder texts; absent is off.
             emails:
               type: boolean
             inAppAlertMode:
