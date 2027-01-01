@@ -16,3 +16,9 @@ export function normalizeApplicationRole(role?: string | null): ApplicationRole 
 export function canAccessStaffRoute(role?: string | null): boolean {
   return ["global_admin", "admin", "supervisor", "csr"].includes(normalizeApplicationRole(role));
 }
+
+/** Preserve the crawler page's original role boundary, not the wider admin aliases. */
+export function canAccessCrawlerSettings(role?: string | null): boolean {
+  const normalized = role?.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return ["global_admin", "admin", "tenant_admin"].includes(normalized ?? "");
+}

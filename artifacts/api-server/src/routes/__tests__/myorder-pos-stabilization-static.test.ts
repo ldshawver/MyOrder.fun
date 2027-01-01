@@ -90,12 +90,13 @@ describe("MyOrder.fun navigation and editor consolidation", () => {
     expect(app).toContain('path="/orders/new" component={LegacyCartRedirect}');
   });
 
-  it("replaces web-editor Plasmic UI copy with Puck copy", () => {
-    const webEditor = platform("pages/admin/web-editor.tsx");
-    expect(webEditor).toContain("Puck Web Editor");
-    expect(webEditor).toContain("/api/admin/visual-editor");
-    expect(webEditor).not.toContain("Plasmic");
-    expect(webEditor).not.toContain("plasmic-host");
+  it("removes the redundant web-editor launch page while retaining the separate visual editor", () => {
+    const app = platform("App.tsx");
+    const layout = platform("components/layout.tsx");
+    expect(app).not.toContain('path="/admin/web-editor"');
+    expect(layout).not.toContain('href: "/admin/web-editor"');
+    expect(app).toContain('path="/admin/visual-editor"');
+    expect(layout).toContain('href: "/admin/visual-editor"');
   });
 });
 

@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { adminSettingsTable,db,zappyKnowledgeRevisions } from "@workspace/db";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { z } from "zod/v4";
+import { loadCashDiscountFaq,loadStoreHoursFaq } from "./zappyStoreFaq";
 import { matchProgrammedFaq,normalizeFaqQuery,protectedFaq } from "./zappyProgrammedFaq";
 import { logger } from "./logger";
 import { buildKnowledgeRegistry, renderKnowledgeForPrompt, type CashDiscountSettings } from "./adiKnowledge";
@@ -106,7 +107,7 @@ export async function knowledgePrompt(tenantId:number,question:string,cashDiscou
 
 export async function programmedAnswer(tenantId:number,text:string) {
   const builtIn=matchProgrammedFaq(text);
-  if(builtIn)return {answer:builtIn.answer,handoff:!!builtIn.handoff};
+  if(builtIn)return {answer:builtIn.dynamic==="hours"?await loadStoreHoursFaq(tenantId):builtIn.dynamic==="cash_discount"?await loadCashDiscountFaq(tenantId):builtIn.answer,handoff:!!builtIn.handoff};
   if(containsSensitiveKnowledge(text)||protectedFaq(text))return undefined;
   const query=normalizeFaqQuery(text);
   if(!query||query.length>240)return undefined;

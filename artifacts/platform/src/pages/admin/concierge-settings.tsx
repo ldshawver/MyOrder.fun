@@ -1,6 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
 import { useAuth } from "@clerk/react";
-import { useListTenants } from "@workspace/api-client-react";
 import { ZappyKnowledgePanel } from "@/components/zappy-knowledge";
 import { CampaignSchedule } from "@/components/zappy-campaign-schedule";
 import { Bot, Save, Plus, Trash2, GripVertical, RotateCcw, CheckCircle2, Star, Search, X, ImageOff } from "lucide-react";
@@ -280,12 +279,33 @@ function IntroStepsPanel({ tenantId }: { tenantId: number }) {
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 export default function ConciergeSettings({role,tenantId}:{role:string;tenantId?:number}) {
-  const { getToken } = useAuth();
+  const { getToken,sessionId } = useAuth();
   const [token, setToken] = useState<string | null>(null);
-  const [targetTenant,setTargetTenant]=useState<number|undefined>(tenantId);
-  const tenants=useListTenants({query:{enabled:role==="global_admin",queryKey:["zappy-admin-tenants"]}});
-  const ownFeatured=role!=="supervisor"&&!!tenantId&&targetTenant===tenantId;
-  useEffect(() => { if(ownFeatured)getToken().then(t => setToken(t)).catch(()=>{}); }, [getToken,ownFeatured]);
+  const [targetTenant,setTargetTenant]=useState<number|undefined>();
+  const [scope,setScope]=useState<{tenants:Array<{id:number;name:string}>;ownTenantId:number|null;warning?:string}|null>(null);
+  const [loadingTenants,setLoadingTenants]=useState(true);
+  const [tenantError,setTenantError]=useState("");
+  const [retry,setRetry]=useState(0);
+  useEffect(()=>{
+    const controller=new AbortController();
+    setScope(null);setTargetTenant(undefined);setToken(null);setLoadingTenants(true);setTenantError("");
+    void (async()=>{
+      try{
+        const auth=await getToken();if(!auth)throw new Error("Sign in again to manage Zappy.");
+        const response=await fetch("/api/admin/zappy-tenant-options",{signal:controller.signal,cache:"no-store",headers:{Authorization:`Bearer ${auth}`}});
+        if(!response.ok)throw new Error(await readErrorMessage(response,"Could not load authorized tenants."));
+        const data=await response.json() as {tenants:Array<{id:number;name:string}>;ownTenantId:number|null;warning?:string};
+        if(!Array.isArray(data.tenants))throw new Error("Invalid authorized tenant response.");
+        if(controller.signal.aborted)return;
+        setScope(data);setToken(auth);
+        const own=data.tenants.find(t=>t.id===data.ownTenantId);
+        setTargetTenant(own?.id??(data.tenants.length===1?data.tenants[0].id:undefined));
+      }catch(error){if(!controller.signal.aborted)setTenantError(error instanceof Error?error.message:"Could not load authorized tenants.");}
+      finally{if(!controller.signal.aborted)setLoadingTenants(false);}
+    })();
+    return()=>controller.abort();
+  },[getToken,sessionId,role,tenantId,retry]);
+  const ownFeatured=role!=="supervisor"&&!!scope?.ownTenantId&&targetTenant===scope.ownTenantId;
 
   return (
     <div className="max-w-2xl mx-auto space-y-6 pb-16">
@@ -298,14 +318,18 @@ export default function ConciergeSettings({role,tenantId}:{role:string;tenantId?
           <p className="text-sm text-muted-foreground">Save intro drafts and schedule login announcements</p>
         </div>
       </div>
-      {role==="global_admin"&&<label className="block text-sm">Tenant
-        <select className="mt-1 block w-full rounded-md border bg-background p-2" value={targetTenant??""} onChange={e=>setTargetTenant(e.target.value?Number(e.target.value):undefined)}>
+      {loadingTenants&&<p role="status">Loading authorized tenants…</p>}
+      {tenantError&&<div><p role="alert">{tenantError}</p><Button onClick={()=>setRetry(n=>n+1)}>Retry loading tenants</Button></div>}
+      {scope?.warning&&<div><p role="status">{scope.warning}</p><Button onClick={()=>setRetry(n=>n+1)}>Retry tenant list</Button></div>}
+      {scope&&role==="global_admin"&&scope.tenants.length>0&&<label className="block text-sm">Tenant
+        <select className="mt-1 block w-full rounded-md border bg-background p-2" value={targetTenant??""} onChange={e=>{const id=Number(e.target.value);setTargetTenant(scope.tenants.some(t=>t.id===id)?id:undefined);}}>
           <option value="">Select tenant</option>
-          {tenants.data?.tenants?.map(tenant=><option value={tenant.id} key={tenant.id}>{tenant.name}</option>)}
-          {tenantId&&!tenants.data?.tenants?.some(tenant=>tenant.id===tenantId)&&<option value={tenantId}>Current tenant</option>}
+          {scope.tenants.map(tenant=><option value={tenant.id} key={tenant.id}>{tenant.name}</option>)}
         </select>
       </label>}
-      {!targetTenant?<p role="status">Choose an authorized tenant to manage Zappy.</p>:
+      {!loadingTenants&&!tenantError&&scope?.tenants.length===0&&<p role="status">No active authorized tenant is available for this account.</p>}
+      {!loadingTenants&&!tenantError&&scope&&scope.tenants.length>0&&!targetTenant&&<p role="status">Choose an authorized tenant to manage Zappy.</p>}
+      {scope&&targetTenant&&scope.tenants.some(t=>t.id===targetTenant)&&
       <Tabs key={targetTenant} defaultValue="intro">
         <TabsList className="rounded-2xl">
           {ownFeatured&&<TabsTrigger value="featured" className="rounded-xl gap-2"><Star size={13} /> Featured Shelf</TabsTrigger>}
