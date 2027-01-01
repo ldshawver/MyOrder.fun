@@ -1,5 +1,5 @@
 import { BackToSpeedOrder, useOrderAttention, useSpeedOrderEntry } from "@/components/speed-order-navigation";
-import { CustomerSupportChat, StaffSupportInbox } from "@/components/zappy-support-chat";
+import { StaffSupportInbox } from "@/components/zappy-support-chat";
 import { OrderCardDetails } from "@/components/OrderCardDetails";
 import { SupervisorOrderEditor } from "@/components/SupervisorOrderEditor";
 import { useState, useEffect, useRef } from "react";
@@ -538,7 +538,7 @@ export default function OrderDetail() {
         </p>
       </div>
 
-      {isCustomer && <CustomerSupportChat context={{ subject: "order", orderId: order.id }} />}
+      {isCustomer && <Link href={`/ai-concierge?orderId=${order.id}`} className="inline-flex items-center text-sm font-semibold text-primary hover:underline" data-testid="link-order-zappy-concierge">Get help with this order in Zappy Concierge</Link>}
       {isStaffCloseout && <StaffSupportInbox key={order.id} orderId={order.id} />}
       {isStaffCloseout && <OrderCardDetails order={order} />}
       {canRefund && <SupervisorOrderEditor key={`${order.id}:${order.updatedAt}`} order={order} getToken={getToken}

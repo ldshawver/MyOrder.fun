@@ -170,7 +170,7 @@ export default function NewOrder() {
   const [csrStatus, setCsrStatus] = useState<CsrDeliveryStatus | null>(null);
   const prevCartRef = useRef("");
   const preloaded = useRef(false);
-  const digitalPreparationKey = useRef<string | null>(null);
+  const digitalPreparationKey = useRef<{ intent: string; key: string } | null>(null);
   const { getToken, userId } = useAuth();
   const queryClient = useQueryClient();
   const [orderSubmitError, setOrderSubmitError] = useState<string | null>(null);
@@ -540,14 +540,24 @@ export default function NewOrder() {
   // Digital checkout has a different durable boundary from cash/credit: this
   // records the verified server price, but does not create an order until the
   // provider reports a completed capture.
+  const digitalCheckoutIntent = JSON.stringify({
+    items: checkoutOptionLines(cart), conversionToken: conversionPreview?.checkoutConversionToken ?? conversionPreview?.conversionToken,
+    quote: checkoutQuote?.checkoutTaxQuoteToken, due: checkoutQuote?.tenderDue,
+    notes, deliveryMethod, shippingAddress, pickupLocationId, pickupChoice, tipAmount, coupon,
+  });
   const prepareDigitalCheckout = useCallback(async (): Promise<number> => {
     if (cart.length === 0 || !conversionPreview || !checkoutQuote) throw new Error("Checkout quote is not ready.");
+    if (!digitalPreparationKey.current || digitalPreparationKey.current.intent !== digitalCheckoutIntent) {
+      digitalPreparationKey.current = { intent: digitalCheckoutIntent, key: `digital-prepare:${crypto.randomUUID()}` };
+    }
+    const preparationKey = digitalPreparationKey.current.key;
     const token = await getToken();
     const response = await fetch("/api/checkout/digital/prepare", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "Idempotency-Key": digitalPreparationKey.current ??= `digital-prepare:${crypto.randomUUID()}`, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      headers: { "Content-Type": "application/json", "Idempotency-Key": preparationKey, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify({
         items: checkoutOptionLines(cart), paymentMethod: "paypal",
+        checkoutTaxQuoteToken: checkoutQuote.checkoutTaxQuoteToken, notes,
         checkoutConversionToken: conversionPreview.checkoutConversionToken ?? conversionPreview.conversionToken,
         checkoutConversionSnapshot: checkoutSnapshotFromConversion(conversionPreview),
         checkoutConfirmation: { acceptedAllSalesFinal: true, confirmedAt: conversionPreview.confirmation.confirmedAt, legalDisclaimerText: conversionPreview.confirmation.legalDisclaimerText },
@@ -559,7 +569,7 @@ export default function NewOrder() {
       setOrderSubmitError(message); throw new Error(message);
     }
     return body.attemptId!;
-  }, [cart, checkoutQuote, conversionPreview, getToken]);
+  }, [cart, checkoutQuote, conversionPreview, getToken, digitalCheckoutIntent, notes]);
 
   const finishCheckout = useCallback(async (orderId: number) => {
     notifyOrderPlaced(orderId, user?.firstName || undefined);
@@ -652,10 +662,10 @@ export default function NewOrder() {
           <p className="text-muted-foreground">Review your cart, choose pickup or delivery, and pay securely.</p>
         </div>
       </div>
-      {normalizeNotificationRole(user?.role) === "user" && <div><CustomerSupportChat context={{ subject: "checkout" }} /></div>}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        {/* Cart */}
-        <Card className="overflow-hidden rounded-sm border-border/50 shadow-sm bg-card">
+        {/* Cart and shared Zappy conversation occupy the left column. */}
+        <div className="min-w-0 space-y-4" data-testid="cart-left-column">
+        <Card className="overflow-hidden rounded-sm border-border/50 shadow-sm bg-card" data-testid="cart-summary-card">
           <CardHeader className="pb-3 bg-muted/10 border-b border-border/50">
             <CardTitle className="text-sm font-semibold uppercase tracking-wider flex items-center gap-2">
               <ShoppingCart size={16} /> Cart
@@ -701,7 +711,7 @@ export default function NewOrder() {
                 <div className="text-xs font-semibold uppercase tracking-[0.24em]">Cart Summary</div>
                 <div className="text-[10px] text-muted-foreground mt-1 font-mono">{new Date().toLocaleString()}</div>
               </div>
-              <div className="min-h-[420px] p-4 space-y-3">
+              <div className="min-h-40 p-4 space-y-3">
               {coupon && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-primary/40 bg-primary/5 p-3">
                   <div>
@@ -797,9 +807,11 @@ export default function NewOrder() {
             </div>
           </CardContent>
         </Card>
+          {user?.role && normalizeNotificationRole(user.role) === "user" && <CustomerSupportChat context={{ subject: "shared" }} appearance="cart" />}
+        </div>
 
         {/* Checkout */}
-        <Card className="overflow-hidden rounded-sm border-border/50 shadow-sm">
+        <Card className="overflow-hidden rounded-sm border-border/50 shadow-sm" data-testid="checkout-card">
           <CardHeader className="pb-3 bg-muted/10 border-b border-border/50">
             <CardTitle className="text-sm font-semibold uppercase tracking-wider">Checkout</CardTitle>
           </CardHeader>
@@ -1135,9 +1147,11 @@ export default function NewOrder() {
               {selectedPaymentMethod === "paypal" && selectedMethodAvailable && (checkoutQuote?.tenderDue ?? 0) > 0 ? (
                 <div className="rounded-sm border border-border/50 bg-background/50 p-4 space-y-2" data-testid="paypal-checkout">
                   <p className="text-sm font-semibold">Pay digitally</p>
-                  <p className="text-xs text-muted-foreground">Choose Venmo, a debit card, a credit card, Apple Pay, or Google Pay. PayPal processes the payment. Your order is created only after you start a provider-controlled payment.</p>
+                  <p className="text-xs text-muted-foreground">Choose Venmo, a debit card, a credit card, Apple Pay, or Google Pay. PayPal processes the payment. Your order is created only after a verified payment.</p>
                   <PayPalCheckoutButton
                     prepareAttempt={prepareDigitalCheckout}
+                    checkoutIntent={digitalCheckoutIntent}
+                    onAbandoned={() => { digitalPreparationKey.current = null; setCheckoutQuote(null); setQuoteRevision(revision => revision + 1); if (deliveryMethod !== "pickup") setDeliveryQuote(null); }}
                     eligibilityAmount={checkoutQuote?.tenderDue}
                     getToken={getToken}
                     disabled={!canSubmit || !selectedMethodAvailable}

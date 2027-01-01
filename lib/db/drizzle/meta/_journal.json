@@ -526,6 +526,13 @@
       "when": 1799474400000,
       "tag": "0100_zappy_adi_csr_handoff",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1799478000000,
+      "tag": "0101_zappy_tenant_knowledge",
+      "breakpoints": true
     }
   ]
 }

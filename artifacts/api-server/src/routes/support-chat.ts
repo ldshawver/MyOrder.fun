@@ -4,7 +4,7 @@ import { and, asc, desc, eq, ne, or, sql } from "drizzle-orm";
 import { Router, type ErrorRequestHandler } from "express";
 import rateLimit from "express-rate-limit";
 import { z } from "zod/v4";
-import { buildKnowledgeRegistry, renderKnowledgeForPrompt } from "../lib/adiKnowledge";
+import { knowledgePrompt, knowledgeInput, createKnowledge, programmedAnswer } from "../lib/zappyKnowledge";
 import { loadDbUser, requireApproved, requireAuth, requireDbUser } from "../lib/auth";
 import { requirePermission } from "../lib/roles";
 import { logger } from "../lib/logger";
@@ -97,6 +97,49 @@ async function transcript(threadId: string) {
   return rows.reverse();
 }
 
+// The Concierge and embedded cart share one customer conversation. Legacy
+// general/checkout threads remain distinct, readable and resumable; do not
+// rewrite or combine transcripts (which could change order of CSR ownership).
+function sharedCustomerScope(tenantId: number, customerId: number) {
+  return and(eq(supportThreads.tenantId, tenantId), eq(supportThreads.customerId, customerId),
+    or(eq(supportThreads.contextKey, "general"), eq(supportThreads.contextKey, "checkout")));
+}
+
+const sharedQuery = z.strictObject({ threadId: threadIdSchema.optional() });
+
+router.get(prefix + "/customer/shared", async (req, res) => {
+  const input = sharedQuery.safeParse(req.query);
+  if (!input.success) { res.status(400).json({ error: "Invalid chat history request" }); return; }
+  const scope = sharedCustomerScope(req.authorizedTenantId!, req.dbUser!.id);
+  const history = await db.select().from(supportThreads).where(scope)
+    .orderBy(desc(ne(supportThreads.state, "closed")), desc(supportThreads.updatedAt), desc(supportThreads.id)).limit(50);
+  const [selected] = input.data.threadId ? await db.select().from(supportThreads)
+    .where(and(scope, eq(supportThreads.id, input.data.threadId))).limit(1) : history;
+  if (input.data.threadId && !selected) { res.status(404).json({ error: "Chat unavailable" }); return; }
+  res.json({ thread: selected ? chatView(selected) : null, messages: selected ? await transcript(selected.id) : [],
+    history: history.map(thread => chatView(thread)) });
+});
+
+router.post(prefix + "/customer/shared", writeLimiter, async (req, res) => {
+  if (!empty.safeParse(req.body).success) { res.status(400).json({ error: "Invalid chat context" }); return; }
+  const tenantId = req.authorizedTenantId!;
+  const customerId = req.dbUser!.id;
+  const scope = sharedCustomerScope(tenantId, customerId);
+  const thread = await db.transaction(async tx => {
+    // Serialize first-message activation across both surfaces/tabs.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${`zappy-customer-shared:${tenantId}:${customerId}`}, 0))`);
+    const active = () => tx.select().from(supportThreads)
+      .where(and(scope, ne(supportThreads.state, "closed")))
+      .orderBy(desc(supportThreads.updatedAt), desc(supportThreads.id)).limit(1);
+    const [existing] = await active();
+    if (existing) return existing;
+    await tx.insert(supportThreads).values({ tenantId, customerId, subject: "general", contextKey: "general" }).onConflictDoNothing();
+    return (await active())[0];
+  });
+  if (!thread) { res.status(409).json({ error: "Chat changed. Refresh and try again." }); return; }
+  res.json({ thread: chatView(thread) });
+});
+
 router.get(prefix + "/customer", async (req, res) => {
   const input = contextSchema.safeParse(req.query);
   if (!input.success) { res.status(400).json({ error: "Invalid chat context" }); return; }
@@ -164,14 +207,15 @@ router.post(prefix + "/customer/:id/messages", writeLimiter, async (req, res) =>
   if (saved.message && saved.thread.state === "assistant") {
     const history = await transcript(saved.thread.id);
     const [order] = saved.thread.orderId === null ? [] : await scopedOrder(tenantId, customerId, saved.thread.orderId);
-    let answer: string | undefined;
-    try {
+    const programmed=await programmedAnswer(tenantId,input.data.body);
+    let answer: string | undefined=programmed?.handoff?"NEEDS_CSR":programmed?.answer;
+    if(!programmed)try {
       const result = await postChatCompletion({
         max_tokens: 280,
         messages: [
-          { role: "system", content: "You are Zappy, MyOrder customer support. Answer briefly from verified context only. You cannot change a cart, order, account or payment. Never request credentials or payment details. Output exactly NEEDS_CSR when the customer asks for staff, the answer needs facts you lack, or the customer reports a dispute. Do not guess. " +
+          { role: "system", content: "You are Zappy, MyOrder customer support. Answer briefly from verified context only. You cannot change a cart, order, account or payment. Never request credentials or payment details. In customer-visible wording always spell out Customer Service Representative, never the abbreviation CSR. Output exactly NEEDS_CSR when the customer asks for staff, the answer needs facts you lack, or the customer reports a dispute. Do not guess. " +
             (order ? `Verified order status: ${order.status}. Verified payment status: ${order.paymentStatus}.` : "There is no verified order attached.") +
-            "\n" + renderKnowledgeForPrompt(buildKnowledgeRegistry()) },
+            "\n" + await knowledgePrompt(tenantId, input.data.body, undefined, true) },
           ...history.slice(-8).filter(message => message.sender !== "staff")
             .map(message => ({ role: message.sender === "customer" ? "user" : "assistant", content: message.body })),
         ],
@@ -190,10 +234,10 @@ router.post(prefix + "/customer/:id/messages", writeLimiter, async (req, res) =>
         .where(eq(supportMessages.threadId, thread.id)).orderBy(desc(supportMessages.id)).limit(1);
       if (latest?.id !== messageId) return;
       if (!answer || /NEEDS_CSR/i.test(answer)) {
-        await queueEscalation(tx, thread, !answer ? "adi_unavailable" : "ai_requires_human_authorization");
-        await auditTransition(tx, req, "SUPPORT_CHAT_ESCALATED", thread, { reason: !answer ? "adi_unavailable" : "ai_requires_human_authorization" });
+        await queueEscalation(tx, thread, !answer ? "adi_unavailable" : programmed?.handoff ? "customer_requested_human" : "ai_requires_human_authorization");
+        await auditTransition(tx, req, "SUPPORT_CHAT_ESCALATED", thread, { reason: !answer ? "adi_unavailable" : programmed?.handoff ? "customer_requested_human" : "ai_requires_human_authorization" });
       } else {
-        await tx.insert(supportMessages).values({ threadId: thread.id, requestId: randomUUID(), sender: "assistant", body: answer });
+        await tx.insert(supportMessages).values({ threadId: thread.id, requestId: randomUUID(), sender: "assistant", body: answer.replace(/\bCSR\b/gi,"Customer Service Representative") });
       }
     });
   }
@@ -224,10 +268,12 @@ router.post(prefix + "/customer/:id/messages/stream", writeLimiter, async (req, 
   let answer = "";
   let completed = false;
   if (saved.message && saved.thread.state === "assistant") {
-    try {
+    const programmed=await programmedAnswer(tenantId,input.data.body);
+    if(programmed){answer=programmed.handoff?"NEEDS_CSR":programmed.answer;completed=true;}
+    else try {
       const history = await transcript(saved.thread.id); const [order] = saved.thread.orderId === null ? [] : await scopedOrder(tenantId, customerId, saved.thread.orderId);
       for await (const chunk of streamChatCompletion({ max_tokens: 280, messages: [
-        { role: "system", content: "You are Zappy, MyOrder customer support. Answer briefly from verified context only. You cannot change a cart, order, account or payment. Never request credentials or payment details. Output exactly NEEDS_CSR when the customer asks for staff, the answer needs facts you lack, or the customer reports a dispute. Do not guess. " + (order ? `Verified order status: ${order.status}. Verified payment status: ${order.paymentStatus}.` : "There is no verified order attached.") + "\n" + renderKnowledgeForPrompt(buildKnowledgeRegistry()) },
+        { role: "system", content: "You are Zappy, MyOrder customer support. Answer briefly from verified context only. You cannot change a cart, order, account or payment. Never request credentials or payment details. In customer-visible wording always spell out Customer Service Representative, never the abbreviation CSR. Output exactly NEEDS_CSR when the customer asks for staff, the answer needs facts you lack, or the customer reports a dispute. Do not guess. " + (order ? `Verified order status: ${order.status}. Verified payment status: ${order.paymentStatus}.` : "There is no verified order attached.") + "\n" + await knowledgePrompt(tenantId, input.data.body, undefined, true) },
         ...history.slice(-8).filter(message => message.sender !== "staff").map(message => ({ role: message.sender === "customer" ? "user" : "assistant", content: message.body })),
       ] }, controller.signal)) {
         // A handoff/claim may happen while the provider is still generating.
@@ -239,7 +285,7 @@ router.post(prefix + "/customer/:id/messages/stream", writeLimiter, async (req, 
           if (latest?.id !== saved.message!.id) return false;
           const bounded = chunk.slice(0, Math.max(0, 2000 - answer.length));
           answer += bounded;
-          if (bounded) emit("token", { content: bounded });
+          // Buffer provisional chunks; only the accepted transcript is customer-visible.
           return true;
         });
         if (!current) { controller.abort(); break; }
@@ -251,8 +297,14 @@ router.post(prefix + "/customer/:id/messages/stream", writeLimiter, async (req, 
       const [thread] = await tx.select().from(supportThreads).where(scope).for("update"); if (thread?.state !== "assistant") return;
       const [latest] = await tx.select({ id: supportMessages.id }).from(supportMessages).where(eq(supportMessages.threadId, thread.id)).orderBy(desc(supportMessages.id)).limit(1);
       if (latest?.id !== saved.message!.id) return;
-      if (!answer || /NEEDS_CSR/i.test(answer)) { await queueEscalation(tx, thread, !answer ? "adi_unavailable" : "ai_requires_human_authorization"); await auditTransition(tx, req, "SUPPORT_CHAT_ESCALATED", thread, { reason: !answer ? "adi_unavailable" : "ai_requires_human_authorization" }); }
-      else await tx.insert(supportMessages).values({ threadId: thread.id, requestId: randomUUID(), sender: "assistant", body: answer });
+      if (!answer || /NEEDS_CSR/i.test(answer)) { await queueEscalation(tx, thread, !answer ? "adi_unavailable" : programmed?.handoff ? "customer_requested_human" : "ai_requires_human_authorization"); await auditTransition(tx, req, "SUPPORT_CHAT_ESCALATED", thread, { reason: !answer ? "adi_unavailable" : programmed?.handoff ? "customer_requested_human" : "ai_requires_human_authorization" }); }
+      else {
+        const safeAnswer=answer.replace(/\bCSR\b/gi,"Customer Service Representative");
+        await tx.insert(supportMessages).values({threadId:thread.id,requestId:randomUUID(),sender:"assistant",body:safeAnswer});
+        // Emit only the accepted complete answer, not a provisional model token
+        // that might contain a fragmented staff acronym or control sentinel.
+        if(!controller.signal.aborted)emit("token",{content:safeAnswer});
+      }
     });
   }
   if (!res.destroyed && !res.writableEnded) { const [thread] = await db.select().from(supportThreads).where(scope); emit("conversation", thread ? { thread: chatView(thread), messages: await transcript(thread.id) } : { thread: null, messages: [] }); res.end(); }
@@ -311,6 +363,23 @@ router.post(prefix + "/staff/:id/messages", staffAccess, writeLimiter, async (re
   });
   if (!saved) { res.status(404).json({ error: "Chat unavailable" }); return; }
   res.json({ messages: await transcript(id.data) });
+});
+
+// A CSR deliberately types reusable, anonymized FAQ content after replying.
+router.post(prefix + "/staff/:id/teach", staffAccess, writeLimiter, async (req, res) => {
+  const id=threadIdSchema.safeParse(req.params.id);
+  const input=knowledgeInput.safeParse(req.body);
+  if(!id.success||!input.success){res.status(400).json({error:"Enter generic Q&A without personal data, order identifiers or payment details."});return;}
+  const tenantId=req.authorizedTenantId!;
+  const staffId=req.dbUser!.id;
+  const [thread]=await db.select({id:supportThreads.id}).from(supportThreads).where(and(
+    eq(supportThreads.tenantId,tenantId),eq(supportThreads.id,id.data),eq(supportThreads.claimantId,staffId),eq(supportThreads.state,"claimed"),
+    sql`EXISTS (SELECT 1 FROM support_messages WHERE thread_id=${supportThreads.id} AND sender='staff')`,
+  )).limit(1);
+  if(!thread){res.status(404).json({error:"Claim a conversation and send a staff reply first."});return;}
+  // Store only manually entered generalized FAQ; never copy a thread or its IDs.
+  const entry=await createKnowledge(tenantId,staffId,"csr",input.data);
+  res.status(201).json({entry:{entryId:entry.entryId,status:entry.status}});
 });
 
 router.post(prefix + "/staff/:id/:action", staffAccess, writeLimiter, async (req, res) => {

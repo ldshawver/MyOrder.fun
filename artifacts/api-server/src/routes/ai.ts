@@ -14,7 +14,8 @@ import {
 } from "@workspace/api-zod";
 import { requireAuth, loadDbUser, requireDbUser, requireApproved } from "../lib/auth";
 import { logger } from "../lib/logger";
-import { buildKnowledgeRegistry, renderKnowledgeForPrompt, type CashDiscountSettings } from "../lib/adiKnowledge";
+import { type CashDiscountSettings } from "../lib/adiKnowledge";
+import { knowledgePrompt, programmedAnswer } from "../lib/zappyKnowledge";
 import { ORDER_TOOLS } from "../lib/zappyOrderTools";
 import { runChatWithAccountTools } from "../lib/zappyChatLoop";
 
@@ -280,6 +281,15 @@ router.post("/ai/chat", async (req, res): Promise<void> => {
   }
 
   const tenantId = req.authorizedTenantId!;
+  const exact=await programmedAnswer(tenantId,body.data.messages.filter(m=>m.role==="user").at(-1)?.content??"");
+  if(exact){
+    // The legacy client has no thread ownership; refer to Zappy's actual
+    // staffed chat control instead of claiming a handoff occurred here.
+    const reply=exact.handoff?"Open Zappy Chat and choose Talk to a Customer Service Representative to request assistance.":exact.answer;
+    res.setHeader(ZAPPY_SOURCE_HEADER,"fallback");
+    res.json(AiConciergeChatResponse.parse({reply,suggestedItems:[],cartActions:[],conversationId:`conv_${Date.now()}`}));
+    return;
+  }
   const catalog = await loadAvailableCatalog(tenantId);
   const availableItems = catalog;
 
@@ -303,7 +313,7 @@ router.post("/ai/chat", async (req, res): Promise<void> => {
     itemCount: availableItems.length,
     catalog: catalogContext,
     cart_context: cartContext,
-    knowledge: renderKnowledgeForPrompt(buildKnowledgeRegistry({ cashDiscount })),
+    knowledge: await knowledgePrompt(tenantId, chatMessages.filter(message=>message.role==="user").at(-1)?.content ?? "", cashDiscount),
   });
 
   type CartAction = { action: "add" | "remove" | "update_quantity"; catalogItemId: number; quantity?: number; itemName?: string };
@@ -394,7 +404,7 @@ router.post("/ai/chat", async (req, res): Promise<void> => {
   const conversationId = `conv_${Date.now()}`;
   res.setHeader(ZAPPY_SOURCE_HEADER, aiSource);
   res.json(AiConciergeChatResponse.parse({
-    reply,
+    reply:reply.replace(/\bCSR\b/gi,"Customer Service Representative"),
     suggestedItems: suggestedItems.map(mapCatalogItem),
     cartActions,
     conversationId,

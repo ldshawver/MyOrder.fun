@@ -1,5 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import express from "express";
+import { browserOriginPolicy, browserOrigins } from "../../middlewares/browserOriginPolicy";
 import supertest from "supertest";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -32,6 +33,7 @@ const BODY = Buffer.from('{"id":25,"tenant_id":999,"account_id":"foreign","integ
 
 function app() {
   const server = express();
+  server.use(browserOriginPolicy(browserOrigins({ NODE_ENV: "production" })));
   server.use("/api/webhooks/woocommerce", express.raw({ type: "application/json", limit: "1mb" }));
   server.use(express.json({ limit: "2mb" }));
   server.use("/api", router);
@@ -74,6 +76,16 @@ describe("WooCommerce webhook HTTP authentication and delivery state", () => {
     mockState.reconcileCalls = [];
     mockState.failNextReconcile = false;
     vi.mocked(db.execute).mockClear();
+  });
+
+  it("rejects a foreign browser origin on the exact provider path before any signature lookup or cookie side effect", async () => {
+    const response = await supertest(app()).post("/api/webhooks/woocommerce")
+      .set("Origin", "https://untrusted-example.invalid").set("Cookie", "__session=synthetic")
+      .set("Content-Type", "application/json").set("X-WC-Webhook-Signature", signature(BODY)).send(BODY.toString("utf8"));
+    expect(response.status).toBe(403);
+    expect(response.headers["access-control-allow-origin"]).toBeUndefined();
+    expect(response.headers["access-control-allow-credentials"]).toBeUndefined();
+    expect(vi.mocked(db.execute)).not.toHaveBeenCalled();
   });
 
   it("fails closed before tenant lookup or reconciliation when staging external integration is disabled", async () => {

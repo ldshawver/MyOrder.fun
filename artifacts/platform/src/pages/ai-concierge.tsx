@@ -1,11 +1,10 @@
-import { CustomerSupportChat } from "@/components/zappy-support-chat";
-import { useState, useRef, useEffect, useCallback } from "react";
-import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
-import { useAiConciergeChat, AiChatMessage, type CatalogItem } from "@workspace/api-client-react";
+import { useEffect, useState } from "react";
+import { motion, useReducedMotion } from "framer-motion";
 import { useAuth } from "@clerk/react";
-import { Input } from "@/components/ui/input";
-import { Send, ImageOff, ChevronRight, FlaskConical, ShoppingCart, Package, Plus, Trash2 } from "lucide-react";
-import { Link } from "wouter";
+import type { CatalogItem } from "@workspace/api-client-react";
+import { Link, useSearch } from "wouter";
+import { ChevronRight, FlaskConical, ImageOff, Package, Plus, ShoppingCart, Trash2 } from "lucide-react";
+import { CustomerSupportChat } from "@/components/zappy-support-chat";
 import { useCart } from "@/contexts/CartContext";
 
 const ZAPPY_HERO_IMAGE = "/assets/media/happy-animated.gif";
@@ -52,7 +51,6 @@ function BackgroundField() {
   );
 }
 
-// ─── Zappy Avatar Components ─────────────────────────────────────────────────
 type ZappyMood = "idle" | "thinking" | "speaking";
 
 const MOOD_GLOWS: Record<ZappyMood, { a: string; b: string; ring: string }> = {
@@ -60,44 +58,6 @@ const MOOD_GLOWS: Record<ZappyMood, { a: string; b: string; ring: string }> = {
   thinking: { a: "rgba(6,182,212,0.7)",   b: "rgba(6,182,212,0.15)",   ring: "#06B6D4" },
   speaking: { a: "rgba(139,92,246,0.75)", b: "rgba(139,92,246,0.15)",  ring: "#8B5CF6" },
 };
-
-// Small chat-bubble avatar — icon image in a rounded square with pulsing glow
-function ZappyAvatar({ size = 36, mood = "idle" as ZappyMood }: { size?: number; mood?: ZappyMood }) {
-  const shouldReduceMotion = useReducedMotion();
-  const { a, ring } = MOOD_GLOWS[mood];
-  return (
-    <motion.div
-      className="relative shrink-0 overflow-hidden"
-      style={{
-        width: size,
-        height: size,
-        borderRadius: size * 0.28,
-        border: `1px solid ${ring}55`,
-        boxShadow: `0 0 ${size * 0.5}px ${a}`,
-      }}
-      animate={shouldReduceMotion ? {} : {
-        boxShadow: [
-          `0 0 ${size * 0.5}px ${a}`,
-          `0 0 ${size * 0.9}px ${a}`,
-          `0 0 ${size * 0.5}px ${a}`,
-        ],
-      }}
-      transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}
-    >
-      <img
-        src={ZAPPY_AVATAR_IMAGE}
-        alt="Zappy"
-        className="w-full h-full object-cover"
-        style={{
-          filter: "brightness(1.05) contrast(1.05)",
-          objectPosition: "50% 28%",
-          transform: "scale(1.55)",
-          transformOrigin: "50% 28%",
-        }}
-      />
-    </motion.div>
-  );
-}
 
 // Large hero avatar — full-body portrait with orbital sparks + float.
 // animated=true shows the animated Alavont GIF; animated=false uses the compact Zappy avatar.
@@ -169,481 +129,111 @@ function ZappyHero({ size = 120, mood = "idle" as ZappyMood, animated = true }: 
   );
 }
 
-// ─── Flash-on-send effect ─────────────────────────────────────────────────────
-function SendFlash({ show }: { show: boolean }) {
-  return (
-    <AnimatePresence>
-      {show && (
-        <motion.div
-          className="fixed inset-0 pointer-events-none"
-          style={{ background: "radial-gradient(circle at center, rgba(59,130,246,0.18) 0%, transparent 70%)", zIndex: 100 }}
-          initial={{ opacity: 1 }}
-          animate={{ opacity: 0 }}
-          transition={{ duration: 0.45 }}
-        />
-      )}
-    </AnimatePresence>
-  );
-}
-
-// ─── Quick action tiles ───────────────────────────────────────────────────────
 const ACTIONS = [
-  { icon: <FlaskConical size={16} />, label: "Browse Menu", sub: "Explore products", href: "/catalog", color: "from-blue-600/20 to-blue-700/10", border: "border-blue-500/30" },
-  { icon: <ShoppingCart size={16} />, label: "New Order", sub: "Start placing", href: "/orders/new", color: "from-purple-600/20 to-purple-700/10", border: "border-purple-500/30" },
-  { icon: <Package size={16} />, label: "My Orders", sub: "Track status", href: "/orders", color: "from-cyan-600/20 to-cyan-700/10", border: "border-cyan-500/30" },
-];
-
-// ─── Main Page ────────────────────────────────────────────────────────────────
-const INITIAL_MSG = `Hey! What's good 👋
-
-I'm Zappy — your personal order concierge. I know the whole menu inside and out.
-
-Ask me what's available, what's popular, need help building an order? I got you. Let's find something great 🛍️`;
-
-const QUICK_PROMPTS = [
-  { label: "🔥 What's popular?", q: "What are the most popular products right now?" },
-  { label: "🛍️ Show me everything", q: "What products are available today?" },
-  { label: "⚡ Build my order", q: "Help me build an order" },
-  { label: "💊 How does this work?", q: "Explain how ordering works here" },
+  { icon: FlaskConical, label: "Browse Menu", sub: "Explore products", href: "/catalog" },
+  { icon: ShoppingCart, label: "My Cart", sub: "Review your order", href: "/cart" },
+  { icon: Package, label: "My Orders", sub: "Track status", href: "/orders" },
 ];
 
 export default function AiConcierge() {
-  const { getToken } = useAuth();
+  const { getToken, sessionId, orgId } = useAuth();
   const { cart, addItem, removeItem, itemCount, cartTotal } = useCart();
-  const [input, setInput] = useState("");
-  const [messages, setMessages] = useState<AiChatMessage[]>([
-    { role: "assistant", content: INITIAL_MSG },
-  ]);
-  const [suggestedItems, setSuggestedItems] = useState<CatalogItem[]>([]);
-  const [sendFlash, setSendFlash] = useState(false);
-  const [zappyMood, setZappyMood] = useState<ZappyMood>("idle");
+  const search = useSearch();
+  const orderParam = new URLSearchParams(search).get("orderId");
+  const orderId = orderParam && /^\d+$/.test(orderParam) && Number(orderParam) > 0 && Number(orderParam) <= 2147483647 ? Number(orderParam) : null;
   const [promotedItems, setPromotedItems] = useState<CatalogItem[]>([]);
-  const [cartActionFeedback, setCartActionFeedback] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    setPromotedItems([]);
+    if (!sessionId) return;
     getToken().then(token => {
-      const h = { Authorization: `Bearer ${token}` };
-      fetch("/api/concierge/promoted", { headers: h })
-        .then(r => r.ok ? r.json() : [])
-        .then(data => { if (Array.isArray(data)) setPromotedItems(data as CatalogItem[]); })
-        .catch(() => {});
-    });
-  }, [getToken]);
-
-  const chatMutation = useAiConciergeChat();
-  const scrollRef = useRef<HTMLDivElement>(null);
-
-  const handleSend = useCallback((overrideInput?: string) => {
-    const text = overrideInput ?? input;
-    if (!text.trim() || chatMutation.isPending) return;
-    const newMsgs: AiChatMessage[] = [...messages, { role: "user" as const, content: text }];
-    setMessages(newMsgs);
-    setInput("");
-    setSendFlash(true);
-    setTimeout(() => setSendFlash(false), 500);
-    setZappyMood("thinking");
-
-    chatMutation.mutate(
-      {
-        data: {
-          messages: newMsgs,
-          cart: cart.map(i => ({ catalogItemId: i.id, quantity: i.quantity, name: i.name, price: i.price })),
-        },
-      },
-      {
-        onSuccess: res => {
-          setMessages(prev => [...prev, { role: "assistant" as const, content: res.reply }]);
-          if (res.suggestedItems?.length) setSuggestedItems(res.suggestedItems);
-
-          // Execute cart actions returned by Zappy
-          if (res.cartActions?.length) {
-            const allItems = [...(res.suggestedItems ?? []), ...suggestedItems, ...promotedItems];
-            const feedback: string[] = [];
-            for (const action of res.cartActions) {
-              if (action.action === "add") {
-                const item = allItems.find(i => i.id === action.catalogItemId);
-                if (item) {
-                  addItem({ id: item.id, name: item.name, price: item.price, imageUrl: item.imageUrl ?? null }, action.quantity ?? 1);
-                  feedback.push(`+${item.name}`);
-                }
-              } else if (action.action === "remove") {
-                removeItem(action.catalogItemId);
-                if (action.itemName) feedback.push(`−${action.itemName}`);
-              }
-            }
-            if (feedback.length) {
-              setCartActionFeedback(feedback.join(" · "));
-              setTimeout(() => setCartActionFeedback(null), 3500);
-            }
-          }
-
-          setZappyMood("speaking");
-          setTimeout(() => setZappyMood("idle"), 3500);
-        },
-        onError: () => {
-          setMessages(prev => [...prev, { role: "assistant" as const, content: "Ugh, my connection's being weird 😅 Try again in a sec?" }]);
-          setZappyMood("idle");
-        },
-      }
-    );
-  }, [input, messages, chatMutation, cart, addItem, removeItem, suggestedItems, promotedItems]);
-
-  useEffect(() => {
-    if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-  }, [messages, chatMutation.isPending]);
+      if (!token || cancelled) return;
+      return fetch("/api/concierge/promoted", { headers: { Authorization: `Bearer ${token}` } })
+        .then(response => response.ok ? response.json() : [])
+        .then(data => { if (!cancelled && Array.isArray(data)) setPromotedItems(data as CatalogItem[]); });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [getToken, sessionId, orgId]);
 
   return (
-    <>
-      <div className="relative z-10 mb-3 flex justify-end"><CustomerSupportChat context={{ subject: "general" }} /></div>
+    <div className="relative mx-auto max-w-6xl space-y-4" data-testid="zappy-concierge-page">
       <BackgroundField />
-      <SendFlash show={sendFlash} />
+      <header className="relative flex min-w-0 items-center gap-5 rounded-2xl border border-blue-500/25 bg-card p-4 shadow-sm sm:p-5">
+        <ZappyHero size={72} />
+        <div className="min-w-0 flex-1">
+          <h1 className="text-2xl font-black tracking-tight" data-testid="text-title">Zappy Concierge</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Your order concierge. Ask a question or get help from the customer service team.</p>
+          {orderId != null && <Link href="/ai-concierge" className="mt-2 inline-block text-xs font-semibold text-primary hover:underline">Back to general conversation</Link>}
+        </div>
+      </header>
 
-      {/* Cart action feedback toast */}
-      <AnimatePresence>
-        {cartActionFeedback && (
-          <motion.div
-            className="fixed bottom-24 left-1/2 z-50 -translate-x-1/2 px-5 py-2.5 rounded-2xl text-sm font-bold text-white flex items-center gap-2 pointer-events-none"
-            style={{ background: "linear-gradient(135deg, #3B82F6, #7C3AED)", boxShadow: "0 8px 32px rgba(59,130,246,0.45)" }}
-            initial={{ opacity: 0, y: 16, scale: 0.9 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: 8, scale: 0.95 }}
-          >
-            <ShoppingCart size={14} />
-            Cart updated: {cartActionFeedback}
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <div className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+        <CustomerSupportChat key={orderId ?? "shared"} context={orderId == null ? { subject: "shared" } : { subject: "order", orderId }} />
 
-      <div className="relative h-[calc(100dvh-5rem)] flex flex-col gap-3 max-w-6xl mx-auto" style={{ zIndex: 1 }}>
-
-        {/* ── Header ─────────────────────────────────────────────────────── */}
-        <motion.div
-          className="shrink-0 flex items-center gap-4"
-          initial={{ opacity: 0, y: -14 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ type: "spring", stiffness: 300, damping: 24 }}
-        >
-          <ZappyHero size={72} mood={zappyMood} />
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <h1 className="text-2xl font-black tracking-tight" data-testid="text-title">Zappy</h1>
-              <motion.span
-                className="text-xs font-bold px-2.5 py-0.5 rounded-full"
-                style={{ background: "linear-gradient(135deg, rgba(59,130,246,0.25), rgba(139,92,246,0.2))", border: "1px solid rgba(96,165,250,0.3)", color: "#93C5FD" }}
-                animate={{ opacity: [0.8, 1, 0.8] }}
-                transition={{ duration: 2, repeat: Infinity }}
-              >
-                ⚡ ONLINE
-              </motion.span>
-            </div>
-            <div className="text-sm text-muted-foreground mt-0.5 font-medium">Your order concierge · asks no questions, finds anything</div>
-          </div>
-        </motion.div>
-
-        {/* ── Content grid ───────────────────────────────────────────────── */}
-        <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 overflow-hidden">
-
-          {/* Chat */}
-          <motion.div
-            className="lg:col-span-8 rounded-3xl flex flex-col overflow-hidden"
-            style={{
-              background: "linear-gradient(160deg, hsl(220 38% 10% / 0.97), hsl(225 40% 8% / 0.97))",
-              border: "1px solid rgba(59,130,246,0.18)",
-              boxShadow: "0 0 60px rgba(59,130,246,0.06), 0 20px 60px rgba(0,0,0,0.4)",
-            }}
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ type: "spring", stiffness: 260, damping: 22, delay: 0.06 }}
-          >
-            {/* Messages scroll */}
-            <div className="flex-1 overflow-y-auto px-4 py-5 space-y-4" ref={scrollRef}>
-              <AnimatePresence initial={false}>
-                {messages.map((m, idx) => (
-                  <motion.div
-                    key={idx}
-                    className={`flex gap-3 ${m.role === "user" ? "flex-row-reverse" : ""}`}
-                    initial={{ opacity: 0, scale: 0.85, y: 12 }}
-                    animate={{ opacity: 1, scale: 1, y: 0 }}
-                    transition={{ type: "spring", stiffness: 340, damping: 26 }}
-                    data-testid={`message-${idx}`}
-                  >
-                    <div className="shrink-0 mt-0.5">
-                      {m.role === "assistant" ? (
-                        <ZappyAvatar size={36} mood="idle" />
-                      ) : (
-                        <div className="w-9 h-9 rounded-2xl flex items-center justify-center" style={{ background: "linear-gradient(135deg, #3B82F6, #8B5CF6)" }}>
-                          <div className="w-3 h-3 rounded-full bg-white/70" />
-                        </div>
-                      )}
-                    </div>
-                    <div
-                      className={`max-w-[80%] rounded-3xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap`}
-                      style={m.role === "assistant" ? {
-                        background: "linear-gradient(135deg, hsl(220 40% 16%), hsl(220 38% 13%))",
-                        border: "1px solid rgba(59,130,246,0.18)",
-                        boxShadow: "0 4px 20px rgba(0,0,0,0.25)",
-                      } : {
-                        background: "linear-gradient(135deg, #3B82F6, #7C3AED)",
-                        color: "#fff",
-                        boxShadow: "0 6px 24px rgba(59,130,246,0.35)",
-                      }}
-                    >
-                      {m.content}
-                    </div>
-                  </motion.div>
-                ))}
-              </AnimatePresence>
-
-              {/* Typing indicator */}
-              <AnimatePresence>
-                {chatMutation.isPending && (
-                  <motion.div
-                    className="flex gap-3"
-                    initial={{ opacity: 0, y: 8 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={{ opacity: 0, y: 4 }}
-                  >
-                    <ZappyAvatar size={36} mood="thinking" />
-                    <div
-                      className="rounded-3xl px-5 py-4 flex gap-1.5 items-center"
-                      style={{ background: "linear-gradient(135deg, hsl(220 40% 16%), hsl(220 38% 13%))", border: "1px solid rgba(6,182,212,0.2)" }}
-                    >
-                      {[0, 0.18, 0.36].map((d, i) => (
-                        <motion.div
-                          key={i}
-                          className="w-2 h-2 rounded-full"
-                          style={{ background: "rgba(6,182,212,0.7)" }}
-                          animate={{ y: [0, -7, 0], scale: [1, 1.2, 1] }}
-                          transition={{ duration: 0.65, repeat: Infinity, delay: d }}
-                        />
-                      ))}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-
-            {/* Quick prompts — first message only */}
-            <AnimatePresence>
-              {messages.length <= 1 && !chatMutation.isPending && (
-                <motion.div
-                  className="px-4 pb-3 flex flex-wrap gap-2"
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: 4 }}
-                >
-                  {QUICK_PROMPTS.map((p, i) => (
-                    <motion.button
-                      key={p.q}
-                      onClick={() => handleSend(p.q)}
-                      className="text-xs px-3.5 py-2 rounded-2xl font-semibold border transition-all"
-                      style={{ borderColor: "rgba(96,165,250,0.2)", color: "rgba(148,163,184,0.85)", background: "rgba(59,130,246,0.04)" }}
-                      initial={{ opacity: 0, scale: 0.85 }}
-                      animate={{ opacity: 1, scale: 1 }}
-                      transition={{ delay: 0.1 + i * 0.07, type: "spring", stiffness: 350 }}
-                      whileHover={{ scale: 1.07, borderColor: "rgba(96,165,250,0.55)", background: "rgba(59,130,246,0.1)", color: "#fff" }}
-                      whileTap={{ scale: 0.94 }}
-                    >
-                      {p.label}
-                    </motion.button>
-                  ))}
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            {/* Input */}
-            <div
-              className="shrink-0 p-3.5 border-t"
-              style={{ borderColor: "rgba(59,130,246,0.12)", background: "rgba(10,16,32,0.5)" }}
-            >
-              <form onSubmit={e => { e.preventDefault(); handleSend(); }} className="flex gap-2.5">
-                <Input
-                  value={input}
-                  onChange={e => setInput(e.target.value)}
-                  placeholder="Ask me anything about the menu..."
-                  className="flex-1 rounded-2xl h-12 text-sm bg-white/5 border-border/30 focus:border-primary/60 placeholder:text-muted-foreground/40"
-                  data-testid="input-chat"
-                />
-                <motion.button
-                  type="submit"
-                  disabled={!input.trim() || chatMutation.isPending}
-                  className="h-12 px-5 rounded-2xl font-black text-sm flex items-center gap-2 text-white disabled:opacity-40"
-                  style={{ background: "linear-gradient(135deg, #3B82F6, #7C3AED)", boxShadow: "0 4px 20px rgba(59,130,246,0.3)" }}
-                  whileHover={input.trim() ? { scale: 1.06, boxShadow: "0 6px 28px rgba(59,130,246,0.55)" } : {}}
-                  whileTap={input.trim() ? { scale: 0.93 } : {}}
-                  data-testid="button-send"
-                >
-                  <Send size={14} />
-                  Send
-                </motion.button>
-              </form>
-            </div>
-          </motion.div>
-
-          {/* Right sidebar */}
-          <motion.div
-            className="hidden lg:flex lg:col-span-4 flex-col gap-3"
-            initial={{ opacity: 0, x: 16 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ type: "spring", stiffness: 260, damping: 22, delay: 0.14 }}
-          >
-            {/* Mini cart — shown when cart has items */}
-            <AnimatePresence>
-              {cart.length > 0 && (
-                <motion.div
-                  className="rounded-3xl p-4"
-                  style={{ background: "linear-gradient(160deg, hsl(220 38% 10% / 0.95), hsl(225 40% 8% / 0.95))", border: "1px solid rgba(59,130,246,0.22)" }}
-                  initial={{ opacity: 0, y: -8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -8 }}
-                >
-                  <div className="flex items-center justify-between mb-2">
-                    <div className="text-[10px] font-extrabold uppercase tracking-[0.2em]" style={{ color: "rgba(148,163,184,0.6)" }}>
-                      🛒 Your Cart ({itemCount})
-                    </div>
-                    <div className="text-xs font-black" style={{ color: "#60A5FA" }}>${cartTotal.toFixed(2)}</div>
+        <aside className="min-w-0 space-y-3" aria-label="Order shortcuts">
+          {cart.length > 0 && (
+            <section className="space-y-3 rounded-2xl border border-blue-500/20 bg-card p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-bold">Your Cart ({itemCount})</h2>
+                <span className="text-sm font-bold text-primary">${cartTotal.toFixed(2)}</span>
+              </div>
+              <div className="max-h-32 space-y-2 overflow-y-auto">
+                {cart.map(item => (
+                  <div key={`${item.id}:${item.optionId ?? ""}`} className="flex items-center gap-2 text-sm">
+                    <span className="min-w-0 flex-1 truncate">{item.name}</span>
+                    <span className="shrink-0 text-muted-foreground">×{item.quantity}</span>
+                    <button type="button" onClick={() => removeItem(item.id, item.optionId)} aria-label={`Remove ${item.name}`} className="rounded p-1 text-muted-foreground hover:text-destructive">
+                      <Trash2 size={14} />
+                    </button>
                   </div>
-                  <div className="space-y-1.5 max-h-32 overflow-y-auto mb-3">
-                    {cart.map(item => (
-                      <div key={item.id} className="flex items-center gap-2 text-xs">
-                        <span className="flex-1 font-medium truncate">{item.name}</span>
-                        <span className="text-muted-foreground shrink-0">×{item.quantity}</span>
-                        <button
-                          onClick={() => removeItem(item.id)}
-                          className="text-muted-foreground/40 hover:text-red-400 transition-colors shrink-0"
-                        >
-                          <Trash2 size={10} />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                  <Link
-                    href="/orders/new"
-                    className="flex items-center justify-center gap-2 w-full py-2 rounded-2xl text-xs font-black text-white"
-                    style={{ background: "linear-gradient(135deg, #3B82F6, #7C3AED)", boxShadow: "0 4px 16px rgba(59,130,246,0.3)" }}
-                  >
-                    <ShoppingCart size={12} /> Checkout
-                  </Link>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            {/* Quick actions */}
-            <div
-              className="rounded-3xl p-4"
-              style={{ background: "linear-gradient(160deg, hsl(220 38% 10% / 0.95), hsl(225 40% 8% / 0.95))", border: "1px solid rgba(59,130,246,0.16)" }}
-            >
-              <div className="text-[10px] font-extrabold uppercase tracking-[0.2em] mb-3" style={{ color: "rgba(148,163,184,0.6)" }}>Quick Actions</div>
-              <div className="space-y-2">
-                {ACTIONS.map((a, i) => (
-                  <motion.div key={a.href} initial={{ opacity: 0, x: 10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.2 + i * 0.06 }}>
-                    <Link
-                      href={a.href}
-                      className={`flex items-center gap-3 p-3.5 rounded-2xl border bg-gradient-to-r ${a.color} ${a.border} transition-all group`}
-                    >
-                      <motion.div
-                        className="w-9 h-9 rounded-xl flex items-center justify-center text-blue-400"
-                        style={{ background: "rgba(59,130,246,0.12)", border: "1px solid rgba(96,165,250,0.25)" }}
-                        whileHover={{ rotate: [0, -10, 10, 0], scale: 1.1 }}
-                        transition={{ duration: 0.4 }}
-                      >
-                        {a.icon}
-                      </motion.div>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-xs font-bold">{a.label}</div>
-                        <div className="text-[10px] text-muted-foreground mt-0.5">{a.sub}</div>
-                      </div>
-                      <ChevronRight size={12} className="text-muted-foreground/30 group-hover:text-primary/60 group-hover:translate-x-0.5 transition-all" />
-                    </Link>
-                  </motion.div>
                 ))}
               </div>
-            </div>
+              <Link href="/cart" className="flex items-center justify-center gap-2 rounded-xl bg-primary px-3 py-2 text-sm font-semibold text-primary-foreground">
+                <ShoppingCart size={14} /> Checkout
+              </Link>
+            </section>
+          )}
 
-            {/* Suggested products / Featured shelf */}
-            {(() => {
-              const displayItems = suggestedItems.length > 0 ? suggestedItems : promotedItems;
-              const isAiSuggested = suggestedItems.length > 0;
-              const isEmpty = displayItems.length === 0;
-              return (
-                <div
-                  className="rounded-3xl flex flex-col flex-1 overflow-hidden"
-                  style={{ background: "linear-gradient(160deg, hsl(220 38% 10% / 0.95), hsl(225 40% 8% / 0.95))", border: "1px solid rgba(59,130,246,0.16)" }}
-                >
-                  <div className="px-4 pt-4 pb-2 shrink-0 flex items-center gap-2">
-                    <div className="text-[10px] font-extrabold uppercase tracking-[0.2em]" style={{ color: "rgba(148,163,184,0.6)" }}>
-                      {isAiSuggested ? "Suggested by Zappy" : "⭐ Featured Picks"}
+          <section className="space-y-2 rounded-2xl border border-border/70 bg-card p-4">
+            <h2 className="text-sm font-bold">Quick Actions</h2>
+            {ACTIONS.map(({ icon: Icon, label, sub, href }) => (
+              <Link key={href} href={href} className="flex min-w-0 items-center gap-3 rounded-xl border border-border/60 p-3 transition-colors hover:bg-muted/50">
+                <Icon size={18} className="shrink-0 text-primary" />
+                <span className="min-w-0 flex-1"><span className="block text-sm font-semibold">{label}</span><span className="block text-xs text-muted-foreground">{sub}</span></span>
+                <ChevronRight size={16} className="shrink-0 text-muted-foreground" />
+              </Link>
+            ))}
+          </section>
+
+          <section className="min-w-0 space-y-2 rounded-2xl border border-border/70 bg-card p-4">
+            <h2 className="text-sm font-bold">Featured Picks</h2>
+            {promotedItems.length === 0 ? (
+              <p className="text-xs text-muted-foreground">Browse the catalogue for current products.</p>
+            ) : (
+              <ul className="max-h-64 space-y-2 overflow-y-auto">
+                {promotedItems.map(item => (
+                  <li key={item.id} className="flex min-w-0 items-center gap-3 rounded-xl border border-border/50 p-2">
+                    <div className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted/30">
+                      {item.imageUrl ? <img src={item.imageUrl} alt="" className="h-full w-full object-cover" loading="lazy" /> : <ImageOff size={14} className="text-muted-foreground" />}
                     </div>
-                    {!isAiSuggested && !isEmpty && (
-                      <motion.div
-                        className="text-[8px] font-bold px-1.5 py-0.5 rounded-full"
-                        style={{ background: "rgba(59,130,246,0.15)", border: "1px solid rgba(59,130,246,0.3)", color: "#93C5FD" }}
-                        animate={{ opacity: [0.7, 1, 0.7] }}
-                        transition={{ duration: 2, repeat: Infinity }}
-                      >
-                        PROMO
-                      </motion.div>
-                    )}
-                  </div>
-                  <div className="flex-1 overflow-y-auto px-3 pb-4">
-                    {isEmpty ? (
-                      <div className="flex flex-col items-center justify-center text-center py-10">
-                        <motion.div animate={{ y: [0, -6, 0] }} transition={{ duration: 2, repeat: Infinity, ease: "easeInOut" }}>
-                          <ZappyHero size={52} mood="idle" animated={false} />
-                        </motion.div>
-                        <p className="text-[11px] text-muted-foreground/50 mt-4 leading-relaxed max-w-[140px]">
-                          Ask me what you're looking for and I'll recommend something here
-                        </p>
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        <AnimatePresence>
-                          {displayItems.map((item, i) => (
-                            <motion.div
-                              key={item.id}
-                              initial={{ opacity: 0, scale: 0.9, y: 8 }}
-                              animate={{ opacity: 1, scale: 1, y: 0 }}
-                              transition={{ delay: i * 0.06, type: "spring", stiffness: 340 }}
-                            >
-                                      <div className="flex items-center gap-3 p-2.5 rounded-2xl border border-border/20 hover:border-primary/35 bg-white/3 hover:bg-primary/5 transition-all group">
-                                <div className="w-11 h-11 rounded-xl bg-muted/20 shrink-0 overflow-hidden">
-                                  {item.imageUrl ? (
-                                    <img src={item.imageUrl} alt={item.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform" onError={e => { (e.target as HTMLImageElement).style.display = "none"; }} />
-                                  ) : (
-                                    <div className="w-full h-full flex items-center justify-center"><ImageOff size={12} className="text-muted-foreground/20" /></div>
-                                  )}
-                                </div>
-                                <div className="flex-1 min-w-0">
-                                  <div className="text-[9px] font-semibold text-muted-foreground uppercase tracking-widest">{item.category}</div>
-                                  <div className="text-xs font-bold truncate mt-0.5">{item.name}</div>
-                                  <div className="text-xs font-black mt-0.5" style={{ color: "#60A5FA" }}>${(+item.price).toFixed(2)}</div>
-                                </div>
-                                <motion.button
-                                  onClick={() => addItem({ id: item.id, name: item.name, price: item.price, imageUrl: item.imageUrl ?? null })}
-                                  className="shrink-0 w-8 h-8 rounded-xl flex items-center justify-center text-white"
-                                  style={{ background: "linear-gradient(135deg, rgba(59,130,246,0.7), rgba(139,92,246,0.6))", border: "1px solid rgba(96,165,250,0.4)" }}
-                                  whileHover={{ scale: 1.15 }}
-                                  whileTap={{ scale: 0.88 }}
-                                  title={`Add ${item.name} to cart`}
-                                >
-                                  <Plus size={12} />
-                                </motion.button>
-                              </div>
-                            </motion.div>
-                          ))}
-                        </AnimatePresence>
-                        <Link href="/catalog" className="block text-center text-xs font-bold py-2 mt-1 transition-colors" style={{ color: "rgba(96,165,250,0.7)" }}>
-                          Browse full menu →
-                        </Link>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              );
-            })()}
-          </motion.div>
-        </div>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-xs text-muted-foreground">{item.category}</p>
+                      <p className="truncate text-sm font-semibold">{item.name}</p>
+                      <p className="text-xs font-bold text-primary">${Number(item.price).toFixed(2)}</p>
+                    </div>
+                    <button type="button" onClick={() => addItem({ id: item.id, name: item.name, price: item.price, imageUrl: item.imageUrl ?? null })}
+                      aria-label={`Add ${item.name} to cart`} className="shrink-0 rounded-lg bg-primary p-2 text-primary-foreground">
+                      <Plus size={14} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <Link href="/catalog" className="block text-center text-xs font-semibold text-primary hover:underline">Browse full menu →</Link>
+          </section>
+        </aside>
       </div>
-    </>
+    </div>
   );
 }
