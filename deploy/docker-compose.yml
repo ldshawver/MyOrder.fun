@@ -90,6 +90,10 @@ services:
       ZAPPY_AI_BASE_URL: ${ZAPPY_AI_BASE_URL:-}
       ZAPPY_AI_MODEL: ${ZAPPY_AI_MODEL:-}
       ZAPPY_AI_API_KEY: ${ZAPPY_AI_API_KEY:-}
+      # Optional private-ADI trust bundle. The host source is mounted read-only
+      # at a fixed in-container location and Node loads it only when explicitly
+      # configured, keeping tenant and browser code unaware of gateway trust.
+      NODE_EXTRA_CA_CERTS: ${ZAPPY_AI_CA_CERT_PATH:-}
       TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID}
       TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN}
       TWILIO_PHONE_NUMBER: ${TWILIO_PHONE_NUMBER}
@@ -135,6 +139,7 @@ services:
       # file does not yet exist, docker will create an empty directory in
       # its place — install CUPS first to avoid that footgun.
       - /var/run/cups/cups.sock:/var/run/cups/cups.sock
+      - ${ZAPPY_AI_CA_CERT_HOST_PATH:-/dev/null}:/run/secrets/zappy-ai-ca.crt:ro
     depends_on:
       db:
         condition: service_healthy
