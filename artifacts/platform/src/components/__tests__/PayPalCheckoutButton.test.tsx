@@ -171,6 +171,11 @@ describe("PayPal Wallet checkout", () => {
     expect(host.querySelector('[data-testid="paypal-card-fields"]')).not.toBeNull();
     expect(createCardFieldsComponent).toHaveBeenCalledTimes(3);
     expect(createCardFieldsComponent.mock.calls.map(call => call[0].type)).toEqual(["number", "expiry", "cvv"]);
+    for (const field of ["number", "expiry", "cvv"]) {
+      const container = host.querySelector<HTMLElement>(`[data-testid="paypal-card-${field}"]`);
+      expect(container?.style.height).toBe("48px");
+      expect(container?.style.width).toBe("100%");
+    }
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/payments/paypal/orders/43"))).toBe(false);
     await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="paypal-card-submit"]')?.click(); await new Promise(resolve => setTimeout(resolve, 0)); });
     expect(submit).toHaveBeenCalledWith("CARD-ORDER-43");

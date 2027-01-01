@@ -395,7 +395,10 @@ export function PayPalCheckoutButton({ orderId, createOrder, prepareAttempt, eli
         for (const field of fields) {
           const fieldContainer = document.createElement("div");
           fieldContainer.dataset.testid = field.testId;
-          fieldContainer.className = "min-h-11 rounded-sm border border-border bg-background px-2";
+          // PayPal's hosted field fills its parent and requires definite dimensions.
+          fieldContainer.className = "w-full rounded-sm border border-border bg-background px-2";
+          fieldContainer.style.height = "48px";
+          fieldContainer.style.width = "100%";
           fieldContainer.appendChild(cardSession.createCardFieldsComponent({ type: field.type, placeholder: field.placeholder, style: { input: { fontSize: "16px" } } }));
           cardForm.appendChild(fieldContainer);
         }
