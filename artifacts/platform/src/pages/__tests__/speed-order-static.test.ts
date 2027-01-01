@@ -47,7 +47,7 @@ describe("Speed Order staff screen", () => {
     expect(page).toContain("Leave check open");
   });
 
-  it("hands digital payment to the member's existing order and waits for verified payment", () => {
+  it("hands staff digital payment to a member-owned attempt and waits for verified payment", () => {
     expect(page).toContain('const [paymentMethod, setPaymentMethod] = useState<"cash" | "paypal">');
     expect(page).toContain('selectedPaymentMethod: paymentMethod');
     const handoff = page.indexOf('if (paymentMethod === "paypal")');
@@ -56,7 +56,11 @@ describe("Speed Order staff screen", () => {
     expect(page).toContain('qrcode.toDataURL(digitalOrder.url');
     expect(app).toContain('path="/pay/:id/*?"');
     expect(app).toContain('<SignInPage orderId={id} />');
-    expect(page).toContain('digitalPayment.data?.paymentStatus === "paid"');
+    expect(page).toContain('"/api/checkout/digital/prepare"');
+    expect(page).toContain('/api/speed-order/payment-attempts/');
+    expect(page).toContain('digitalPayment.data?.status === "paid"');
+    expect(app).toContain('path="/pay-attempt/:id/*?"');
+    expect(app).toContain('<SignInPage attemptId={id} />');
     expect(page).toContain('disabled={!selectedMember || !!selectedMember.terms}');
   });
 
