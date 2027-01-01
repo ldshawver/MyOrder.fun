@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { createCipheriv, createHash } from "node:crypto";
+import { createCipheriv, createECDH, createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
@@ -24,12 +24,31 @@ import {
   PRODUCTION_SMOKE_DOCKER_CHECKS,
   PRODUCTION_STEPS,
   PRE_RELEASE_SCHEMA_INVARIANTS,
-  assertForwardMigrationLineage,
   assertApprovedImageMetadata,
   assertReleaseArchiveEntries,
   assertSafePrintAssetArchive,
   assertPreReleaseSchemaInvariantDiagnostics,
   migrationsForRestoredLedger,
+  campaignMigrationSchemaSql,
+  integratedMigrationSchemaSql,
+  customerAlertSchemaSql,customerAlertMigrationPlan,classifyCustomerAlertLineage,assertCustomerAlertRuntimeBoundary,customerAlertRollbackDisposition,
+  integratedMigrationPlan,
+  integratedRollbackDisposition,
+  assertNoMigrationPrivateAdminRelease,noMigrationPrivateRollbackDisposition,assertActivePrivateRuntimeContinuity,
+  assertZappyAiExplicitlyDisabled,
+  APPROVED_ZAPPY_AI_MODE,
+  ZAPPY_PRIVATE_BASE, ZAPPY_PRIVATE_MODEL, ZAPPY_CA_HOST, ZAPPY_CA_CONTAINER,
+  assertZappyPrivateEnvironment, assertZappyPrivateComposeConfig, verifyZappyPrivateGateway, verifyZappyPrivateRuntime, requestZappyModels,ZAPPY_CA_FINGERPRINT,
+  APPROVED_REVIEWED_CHECKOUT_WRITER,
+  releaseRepresentativeCountsSql,
+  assertLegacySmsRollbackBoundary,
+  assertPaymentReleaseNotificationContinuity,
+  assertNoPaymentReleaseMigration,
+  loadDigitalCheckoutDowngradeGuard,
+  verifyDigitalCheckoutDowngradeBeforeRestart,
+  DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256,
+  assertCsrNotificationConfig,
+  verifyCsrSmsProviderReadiness,
   assertProductionConfig,
   assertRelease,
   assertReleaseIdentityManifest,
@@ -45,6 +64,7 @@ import {
   inspectAndExtractPrintAssetArchive,
   loadPreservedSnapshot,
   mayRestoreRollbackApi,
+  waitForIsolatedRecoveryPostgres,
   preReleaseSchemaDiagnosticSql,
   preservePrintAssetTree,
   hasExactPersistentPrintAssetMount,
@@ -245,6 +265,8 @@ const expectedConfig = {
         RECEIPT_PRINT_ENABLED: "false",
         LABEL_PRINT_ENABLED: "false",
         ORDER_NOTIFICATION_WORKER_ENABLED: "0",
+        PUSH_ENABLED: "false",
+        SMS_ENABLED: "false",
         PAYMENT_MODE: "disabled",
         PAYPAL_ENVIRONMENT: "",
         PAYPAL_CLIENT_ID: "",
@@ -854,8 +876,9 @@ test("isolated restore accepts each exact 0077-0081 predecessor, including produ
   assert.deepEqual(migrationsForRestoredLedger(66).map(([migration]) => migration.tag), ["0092_shift_inventory_override_codes"]);
   assert.deepEqual(migrationsForRestoredLedger(67), []);
   assert.deepEqual(migrationsForRestoredLedger(71).map(([migration]) => migration.tag), ["0097_zappy_support_chat"]);
-  assert.deepEqual(migrationsForRestoredLedger(72), []);
-  assert.deepEqual(migrationsForRestoredLedger(77), []);
+  assert.deepEqual(migrationsForRestoredLedger(72).map(([migration]) => migration.tag), ["0098_csr_claim_alerts","0099_zappy_scheduled_campaigns"]);
+  assert.deepEqual(migrationsForRestoredLedger(73).map(([migration]) => migration.tag), ["0099_zappy_scheduled_campaigns"]);
+  assert.deepEqual(migrationsForRestoredLedger(74), []);
   for (const unsupported of [50, 57, 61, 68]) {
     assert.throws(() => migrationsForRestoredLedger(unsupported), /not a recognized release predecessor/);
   }
@@ -1025,18 +1048,6 @@ test("production Compose is pinned to the production database, release images, v
     const missing = structuredClone(configuredOrderLight);
     missing.services.api.environment[name] = "";
     assert.throws(() => assertProductionConfig(missing), /order light/);
-  }
-  const configuredMessaging = structuredClone(expectedConfig);
-  Object.assign(configuredMessaging.services.api.environment, {
-    ORDER_NOTIFICATION_WORKER_ENABLED: "1", PUSH_ENABLED: "true", SMS_ENABLED: "true",
-    VAPID_PUBLIC_KEY: "synthetic-public", VAPID_PRIVATE_KEY: "synthetic-private",
-    TWILIO_ACCOUNT_SID: "synthetic-account", TWILIO_AUTH_TOKEN: "synthetic-token", TWILIO_PHONE_NUMBER: "+15550001111",
-  });
-  assert.equal(assertProductionConfig(configuredMessaging), true);
-  for (const name of ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_PHONE_NUMBER"]) {
-    const missing = structuredClone(configuredMessaging);
-    missing.services.api.environment[name] = "";
-    assert.throws(() => assertProductionConfig(missing), /CSR .* configuration/);
   }
   const unapprovedTuyaHost = structuredClone(configuredOrderLight);
   unapprovedTuyaHost.services.api.environment.TUYA_API_BASE_URL = "https://example.test/";
@@ -1387,6 +1398,105 @@ test("Zappy release accepts only the pinned 0097 continuation", () => {
   assert.throws(() => classify(ledger(APPLIED_PRODUCTION_MIGRATIONS.slice(1), [tag], "71/72")), /71\/72 Zappy predecessor/);
   assert.throws(() => classify(ledger(APPLIED_PRODUCTION_MIGRATIONS, [tag, "0098_unknown"], "71/73")), /71\/72 Zappy predecessor/);
   assert.throws(() => classify(ledger(APPLIED_PRODUCTION_MIGRATIONS, ["0097_other"], "71/72")), /71\/72 Zappy predecessor/);
+});
+
+test("scheduled campaign release only accepts exact ordered 72→74 / 73→74 or fully applied 74", () => {
+  const support="0097_zappy_support_chat", csr="0098_csr_claim_alerts", campaign="0099_zappy_scheduled_campaigns";
+  const base=[...APPLIED_PRODUCTION_MIGRATIONS,support];
+  const ledger=(applied,pending,counts)=>[
+    ...applied.map(tag=>`[migration-ledger] APPLIED ${tag} hash`),
+    ...pending.map(tag=>`[migration-ledger] PENDING ${tag} hash`),
+    `[migration-ledger] recognized lineage preserved: ${counts}`,
+  ].join("\n");
+  const classify=output=>classifyMigrationLineage(output,{zappyCampaignRelease:true});
+  assert.equal(classify(ledger(base,[csr,campaign],"72/74")),"pending");
+  assert.equal(classify(ledger([...base,csr],[campaign],"73/74")),"pending");
+  assert.equal(classify(ledger([...base,csr,campaign],[],"74/74")),"applied");
+  for(const output of [
+    ledger(base,[campaign,csr],"72/74"),ledger(base,[campaign],"72/74"),
+    ledger([...base,campaign],[csr],"73/74"),ledger([...base,csr],[],"73/74"),
+    ledger([...base,campaign],[],"74/74"),ledger(base.slice(1),[csr,campaign],"72/74"),
+    ledger(base,[csr,campaign,"0100_unknown"],"72/75"),
+    ledger(base.slice(0,-1),[support,csr,campaign],"71/74"),
+    ledger(base,[csr,campaign],"72/74")+"\n[migration-ledger] recognized lineage preserved: 74/74",
+  ])assert.throws(()=>classify(output),/reviewed ordered 72\/74/);
+});
+
+test("campaign physical predecessor guard requires exact absent/present schema boundaries",()=>{
+  assert.match(campaignMigrationSchemaSql(72),/recipient_shift_id.*is_nullable|column_name='recipient_shift_id'/);
+  assert.match(campaignMigrationSchemaSql(72),/order_notification_jobs_claim_due_idx'\) IS NULL/);
+  assert.match(campaignMigrationSchemaSql(73),/order_notification_jobs_claim_due_idx/);
+  assert.match(campaignMigrationSchemaSql(73),/zappy_campaigns'\) IS NULL/);
+  assert.match(campaignMigrationSchemaSql(74),/PRIMARY KEY \(tenant_id, campaign_id, user_id, session_hash\)/);
+  assert.match(campaignMigrationSchemaSql(74),/FOREIGN KEY \(tenant_id, user_id\) REFERENCES users/);
+  assert.throws(()=>campaignMigrationSchemaSql(71),/Unknown/);
+  assert.throws(()=>campaignMigrationSchemaSql(75),/Unknown/);
+  assert.doesNotMatch(releaseRepresentativeCountsSql(51),/order_notification_jobs/);
+  assert.match(releaseRepresentativeCountsSql(72),/order_notification_jobs/);
+  assert.doesNotMatch(releaseRepresentativeCountsSql(73),/zappy_campaigns/);
+  assert.match(releaseRepresentativeCountsSql(74),/zappy_campaign_impressions/);
+});
+
+test("rollout preserves active SMS and only restores the unchanged pre-migration notification worker",()=>{
+  const baseline={workerEnabled:"1",smsEnabledTenantCount:1,candidateSmsEnabled:"true",ledgerRows:72,newClaimJobs:0};
+  assert.equal(assertLegacySmsRollbackBoundary(baseline),true);
+  assert.equal(assertLegacySmsRollbackBoundary({...baseline,smsEnabledTenantCount:0,candidateSmsEnabled:"false"}),true);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,candidateSmsEnabled:"false"}),/disable active tenant SMS/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,ledgerRows:73}),/Old notification worker must not restart/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,ledgerRows:74}),/Old notification worker must not restart/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,newClaimJobs:1}),/Old notification worker must not restart/);
+  assert.equal(assertLegacySmsRollbackBoundary({...baseline,ledgerRows:73,willRun:false}),true);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,workerEnabled:undefined}),/Cannot verify/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,smsEnabledTenantCount:-1}),/Cannot verify/);
+  assert.throws(()=>assertLegacySmsRollbackBoundary({...baseline,ledgerRows:71}),/Cannot verify/);
+});
+
+const syntheticSmsConfig = {
+  SMS_ENABLED:"true",PUSH_ENABLED:"false",ORDER_NOTIFICATION_WORKER_ENABLED:"1",
+  TWILIO_ACCOUNT_SID:"AC"+"a".repeat(32), TWILIO_AUTH_TOKEN:"b".repeat(32), TWILIO_PHONE_NUMBER:"+15550001111",
+};
+
+test("CSR SMS enablement requires exact flags, active worker and well-formed provider configuration",()=>{
+  assert.equal(assertCsrNotificationConfig(syntheticSmsConfig),true);
+  for(const name of ["TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_PHONE_NUMBER","ORDER_NOTIFICATION_WORKER_ENABLED"]){
+    assert.throws(()=>assertCsrNotificationConfig({...syntheticSmsConfig,[name]:""}),/configuration is incomplete/);
+  }
+  assert.throws(()=>assertCsrNotificationConfig({...syntheticSmsConfig,PUSH_ENABLED:"true"}),/VAPID configuration/);
+  const keys=createECDH("prime256v1");
+  keys.generateKeys();
+  const enabled={...syntheticSmsConfig,PUSH_ENABLED:"true",VAPID_PUBLIC_KEY:keys.getPublicKey().toString("base64url"),
+    VAPID_PRIVATE_KEY:Buffer.from(keys.getPrivateKey().toString("hex").padStart(64,"0"),"hex").toString("base64url"),VAPID_SUBJECT:"mailto:support@myorder.fun"};
+  assert.equal(assertCsrNotificationConfig(enabled,{requireActivation:true}),true);
+  assert.throws(()=>assertCsrNotificationConfig(syntheticSmsConfig,{requireActivation:true}),/requires active CSR/);
+  for(const flag of ["SMS_ENABLED","PUSH_ENABLED"]) assert.throws(()=>assertCsrNotificationConfig({...enabled,[flag]:"false"},{requireActivation:true}),/requires active CSR/);
+  for(const invalid of [{VAPID_PRIVATE_KEY:"wrong-key"},{VAPID_SUBJECT:"https://example.com"},{VAPID_PUBLIC_KEY:"bad"}])
+    assert.throws(()=>assertCsrNotificationConfig({...enabled,...invalid}),/VAPID configuration/);
+  for(const flag of ["PUSH_ENABLED","SMS_ENABLED"]){
+    const missing=structuredClone(expectedConfig);delete missing.services.api.environment[flag];
+    assert.throws(()=>assertProductionConfig(missing),/CSR push and SMS flags must be explicit/);
+  }
+});
+
+test("CSR provider readiness uses read-only authenticated exact sender verification and fails closed",async()=>{
+  const calls=[];
+  const account=syntheticSmsConfig.TWILIO_ACCOUNT_SID;
+  const sender={account_sid:account,phone_number:syntheticSmsConfig.TWILIO_PHONE_NUMBER,capabilities:{sms:true}};
+  function fetchFor(overrides={}) {
+    return async(url, options)=>{
+      calls.push({url,options});
+      return new Response(JSON.stringify(url.includes("IncomingPhoneNumbers")
+        ? {incoming_phone_numbers:[{...sender,...overrides.sender}]}
+        : {sid:account,status:"active",type:"Full",...overrides.account}),{status:200});
+    };
+  }
+  assert.equal(await verifyCsrSmsProviderReadiness(syntheticSmsConfig,fetchFor()),true);
+  assert.equal(calls.length,2);
+  assert.ok(calls.every(({url,options})=>url.startsWith("https://api.twilio.com/") && options.method==="GET" && options.redirect==="error"));
+  assert.equal(await verifyCsrSmsProviderReadiness({...syntheticSmsConfig,SMS_ENABLED:"false"},()=>assert.fail("disabled provider called")),false);
+  for(const overrides of [{account:{status:"suspended"}},{account:{type:"Trial"}},{sender:{capabilities:{sms:false}}},{sender:{phone_number:"+15550009999"}}]){
+    await assert.rejects(verifyCsrSmsProviderReadiness(syntheticSmsConfig,fetchFor(overrides)),/provider account\/sender readiness was not verified/);
+  }
+  await assert.rejects(verifyCsrSmsProviderReadiness(syntheticSmsConfig,async()=>{throw Error("secret response")}),/provider account\/sender readiness was not verified/);
 });
 
 test("approved image gate keeps manifest, repository, config and metadata identities separate", () => {
@@ -1805,20 +1915,19 @@ test("application startup does not trigger Woo synchronization or Uber dispatch"
 
 
 test("post-migration resume accepts only exact approved runtime identities", () => {
-  const controller = readFileSync(
-    new URL("./production-release.mjs", import.meta.url),
-    "utf8",
-  );
-  assert.match(controller, /apiIsBaseline/);
-  assert.match(controller, /apiIsApproved/);
-  assert.match(controller, /platformIsBaseline/);
-  assert.match(controller, /platformIsApproved/);
-  assert.match(controller, /current\?\.image === approvedImageReference\(service\)/);
-  assert.match(
-    controller,
-    /runtimeAlreadyAdvanced && migrationState !== "applied"/,
-  );
-  assert.match(controller, /exact 77-row migration lineage is applied/);
+  assert.equal(assertCustomerAlertRuntimeBoundary({rows:77,state:"applied"},true,false),true);
+  assert.equal(assertCustomerAlertRuntimeBoundary({rows:77,state:"applied"},false,true),true);
+  for(const [boundary,baseline,approved] of [
+    [{rows:76,state:"pending"},false,true],
+    [{rows:76,state:"pending"},true,false],
+    [{rows:77,state:"applied"},false,false],
+    [{rows:77,state:"applied"},true,true],
+    [{rows:75,state:"pending"},true,false],
+  ]) assert.throws(()=>assertCustomerAlertRuntimeBoundary(boundary,baseline,approved),/no migration permitted/);
+  const controller=readFileSync(new URL("./production-release.mjs",import.meta.url),"utf8");
+  assert.match(controller,/current\?\.image===approvedImageReference\("api"\)/);
+  assert.match(controller,/platform\?\.image!==PRODUCTION_BASELINE.platformReference/);
+  assert.match(controller,/unresolved processing jobs/);
 });
 
 
@@ -1841,14 +1950,274 @@ test("production public catalogue smoke counts one product per Woo product, matc
   assert.match(PUBLIC_CATALOG_ELIGIBLE_PRODUCTS_SQL, /is_available=true AND published/);
 });
 
-test("forward release requires all 77 applied migrations in journal order", () => {
-  const journal = JSON.parse(readFileSync(new URL("../lib/db/drizzle/meta/_journal.json", import.meta.url), "utf8"));
-  const tags = journal.entries.map(entry => entry.tag);
-  const applied = tags.map(tag => `[migration-ledger] APPLIED ${tag} sha256=${"a".repeat(64)}`);
-  const summary = "[migration-ledger] recognized lineage preserved: 77/77";
-  const verify = (rows) => assertForwardMigrationLineage([...rows, summary].join("\n"), tags);
-  assert.equal(verify(applied), "applied");
-  assert.throws(() => verify(applied.slice(1)), /77\/77/);
-  assert.throws(() => verify([...applied.slice(1), applied[0]]), /77\/77/);
-  assert.throws(() => verify([...applied, "[migration-ledger] PENDING 0103_unreviewed"]), /77\/77/);
+
+test("isolated database restore waits for final TCP SQL readiness, never temporary socket",()=>{
+  const calls=[];
+  let waits=0;
+  assert.equal(waitForIsolatedRecoveryPostgres("recovery-test",{
+    attempts:3,
+    sleep:()=>{waits++},
+    spawn:(command,args,options)=>{
+      calls.push({command,args,options});
+      return calls.length < 3 ? {status:1,stdout:""} : {status:0,stdout:"1\n"};
+    },
+  }),true);
+  assert.equal(waits,2);
+  assert.equal(calls.length,3);
+  for(const {command,args,options} of calls){
+    assert.equal(command,"docker");
+    assert.deepEqual(args.slice(0,7),["exec","recovery-test","psql","-h","127.0.0.1","-U","postgres"]);
+    assert.equal(args.at(-1),"SELECT 1");
+    assert.equal(options.timeout,5000);
+  }
+  assert.throws(()=>waitForIsolatedRecoveryPostgres("recovery-test",{
+    attempts:2,sleep:()=>{},spawn:()=>({status:0,stdout:"temporary-server"})
+  }),/final TCP listener did not become ready/);
+});
+
+
+test("reviewed checkout payment release permits only complete no-migration lineage",()=>{
+  assert.equal(assertNoPaymentReleaseMigration("applied"),true);
+  for (const unexpected of ["pending","unknown",undefined])
+    assert.throws(()=>assertNoPaymentReleaseMigration(unexpected),/exact 74-row ledger; no migrations permitted/);
+});
+
+test("payment rollback and forward runtime preserve exact active CSR channels and Tuya identity",()=>{
+  const keys=createECDH("prime256v1");keys.generateKeys();
+  const env={...syntheticSmsConfig, PUSH_ENABLED:"true",
+    VAPID_PUBLIC_KEY:keys.getPublicKey().toString("base64url"),
+    VAPID_PRIVATE_KEY:Buffer.from(keys.getPrivateKey().toString("hex").padStart(64,"0"),"hex").toString("base64url"),
+    VAPID_SUBJECT:"mailto:support@myorder.fun", TUYA_TENANT_ID:"10", TUYA_CLIENT_ID:"test",TUYA_CLIENT_SECRET:"test",
+    TUYA_API_BASE_URL:"https://openapi.tuyaus.com/",TUYA_DEVICE_ID:"synthetic-device"};
+  assert.equal(assertPaymentReleaseNotificationContinuity(env,structuredClone(env)),true);
+  assert.throws(()=>assertPaymentReleaseNotificationContinuity({...env,SMS_ENABLED:"false"},env),/requires active CSR/);
+  assert.throws(()=>assertPaymentReleaseNotificationContinuity(env,{...env,TUYA_DEVICE_ID:"other"}),/notification configuration differs/);
+  assert.throws(()=>assertPaymentReleaseNotificationContinuity(env,{...env,TWILIO_AUTH_TOKEN:"c".repeat(32)}),/notification configuration differs/);
+});
+
+test("downgrade guard checks exact source and refuses missing/tampered/symlink scripts",()=>{
+  const root=path.resolve(".");
+  const source=loadDigitalCheckoutDowngradeGuard(root);
+  assert.equal(createHash("sha256").update(source).digest("hex"),DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256);
+  const temp=mkdtempSync(path.join(tmpdir(),"reviewed-downgrade-"));
+  try {
+    mkdirSync(path.join(temp,"scripts/release"),{recursive:true});
+    const filename=path.join(temp,"scripts/release/assert-digital-checkout-downgrade-safe.sql");
+    assert.throws(()=>loadDigitalCheckoutDowngradeGuard(temp));
+    writeFileSync(filename,"SELECT 1;");
+    assert.throws(()=>loadDigitalCheckoutDowngradeGuard(temp),/checksum mismatch/);
+    rmSync(filename);symlinkSync(path.join(root,"scripts/release/assert-digital-checkout-downgrade-safe.sql"),filename);
+    assert.throws(()=>loadDigitalCheckoutDowngradeGuard(temp),/symlink/);
+  } finally {rmSync(temp,{recursive:true,force:true});}
+});
+
+test("downgrade executes only after writer quiescence, exact SQL, and fails closed without raw rows",()=>{
+  const compose={args:["compose","--project-name","deploy"],releaseRoot:path.resolve("."),
+    config:{services:{db:{environment:{POSTGRES_USER:"alavont_user"}}}}};
+  const baseline=new Map();
+  const calls=[];
+  const verifyInventory=actual=>{assert.equal(actual,compose);calls.push("inventory");return baseline;};
+  const verifyStopped=(actual,inventory)=>{assert.equal(actual,compose);assert.equal(inventory,baseline);calls.push("stopped");};
+  const spawn=(command,args,options)=>{
+    assert.equal(command,"docker");
+    assert.deepEqual(args,["compose","--project-name","deploy","exec","-T","db","psql","-X","-v","ON_ERROR_STOP=1","-U","alavont_user","-d","alavont","-f","-"]);
+    assert.equal(createHash("sha256").update(options.input).digest("hex"),DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256);
+    assert.equal(options.timeout,30000);calls.push("guard");return {status:0};
+  };
+  assert.equal(verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory,verifyStopped,spawn}),true);
+  assert.deepEqual(calls,["inventory","stopped","guard"]);
+  assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory:()=>new Map([["unknown",{}]]),verifyStopped:()=>assert.fail("changed inventory"),spawn:()=>assert.fail("changed inventory")}),/inventory changed/);
+  assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{
+    verifyInventory,verifyStopped:()=>{throw Error("client connections remain")},spawn:()=>assert.fail("SQL before writer stop")
+  }),/client connections remain/);
+  assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory,verifyStopped,spawn:()=>({status:1,stderr:"DIGITAL_CHECKOUT_DOWNGRADE_BLOCKED: 2 unresolved reviewed attempts; 1 unresolved credit holds; PRIVATE-ROW"})}),error=>error.message.includes("unresolved reviewed attempts or credit holds")&&!error.message.includes("PRIVATE-ROW"));
+  assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory,verifyStopped,spawn:()=>({status:1,stderr:"PRIVATE-ROW"})}),error=>error.message.includes("could not be verified")&&!error.message.includes("PRIVATE-ROW"));
+  assert.throws(()=>verifyDigitalCheckoutDowngradeBeforeRestart(compose,baseline,{verifyInventory,verifyStopped,spawn:()=>({status:null,error:Error("timeout")})}),/could not be verified/);
+});
+
+
+test("integrated release validates exact 74/76, 75/76, 76/76 and both new migration hashes",()=>{
+  const support="0097_zappy_support_chat",csr="0098_csr_claim_alerts",campaign="0099_zappy_scheduled_campaigns";
+  const [handoff,knowledge]=integratedMigrationPlan(74).map(([migration])=>migration);
+  const suffix=[...APPLIED_PRODUCTION_MIGRATIONS,support,csr,campaign];
+  const base=[...Array.from({length:74-suffix.length},(_,i)=>`predecessor_${i}`),...suffix];
+  const format=(applied,pending,counts)=>[
+    ...applied.map(tag=>`[migration-ledger] APPLIED ${tag.tag??tag} sha256=${tag.sha256??"fixture"}`),
+    ...pending.map(tag=>`[migration-ledger] PENDING ${tag.tag} sha256=${tag.sha256}`),
+    `[migration-ledger] recognized lineage preserved: ${counts}`,
+  ].join("\n");
+  const classify=output=>classifyMigrationLineage(output,{integratedRelease:true});
+  assert.equal(classify(format(base,[handoff,knowledge],"74/76")),"pending");
+  assert.equal(classify(format([...base,handoff],[knowledge],"75/76")),"pending");
+  assert.equal(classify(format([...base,handoff,knowledge],[],"76/76")),"applied");
+  assert.deepEqual(integratedMigrationPlan(75).map(([migration])=>migration.tag),[knowledge.tag]);
+  assert.deepEqual(integratedMigrationPlan(76),[]);
+  assert.throws(()=>integratedMigrationPlan(73),/Unknown integrated/);
+  for(const invalid of [
+    format(base,[knowledge,handoff],"74/76"),format(base,[knowledge],"74/76"),
+    format([...base,knowledge],[handoff],"75/76"),format([...base,handoff],[],"75/76"),
+    format(base,[{...handoff,sha256:"wrong"},knowledge],"74/76"),
+    format([...base,{...handoff,sha256:"wrong"},knowledge],[],"76/76"),
+    format(base.slice(1),[handoff,knowledge],"74/76"),
+    format([...base,"unknown"],[handoff,knowledge],"74/76"),
+    format(base,[handoff,knowledge],"74/76")+"\n[migration-ledger] recognized lineage preserved: 76/76",
+    format(base,[handoff,knowledge],"74/75")
+  ]) assert.throws(()=>classify(invalid),/reviewed exact 74\/76/);
+});
+
+test("integrated physical guards require ordered escalation and knowledge boundaries",()=>{
+  assert.match(integratedMigrationSchemaSql(74),/support_escalation_jobs'\) IS NULL/);
+  assert.match(integratedMigrationSchemaSql(75),/support_escalation_jobs_once/);
+  assert.match(integratedMigrationSchemaSql(75),/zappy_knowledge_revisions'\) IS NULL/);
+  assert.match(integratedMigrationSchemaSql(76),/PRIMARY KEY \(tenant_id, entry_id, version\)/);
+  assert.throws(()=>integratedMigrationSchemaSql(73),/Unknown integrated/);
+  assert.throws(()=>integratedMigrationSchemaSql(77),/Unknown integrated/);
+  assert.match(releaseRepresentativeCountsSql(74),/customer_credit_ledger/);
+  assert.doesNotMatch(releaseRepresentativeCountsSql(74),/support_escalation_jobs/);
+  assert.match(releaseRepresentativeCountsSql(75),/support_escalation_jobs/);
+  assert.doesNotMatch(releaseRepresentativeCountsSql(75),/zappy_knowledge_revisions/);
+  assert.match(releaseRepresentativeCountsSql(76),/zappy_knowledge_revisions/);
+});
+
+test("integrated failure recovery only restarts exact original compatible writer",()=>{
+  const base={apiStopAttempted:true,migrationStarted:false,replacementStarted:false,priorIsBaseline:true,priorIsApproved:false,migrationBoundaryRows:74};
+  assert.equal(integratedRollbackDisposition(base),"restore-original-baseline");
+  for(const changes of [{migrationStarted:true},{replacementStarted:true},{migrationBoundaryRows:75},{migrationBoundaryRows:76},{priorIsBaseline:false},{priorIsApproved:true}])
+    assert.equal(integratedRollbackDisposition({...base,...changes}),"forward-only");
+  const approved={...base,priorIsBaseline:false,priorIsApproved:true,migrationBoundaryRows:76};
+  assert.equal(integratedRollbackDisposition(approved),"restore-exact-approved");
+  assert.equal(integratedRollbackDisposition({...approved,migrationBoundaryRows:75}),"forward-only");
+  assert.equal(integratedRollbackDisposition({...approved,replacementStarted:true}),"forward-only");
+});
+
+
+test("FAQ-only release explicit immutable disabled mode forbids accidental private AI and TLS bypass",()=>{
+  assert.equal(APPROVED_ZAPPY_AI_MODE,"private");
+  assert.equal(assertZappyAiExplicitlyDisabled({OPENAI_API_KEY:"synthetic-unrelated-key"}),true);
+  for(const field of ["ZAPPY_AI_BASE_URL","ZAPPY_AI_MODEL","ZAPPY_AI_API_KEY"])
+    assert.throws(()=>assertZappyAiExplicitlyDisabled({[field]:"present"}),/Original runtime must remain Zappy AI disabled/);
+  assert.throws(()=>assertZappyAiExplicitlyDisabled({NODE_TLS_REJECT_UNAUTHORIZED:"0"}),/insecure TLS/);
+});
+
+test("reviewed checkout release enables the legacy-writer downgrade guard", () => {
+  assert.equal(APPROVED_REVIEWED_CHECKOUT_WRITER, true);
+});
+
+
+const privateZappyConfig=()=>({services:{api:{
+  environment:{ZAPPY_AI_BASE_URL:ZAPPY_PRIVATE_BASE,ZAPPY_AI_MODEL:ZAPPY_PRIVATE_MODEL,ZAPPY_AI_API_KEY:"synthetic-token-value-only",NODE_EXTRA_CA_CERTS:ZAPPY_CA_CONTAINER},
+  volumes:[{type:"bind",source:ZAPPY_CA_HOST,target:ZAPPY_CA_CONTAINER,read_only:true,bind:{create_host_path:false}}]
+}}});
+
+test("private Zappy mode requires exact gateway/model/token/read-only cert mount and forbids TLS bypass",()=>{
+  const config=privateZappyConfig();
+  assert.equal(assertZappyPrivateComposeConfig(config),true);
+  const env=config.services.api.environment;
+  for(const update of [{ZAPPY_AI_BASE_URL:"https://api.openai.com/v1"},{ZAPPY_AI_BASE_URL:"http://100.106.162.47:9443/v1"},
+      {ZAPPY_AI_MODEL:"other-model"},{ZAPPY_AI_API_KEY:""},{NODE_EXTRA_CA_CERTS:"/wrong/cert"},{NODE_TLS_REJECT_UNAUTHORIZED:"0"}])
+    assert.throws(()=>assertZappyPrivateEnvironment({...env,...update}),/private Zappy configuration/);
+  for(const update of [{read_only:false},{source:"/wrong/cert"},{bind:{create_host_path:true}}]){
+    const changed=privateZappyConfig();Object.assign(changed.services.api.volumes[0],update);
+    assert.throws(()=>assertZappyPrivateComposeConfig(changed),/CA bind/);
+  }
+});
+
+test("private gateway readiness refuses anonymous access, missing model, bad TLS and exposes no credentials",async()=>{
+  const config=privateZappyConfig(); const invocations=[];
+  const readCa=()=>Buffer.from("synthetic certificate");
+  const successful=async(ca,key)=>{invocations.push(key===undefined?"anonymous":"authenticated"); return key===undefined?{status:401}:{status:200,body:{data:[{id:ZAPPY_PRIVATE_MODEL}]}}};
+  assert.equal(await verifyZappyPrivateGateway(config,{readCa,probe:successful}),true);
+  assert.deepEqual(invocations,["anonymous","authenticated"]);
+  for(const probe of [async()=>({status:200}),async(ca,key)=>key===undefined?{status:401}:{status:200,body:{data:[]}},async()=>{throw Error("PRIVATE-TOKEN");}])
+    await assert.rejects(verifyZappyPrivateGateway(config,{readCa,probe}),err=>err.message.includes("readiness was not verified")&&!err.message.includes("PRIVATE-TOKEN"));
+});
+
+test("exact candidate container checks its own private TLS/auth/model without printing token or requests",()=>{
+  const compose={args:["compose","--project-name","deploy"]};
+  assert.equal(verifyZappyPrivateRuntime(compose,{spawn:(command,args,options)=>{
+    assert.equal(command,"docker");assert.deepEqual(args.slice(0,8),["compose","--project-name","deploy","exec","-T","api","node","-e"]);
+    assert.match(args[8],/ZAPPY_AI_API_KEY/);assert.match(args[8],/\/models/);assert.doesNotMatch(args[8],/chat\/completions/);
+    assert.equal(options.timeout,15000);return {status:0};
+  }}),true);
+  assert.throws(()=>verifyZappyPrivateRuntime(compose,{spawn:()=>({status:1,stderr:"PRIVATE-TOKEN"})}),err=>err.message.includes("not verified")&&!err.message.includes("PRIVATE-TOKEN"));
+});
+
+
+test("private CA pin probes require a fresh TLS handshake for both anonymous and authenticated requests",async()=>{
+  const calls=[];
+  const ca=Buffer.from("synthetic cert");
+  function request(url,opts,callback){
+    calls.push({url,opts});
+    const req=new EventEmitter();req.setTimeout=()=>{};req.destroy=()=>{};
+    req.end=()=>{
+      const res=new EventEmitter();res.statusCode=opts.headers.Authorization?200:401;
+      res.socket={authorized:true,getPeerCertificate:()=>({fingerprint256:ZAPPY_CA_FINGERPRINT})};
+      res.destroy=()=>{};callback(res);
+      res.emit("data",Buffer.from(JSON.stringify({data:[{id:ZAPPY_PRIVATE_MODEL}]})));
+      res.emit("end");
+    };return req;
+  }
+  assert.equal((await requestZappyModels(ca,undefined,request)).status,401);
+  assert.equal((await requestZappyModels(ca,"synthetic-token-value-only",request)).status,200);
+  for(const {url,opts} of calls){
+    assert.equal(url,ZAPPY_PRIVATE_BASE+"/models");assert.equal(opts.agent,false);
+    assert.equal(opts.rejectUnauthorized,true);assert.equal(opts.ca,ca);
+  }
+});
+
+
+test("admin private release only allows complete existing migration 76 without new migration",()=>{
+  assert.equal(assertNoMigrationPrivateAdminRelease({rows:76,state:"applied"}),true);
+  for(const boundary of [{rows:74,state:"pending"},{rows:75,state:"pending"},{rows:76,state:"pending"},{rows:77,state:"applied"},undefined])
+    assert.throws(()=>assertNoMigrationPrivateAdminRelease(boundary),/already-applied 76-row lineage; no migrations permitted/);
+  const base={apiStopAttempted:true,migrationStarted:false,replacementStarted:false,migrationBoundaryRows:76,priorIsBaseline:true,priorIsApproved:false};
+  assert.equal(noMigrationPrivateRollbackDisposition(base),"restore-original-baseline");
+  assert.equal(noMigrationPrivateRollbackDisposition({...base,priorIsBaseline:false,priorIsApproved:true}),"restore-exact-approved");
+  for(const update of [{migrationBoundaryRows:74},{migrationBoundaryRows:75},{migrationStarted:true},{replacementStarted:true},{priorIsBaseline:false}])
+    assert.equal(noMigrationPrivateRollbackDisposition({...base,...update}),"forward-only");
+});
+
+test("admin cleanup preserves active private AI identity, CA mount and both CSR channels",()=>{
+  const keys=createECDH("prime256v1");keys.generateKeys();
+  const env={...privateZappyConfig().services.api.environment,...syntheticSmsConfig,PUSH_ENABLED:"true",
+    VAPID_PUBLIC_KEY:keys.getPublicKey().toString("base64url"),
+    VAPID_PRIVATE_KEY:Buffer.from(keys.getPrivateKey().toString("hex").padStart(64,"0"),"hex").toString("base64url"),
+    VAPID_SUBJECT:"mailto:support@myorder.fun"};
+  const mounts=[{Type:"bind",Source:ZAPPY_CA_HOST,Destination:ZAPPY_CA_CONTAINER,RW:false}];
+  assert.equal(assertActivePrivateRuntimeContinuity(env,{...env},mounts),true);
+  assert.throws(()=>assertActivePrivateRuntimeContinuity(env,{...env,ZAPPY_AI_API_KEY:"different-synthetic-token"},mounts),/configuration changed/);
+  assert.throws(()=>assertActivePrivateRuntimeContinuity(env,env,[{...mounts[0],RW:true}]),/CA mount mismatch/);
+  assert.throws(()=>assertActivePrivateRuntimeContinuity(env,{...env,SMS_ENABLED:"false"},mounts),/requires active CSR/);
+});
+
+test("customer alerts validate exact 76/77 or 77/77 without omitted or wrong migration hashes",()=>{
+  const [handoff,knowledge]=integratedMigrationPlan(74).map(([m])=>m);
+  const [alert]=customerAlertMigrationPlan(76).map(([m])=>m);
+  const suffix=[...APPLIED_PRODUCTION_MIGRATIONS,"0097_zappy_support_chat","0098_csr_claim_alerts","0099_zappy_scheduled_campaigns",handoff,knowledge];
+  const base=[...Array.from({length:76-suffix.length},(_,i)=>"predecessor_"+i),...suffix];
+  const format=(applied,pending,counts)=>[...applied.map(x=>"[migration-ledger] APPLIED "+(x.tag??x)+" sha256="+(x.sha256??"fixture")),
+    ...pending.map(x=>"[migration-ledger] PENDING "+x.tag+" sha256="+x.sha256),
+    "[migration-ledger] recognized lineage preserved: "+counts].join("\n");
+  assert.deepEqual(classifyCustomerAlertLineage(format(base,[alert],"76/77")),{rows:76,state:"pending"});
+  assert.deepEqual(classifyCustomerAlertLineage(format([...base,alert],[],"77/77")),{rows:77,state:"applied"});
+  assert.deepEqual(customerAlertMigrationPlan(77),[]);
+  assert.throws(()=>customerAlertMigrationPlan(75),/Unknown customer alert/);
+  for(const invalid of [
+    format(base,[],"76/77"),format(base,[{...alert,sha256:"wrong"}],"76/77"),
+    format([...base,{...alert,sha256:"wrong"}],[],"77/77"),format(base,[alert],"76/76"),
+    format(base.slice(1),[alert],"76/77"),format([...base,alert],[alert],"77/77"),
+    format(base,[alert],"76/77")+"\n[migration-ledger] recognized lineage preserved: 77/77",
+  ]) assert.throws(()=>classifyCustomerAlertLineage(invalid),/exact 76\/77 or 77\/77/);
+});
+test("payment hotfix permits exact same-schema rollback only before replacement",()=>{
+  const baseline={apiStopAttempted:true,migrationStarted:false,replacementStarted:false,migrationBoundaryRows:77,priorIsBaseline:true,priorIsApproved:false};
+  assert.equal(customerAlertRollbackDisposition(baseline),"restore-original-baseline");
+  assert.equal(customerAlertRollbackDisposition({...baseline,priorIsBaseline:false,priorIsApproved:true}),"restore-exact-approved");
+  for(const change of [{migrationStarted:true},{replacementStarted:true},{migrationBoundaryRows:76},{priorIsBaseline:false},{priorIsApproved:true},{apiStopAttempted:false}])
+    assert.equal(customerAlertRollbackDisposition({...baseline,...change}),"forward-only");
+  assert.match(customerAlertSchemaSql(76),/customer_order_alert_jobs'\) IS NULL/);
+  assert.match(customerAlertSchemaSql(77),/encode\(sha256/);
+  assert.match(customerAlertSchemaSql(77),/tgenabled='O'/);
+  assert.match(releaseRepresentativeCountsSql(76),/count\(\*\) FROM notifications/);
+  assert.match(releaseRepresentativeCountsSql(77),/count\(\*\) FROM customer_order_alert_jobs/);
 });
