@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { createDecipheriv, createHash, scryptSync } from "node:crypto";
+import { createDecipheriv, createECDH, createHash, scryptSync, X509Certificate } from "node:crypto";
 import {
   createReadStream,
   existsSync,
@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import { fileURLToPath } from "node:url";
 
 export const FROZEN_RELEASE = Object.freeze({
@@ -29,38 +30,39 @@ export const FROZEN_RELEASE = Object.freeze({
   tree: "62b17c618a039694e9208f32b0c5ec61f733d644",
 });
 export const APPROVED_RELEASE = Object.freeze({
-  sha: "e1a5d538fe30241470bec4e2f3b6cf79233a7f07",
-  tree: "c2e1a1ac145676a04a022c88d4ccd4fe0e9b01d7",
+  sha: "14619576780935b30a4383927212eaefb53ecbac",
+  tree: "d6a4a48eb01c7442d2c16fdb84493567368cf82d",
   // Production's containerd-backed Docker image store reports the immutable
   // manifest digest as image.Id. Keep registry manifests and their referenced
   // image-config digests separate so neither identity can stand in for the other.
   manifests: Object.freeze({
-    api: "sha256:06cab9dadc9b0dda9ccf6da24d3aba30a6e08ceecb5650d48f53f5f60f063f6f",
-    platform: "sha256:4d49e96243fcef0a7511a652571836ae3e5fcfbfb825571756ca610ec75179ff",
-    migrate: "sha256:f35fb348aabbeb49633c92c00d9fe7e07b923f6d272ea2dbb6197dc581478e3b",
+    api: "sha256:27e6dae1e454f84cd29443dce0e82f5570500ff83bf0e34e268b511d9aeca4f8",
+    platform: "sha256:0bfa15f22a2331d3e24b38e2f56fb0899d74ec464d309dfab134e3681adfde7f",
+    migrate: "sha256:436b3b5964b83764cf6c42599768c8693d8f858f83ca6d8e1059060a5d9a01be",
   }),
   configs: Object.freeze({
-    api: "sha256:882dca02dede2958d5436e0b302480571b23653a4666e238c42ca59b83b0916e",
-    platform: "sha256:3bdbf1027b0bc68b34b9df796ed372dd70007dc98bb537611ed8b5fa275dce38",
-    migrate: "sha256:32bc27eae92e0705ceccfd11e25f05f025925bf72b694d557b212677204c960e",
+    api: "sha256:1b4d5d0003d56545e249b1b29d5e99edb3df738dd4052cef19da866b3da17bfa",
+    platform: "sha256:77a3dd389c7c5275c3c63836e62ba64420378e628d70373b24b07f7c82ba91a7",
+    migrate: "sha256:0f4844ff017bcd36a7e786eeb4a97c2f59ced63aef3ea887fb64e8778d426c67",
   }),
   revisions: Object.freeze({
-    api: "e1a5d538fe30241470bec4e2f3b6cf79233a7f07",
-    platform: "e1a5d538fe30241470bec4e2f3b6cf79233a7f07",
-    migrate: "e1a5d538fe30241470bec4e2f3b6cf79233a7f07",
+    api: "14619576780935b30a4383927212eaefb53ecbac",
+    platform: "14619576780935b30a4383927212eaefb53ecbac",
+    migrate: "14619576780935b30a4383927212eaefb53ecbac",
   }),
   references: Object.freeze({
-    api: "ghcr.io/ldshawver/myorder-api@sha256:06cab9dadc9b0dda9ccf6da24d3aba30a6e08ceecb5650d48f53f5f60f063f6f",
-    platform: "ghcr.io/ldshawver/myorder-platform@sha256:4d49e96243fcef0a7511a652571836ae3e5fcfbfb825571756ca610ec75179ff",
-    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:f35fb348aabbeb49633c92c00d9fe7e07b923f6d272ea2dbb6197dc581478e3b",
+    api: "ghcr.io/ldshawver/myorder-api@sha256:27e6dae1e454f84cd29443dce0e82f5570500ff83bf0e34e268b511d9aeca4f8",
+    platform: "ghcr.io/ldshawver/myorder-platform@sha256:0bfa15f22a2331d3e24b38e2f56fb0899d74ec464d309dfab134e3681adfde7f",
+    migrate: "ghcr.io/ldshawver/myorder-migrate@sha256:436b3b5964b83764cf6c42599768c8693d8f858f83ca6d8e1059060a5d9a01be",
   }),
 });
+export const APPROVED_REVIEWED_CHECKOUT_WRITER=true;
 const APPROVED_PREDECESSOR = Object.freeze({
-  // Last successful guarded production deployment (run 52142554591).
+  // Live predecessor verified by production identity run 53116177512.
   // Preflight rechecks the actual runtime. This rollback target is application-only.
-  sha: "ad3d340fa06d713e7479bcb6a6aa05d09dde5819",
-  api: "sha256:a8a899ceb4e108f11648432ff0d1f5960138f47e7226d77dd1d441b52ccde179",
-  platform: "sha256:d5e35244c97f34f9ce1bc31081dfbc17f2eaf334faca2f249596c9daf583d694",
+  sha: "780476d673b3e71005c277ce82c202d7c9add90b",
+  api: "sha256:282153eec3ff91adf8d4f75a9fff27524ef052b634d69be8a9c8a398be621294",
+  platform: "sha256:d7c91ab1a1676533794611683f2058eeaa2b25d5f85dcb094cf60eb592573fae",
 });
 export const PRODUCTION_BASELINE = Object.freeze({
   // Verified from the live Compose containers before preparing this release.
@@ -147,6 +149,211 @@ const ZAPPY_SUPPORT_MIGRATION = Object.freeze({
   tag: "0097_zappy_support_chat",
   sha256: "afa033fd3f606a7d863e2f18a45e658ec5b34549bab5b293eb61775b96a762a2",
 });
+const CSR_CLAIM_ALERT_MIGRATION = Object.freeze({
+  tag: "0098_csr_claim_alerts",
+  sha256: "f7dd4173290f350f469cd7d5427ce07f291caf1aa2043f3aabfb5bc8a15079ac",
+});
+const ZAPPY_CAMPAIGN_MIGRATION = Object.freeze({
+  tag: "0099_zappy_scheduled_campaigns",
+  sha256: "12c776d528dedcb846dc6a00f0e81d67a8d84bbe96173cc5401e4c782f2cc826",
+});
+const ZAPPY_ADI_HANDOFF_MIGRATION = Object.freeze({
+  tag: "0100_zappy_adi_csr_handoff", timestamp:"1799474400000",
+  sha256:"00504ff9faa8d0ae9b3aa69be8291d6e3cffa208bd648383f8508faccc955ad6",
+});
+const ZAPPY_KNOWLEDGE_MIGRATION = Object.freeze({
+  tag: "0101_zappy_tenant_knowledge", timestamp:"1799478000000",
+  sha256:"94d797f03ac7b40b8be74ef8bcbd1e5bb65b74f54899feabeebfd4da272fe1f5",
+});
+const CUSTOMER_ALERT_MIGRATION = Object.freeze({
+  tag:"0102_customer_order_credit_alerts",timestamp:"1799481600000",
+  sha256:"20eb922c0efc2250f8003a6ffdc10ce87d4d8dc2b58470e69911a43256fcd03a",
+});
+const customerAlertFunctions = [
+  ["enqueue_customer_placed_alert()", "13615cb4607ba9c4a0e8e15fdabee60fe81c2c769223551909b0f5ef99c7783b","plpgsql","v","trigger"],
+  ["customer_order_is_pickup_ready(orders)","410f00ebdf465e864d45b3a6396ee269728d6fde193c3610d769bb814fb49a9f","sql","s","boolean"],
+  ["preserve_customer_ready_timestamp()","e4feac78e682d5ebcaf8b9146a34eb57fa60815560b186f82650b0fcce28504a","plpgsql","v","trigger"],
+  ["enqueue_customer_ready_alert()","4de0e5f4fb44661fd6800d256f6246977e48259bd5adb851a5683cdef71d179e","plpgsql","v","trigger"],
+  ["notify_customer_credit_addition()","3e33005b9fc7a6b40a3c79e77f8ee18cf9bcd577e8357b1d16988eae1fb68d74","plpgsql","v","trigger"],
+];
+const customerAlertTriggers = [
+  ["customer_order_placed_alert","order_notification_events","enqueue_customer_placed_alert()",5],
+  ["customer_order_preserve_ready","orders","preserve_customer_ready_timestamp()",19],
+  ["customer_order_ready_alert","orders","enqueue_customer_ready_alert()",17],
+  ["customer_credit_added_alert","customer_credit_ledger","notify_customer_credit_addition()",5],
+];
+const customerAlertAbsentSql = [
+  "to_regclass('public.customer_order_alert_jobs') IS NULL",
+  "to_regclass('public.customer_order_alert_jobs_id_seq') IS NULL",
+  "to_regclass('public.customer_order_alert_due_idx') IS NULL",
+  ...customerAlertFunctions.map(([signature])=>`to_regprocedure('public.${signature}') IS NULL`),
+  ...customerAlertTriggers.map(([name])=>`NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='${name}' AND NOT tgisinternal)`),
+].join(" AND ");
+const customerAlertPresentSql = `
+  to_regclass('public.customer_order_alert_jobs') IS NOT NULL
+  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='customer_order_alert_jobs')=14
+  AND NOT EXISTS (SELECT 1 FROM (VALUES
+    ('id','int8','NO'),('tenant_id','int4','NO'),('order_id','int4','NO'),('customer_id','int4','NO'),
+    ('kind','text','NO'),('ready_at','timestamptz','YES'),('due_at','timestamptz','NO'),('expires_at','timestamptz','NO'),
+    ('state','text','NO'),('attempts','int4','NO'),('lease_until','timestamptz','YES'),('failure_class','text','YES'),
+    ('completed_at','timestamptz','YES'),('created_at','timestamptz','NO')
+  ) e(column_name,udt_name,is_nullable) WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c
+    WHERE c.table_schema='public' AND c.table_name='customer_order_alert_jobs' AND c.column_name=e.column_name
+      AND c.udt_name=e.udt_name AND c.is_nullable=e.is_nullable))
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.customer_order_alert_jobs') AND convalidated)=8
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.customer_order_alert_jobs') AND convalidated
+    AND pg_get_constraintdef(oid,true) IN (
+      'PRIMARY KEY (id)','UNIQUE (tenant_id, order_id, kind)',
+      'FOREIGN KEY (tenant_id, order_id) REFERENCES orders(tenant_id, id) ON DELETE CASCADE',
+      'FOREIGN KEY (tenant_id, customer_id) REFERENCES users(tenant_id, id) ON DELETE CASCADE',
+      $$CHECK (kind = ANY (ARRAY['placed'::text, 'ready'::text, 'pickup_reminder'::text, 'pickup_sms'::text]))$$,
+      $$CHECK (state = ANY (ARRAY['queued'::text, 'processing'::text, 'succeeded'::text, 'skipped'::text, 'failed'::text, 'uncertain'::text]))$$,
+      $$CHECK (attempts >= 0 AND attempts <= 20)$$,
+      $$CHECK (kind = 'placed'::text OR ready_at IS NOT NULL)$$
+    ))=8
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.customer_order_alert_due_idx')
+    AND indrelid=to_regclass('public.customer_order_alert_jobs') AND indisvalid AND indisready
+    AND pg_get_indexdef(indexrelid) LIKE '%USING btree (due_at, id)%'
+    AND pg_get_expr(indpred,indrelid)=$$(state = ANY (ARRAY['queued'::text, 'processing'::text]))$$)
+  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='customer_order_alert_jobs'
+    AND ((column_name='id' AND column_default LIKE 'nextval(%customer_order_alert_jobs_id_seq%') OR
+      (column_name='state' AND column_default=$$'queued'::text$$) OR (column_name='attempts' AND column_default='0') OR
+      (column_name='created_at' AND column_default='now()')))=4
+  AND ${customerAlertFunctions.map(([signature,digest,lang,volatility,ret])=>`EXISTS (SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
+    WHERE p.oid=to_regprocedure('public.${signature}') AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')='${digest}'
+    AND l.lanname='${lang}' AND p.provolatile='${volatility}' AND NOT p.prosecdef AND p.proconfig IS NULL AND p.prorettype='${ret}'::regtype)`).join(" AND ")}
+  AND ${customerAlertTriggers.map(([name,table,fn,type])=>`EXISTS (SELECT 1 FROM pg_trigger WHERE tgname='${name}' AND tgrelid=to_regclass('public.${table}')
+    AND tgfoid=to_regprocedure('public.${fn}') AND tgtype=${type} AND tgenabled='O' AND NOT tgisinternal AND tgqual IS NULL AND tgnargs=0
+    ${table==="orders"?"AND (SELECT array_agg(attname::text ORDER BY attname) FROM pg_attribute WHERE attrelid=tgrelid AND attnum=ANY(tgattr))=ARRAY['fulfillment_status','ready_at','status']":"AND cardinality(tgattr)=0"})`).join(" AND ")}
+`;
+const integratedSupportBoundary = `
+  EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+    AND table_name='support_threads' AND column_name='state' AND udt_name='text'
+    AND is_nullable='NO' AND column_default=$$'assistant'::text$$)
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.support_threads')
+    AND conname='support_threads_state_valid' AND contype='c' AND convalidated
+    AND pg_get_constraintdef(oid,true)=$$CHECK (state = ANY (ARRAY['assistant'::text, 'queued'::text, 'claimed'::text, 'closed'::text]))$$)
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.support_threads_active_context')
+    AND indisunique AND indisvalid AND indisready AND pg_get_expr(indpred,indrelid)='(state <> ''closed''::text)')
+`;
+const supportHandoffSchemaSql = `
+  EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+    AND table_name='support_threads' AND column_name='escalation_reason' AND udt_name='text' AND is_nullable='YES')
+  AND to_regclass('public.support_escalation_jobs') IS NOT NULL
+  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='support_escalation_jobs')=13
+  AND NOT EXISTS (SELECT 1 FROM (VALUES
+    ('id','uuid','NO'),('tenant_id','int4','NO'),('thread_id','uuid','NO'),('escalation_id','uuid','NO'),
+    ('recipient_user_id','int4','NO'),('recipient_shift_id','int4','NO'),('channel','text','NO'),
+    ('state','text','NO'),('next_attempt_at','timestamptz','NO'),('attempts','int4','NO'),
+    ('provider_reference','text','YES'),('created_at','timestamptz','NO'),('updated_at','timestamptz','NO')
+  ) e(column_name,udt_name,is_nullable) WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c
+    WHERE c.table_schema='public' AND c.table_name='support_escalation_jobs' AND c.column_name=e.column_name
+      AND c.udt_name=e.udt_name AND c.is_nullable=e.is_nullable))
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.support_escalation_jobs') AND contype='p' AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (id)')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.support_escalation_jobs') AND conname='support_escalation_jobs_once'
+    AND contype='u' AND convalidated AND pg_get_constraintdef(oid)='UNIQUE (thread_id, escalation_id, recipient_user_id, recipient_shift_id, channel)')
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.support_escalation_jobs') AND contype='f' AND convalidated
+    AND pg_get_constraintdef(oid) IN ('FOREIGN KEY (tenant_id) REFERENCES tenants(id)','FOREIGN KEY (thread_id) REFERENCES support_threads(id) ON DELETE CASCADE','FOREIGN KEY (recipient_user_id) REFERENCES users(id)'))=3
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.support_escalation_jobs')
+    AND contype='c' AND convalidated AND conname IN ('support_escalation_jobs_channel_check','support_escalation_jobs_state_check','support_escalation_jobs_shift_positive')
+    AND pg_get_constraintdef(oid,true) IN (
+      $$CHECK (channel = ANY (ARRAY['push'::text, 'sms'::text]))$$,
+      $$CHECK (state = ANY (ARRAY['queued'::text, 'processing'::text, 'succeeded'::text, 'skipped'::text, 'cancelled'::text, 'uncertain'::text, 'failed'::text]))$$,
+      $$CHECK (recipient_shift_id > 0)$$
+    ))=3
+  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='support_escalation_jobs' AND
+    ((column_name='state' AND column_default=$$'queued'::text$$) OR (column_name='attempts' AND column_default='0') OR (column_name='id' AND column_default='gen_random_uuid()')))=3
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.support_escalation_jobs') AND conname='support_escalation_jobs_shift_positive' AND pg_get_constraintdef(oid)='CHECK ((recipient_shift_id > 0))')
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.support_escalation_jobs_due') AND indrelid=to_regclass('public.support_escalation_jobs') AND indisvalid AND indisready
+    AND pg_get_indexdef(indexrelid) LIKE '%USING btree (state, next_attempt_at)')
+`;
+const zappyKnowledgeSchemaSql = `
+  to_regclass('public.zappy_knowledge_revisions') IS NOT NULL
+  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='zappy_knowledge_revisions')=11
+  AND NOT EXISTS (SELECT 1 FROM (VALUES
+    ('tenant_id','int4','NO'),('entry_id','uuid','NO'),('version','int4','NO'),('status','text','NO'),
+    ('category','text','NO'),('question','text','NO'),('aliases','_text','NO'),('answer','text','NO'),
+    ('actor_id','int4','NO'),('origin','text','NO'),('created_at','timestamptz','NO')
+  ) e(column_name,udt_name,is_nullable) WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns c
+    WHERE c.table_schema='public' AND c.table_name='zappy_knowledge_revisions' AND c.column_name=e.column_name AND c.udt_name=e.udt_name AND c.is_nullable=e.is_nullable))
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_knowledge_revisions') AND contype='p' AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (tenant_id, entry_id, version)')
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_knowledge_revisions') AND contype='f' AND convalidated
+    AND pg_get_constraintdef(oid) IN ('FOREIGN KEY (tenant_id) REFERENCES tenants(id)','FOREIGN KEY (actor_id) REFERENCES users(id)'))=2
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_knowledge_revisions')
+    AND contype='c' AND convalidated AND conname IN ('zappy_knowledge_revisions_version_check','zappy_knowledge_revisions_status_check','zappy_knowledge_revisions_category_check','zappy_knowledge_revisions_question_check','zappy_knowledge_revisions_aliases_check','zappy_knowledge_revisions_answer_check','zappy_knowledge_revisions_origin_check')
+    AND pg_get_constraintdef(oid,true) IN (
+      $$CHECK (version > 0)$$,$$CHECK (status = ANY (ARRAY['draft'::text, 'published'::text, 'disabled'::text]))$$,
+      $$CHECK (category = ANY (ARRAY['membership'::text, 'checkout'::text, 'pickup_delivery'::text, 'order_status'::text, 'credit'::text, 'general'::text]))$$,
+      $$CHECK (length(question) >= 5 AND length(question) <= 240)$$,$$CHECK (cardinality(aliases) <= 6)$$,
+      $$CHECK (length(answer) >= 5 AND length(answer) <= 1200)$$,$$CHECK (origin = ANY (ARRAY['admin'::text, 'csr'::text]))$$
+    ))=7
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.zappy_knowledge_latest_idx') AND indrelid=to_regclass('public.zappy_knowledge_revisions') AND indisvalid AND indisready AND pg_get_indexdef(indexrelid) LIKE '%USING btree (tenant_id, entry_id, version DESC)')
+`;
+const csrClaimSchemaSql = `
+  EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+    AND table_name='order_notification_jobs' AND column_name='recipient_shift_id'
+    AND udt_name='int4' AND is_nullable='YES')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+    AND conname='order_notification_jobs_recipient_shift_fk' AND contype='f' AND convalidated
+    AND confrelid=to_regclass('public.lab_tech_shifts')
+    AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (tenant_id, recipient_shift_id) REFERENCES lab_tech_shifts(tenant_id, id)%')
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+    AND conname IN ('order_notification_jobs_csr_recipient_check','order_notification_jobs_claim_state_check')
+    AND contype='c' AND convalidated)=2
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+    AND conname='order_notification_jobs_notification_type_check' AND contype='c' AND convalidated
+    AND pg_get_constraintdef(oid) LIKE '%csr_claim_push%' AND pg_get_constraintdef(oid) LIKE '%csr_claim_sms%')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+    AND conname='order_notification_jobs_state_check' AND contype='c' AND convalidated
+    AND pg_get_constraintdef(oid) LIKE '%claim_queued%' AND pg_get_constraintdef(oid) LIKE '%claim_processing%')
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.order_notification_jobs_claim_due_idx')
+    AND indrelid=to_regclass('public.order_notification_jobs') AND indisvalid AND indisready
+    AND pg_get_expr(indpred,indrelid) LIKE '%claim_queued%' AND pg_get_expr(indpred,indrelid) LIKE '%claim_processing%')
+`;
+const zappyCampaignSchemaSql = `
+  to_regclass('public.zappy_campaigns') IS NOT NULL AND to_regclass('public.zappy_campaign_recipients') IS NOT NULL
+  AND to_regclass('public.zappy_campaign_impressions') IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM (VALUES
+    ('zappy_campaigns','id','uuid','NO'),('zappy_campaigns','tenant_id','int4','NO'),
+    ('zappy_campaigns','kind','text','NO'),('zappy_campaigns','steps','jsonb','NO'),
+    ('zappy_campaigns','starts_at','timestamptz','NO'),('zappy_campaigns','ends_at','timestamptz','YES'),
+    ('zappy_campaigns','repeat_count','int4','YES'),('zappy_campaigns','cancelled_at','timestamptz','YES'),
+    ('zappy_campaigns','created_at','timestamptz','NO'),('zappy_campaigns','created_by_user_id','int4','NO'),
+    ('zappy_campaign_recipients','tenant_id','int4','NO'),('zappy_campaign_recipients','campaign_id','uuid','NO'),
+    ('zappy_campaign_recipients','user_id','int4','NO'),('zappy_campaign_recipients','show_count','int4','NO'),
+    ('zappy_campaign_recipients','acknowledged_at','timestamptz','YES'),
+    ('zappy_campaign_impressions','tenant_id','int4','NO'),('zappy_campaign_impressions','campaign_id','uuid','NO'),
+    ('zappy_campaign_impressions','user_id','int4','NO'),('zappy_campaign_impressions','session_hash','text','NO'),
+    ('zappy_campaign_impressions','presented_at','timestamptz','NO')
+  ) expected(table_name,column_name,udt_name,is_nullable) WHERE NOT EXISTS (
+    SELECT 1 FROM information_schema.columns c WHERE c.table_schema='public' AND c.table_name=expected.table_name
+      AND c.column_name=expected.column_name AND c.udt_name=expected.udt_name AND c.is_nullable=expected.is_nullable))
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaigns')
+    AND contype='p' AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (id)')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaigns')
+    AND contype='u' AND convalidated AND pg_get_constraintdef(oid)='UNIQUE (tenant_id, id)')
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaigns') AND contype='c' AND convalidated)=5
+  AND (SELECT count(*) FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaigns') AND contype='f' AND convalidated)=2
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_recipients')
+    AND contype='p' AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (tenant_id, campaign_id, user_id)')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_recipients')
+    AND contype='f' AND convalidated AND confrelid=to_regclass('public.zappy_campaigns') AND confdeltype='c'
+    AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (tenant_id, campaign_id) REFERENCES zappy_campaigns(tenant_id, id)%')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_recipients')
+    AND contype='f' AND convalidated AND confrelid=to_regclass('public.users') AND confdeltype='c'
+    AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (tenant_id, user_id) REFERENCES users(tenant_id, id)%')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_recipients') AND contype='c' AND convalidated
+    AND pg_get_constraintdef(oid) LIKE '%show_count >= 0%')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_impressions')
+    AND contype='p' AND convalidated AND pg_get_constraintdef(oid)='PRIMARY KEY (tenant_id, campaign_id, user_id, session_hash)')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_impressions')
+    AND contype='f' AND convalidated AND confrelid=to_regclass('public.zappy_campaign_recipients') AND confdeltype='c'
+    AND pg_get_constraintdef(oid) LIKE 'FOREIGN KEY (tenant_id, campaign_id, user_id) REFERENCES zappy_campaign_recipients(tenant_id, campaign_id, user_id)%')
+  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.zappy_campaign_impressions') AND contype='c' AND convalidated
+    AND pg_get_constraintdef(oid) LIKE '%session_hash%' AND pg_get_constraintdef(oid) LIKE '%[0-9a-f]{64}%')
+  AND EXISTS (SELECT 1 FROM pg_index WHERE indexrelid=to_regclass('public.zappy_campaigns_window_idx')
+    AND indrelid=to_regclass('public.zappy_campaigns') AND indisvalid AND indisready)
+`;
 const zappySupportSchemaSql = `
   to_regclass('public.support_threads') IS NOT NULL
   AND to_regclass('public.support_messages') IS NOT NULL
@@ -208,7 +415,13 @@ const PRODUCTION_PREDECESSOR_LEDGER_ROWS = 66;
 const PRODUCTION_TARGET_LEDGER_ROWS = 67;
 const PRODUCTION_CURRENT_LEDGER_ROWS = 71;
 const PRODUCTION_ZAPPY_LEDGER_ROWS = 72;
-const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, 65, PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS, PRODUCTION_ZAPPY_LEDGER_ROWS];
+const PRODUCTION_CSR_ALERT_LEDGER_ROWS = 73;
+const PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS = 74;
+const ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS = Object.freeze([PRODUCTION_ZAPPY_LEDGER_ROWS, PRODUCTION_CSR_ALERT_LEDGER_ROWS, PRODUCTION_ZAPPY_CAMPAIGN_LEDGER_ROWS]);
+const INTEGRATED_RELEASE_LEDGER_ROWS = Object.freeze([74,75,76]);
+const PRODUCTION_INTEGRATED_LEDGER_ROWS = 77;
+const CUSTOMER_ALERT_RELEASE_ROWS = Object.freeze([76,77]);
+const VERIFIED_RESTORE_LEDGER_ROWS = [51, 52, 53, 54, 55, 56, 58, 62, 63, 64, 65, PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS, ...ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS,75,76,77];
 const fulfillmentSchemaSql = [
   "checkout_quotes", "order_fulfillment_groups", "carrier_quotes", "cj_order_fulfillments", "cj_fulfillment_events",
 ].map(table => `to_regclass('public.${table}') IS NOT NULL`).join(" AND ");
@@ -325,6 +538,77 @@ export const PRODUCTION_SMOKE_DOCKER_CHECKS = Object.freeze({
 export const EXPECTED_PRODUCTION_MIGRATIONS = Object.freeze([...FORWARD_MIGRATIONS, STOREFRONT_CLOSURE_MIGRATION, HOLIDAY_DECORATIONS_MIGRATION, STAFF_SESSIONS_MIGRATION, CUSTOMER_DEBT_MIGRATION, SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION].map(migration => migration.tag));
 export const APPLIED_PRODUCTION_MIGRATIONS = Object.freeze([...EXPECTED_PRODUCTION_MIGRATIONS, ...POST_0092_MIGRATIONS.map(migration => migration.tag)]);
 const ZAPPY_PRODUCTION_MIGRATIONS = Object.freeze([...APPLIED_PRODUCTION_MIGRATIONS, ZAPPY_SUPPORT_MIGRATION.tag]);
+const CSR_ALERT_PRODUCTION_MIGRATIONS = Object.freeze([...ZAPPY_PRODUCTION_MIGRATIONS, CSR_CLAIM_ALERT_MIGRATION.tag]);
+const ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS = Object.freeze([...CSR_ALERT_PRODUCTION_MIGRATIONS, ZAPPY_CAMPAIGN_MIGRATION.tag]);
+const INTEGRATED_PRODUCTION_MIGRATIONS = Object.freeze([...ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS,ZAPPY_ADI_HANDOFF_MIGRATION.tag,ZAPPY_KNOWLEDGE_MIGRATION.tag]);
+
+export function customerAlertSchemaSql(rows) {
+  if (!CUSTOMER_ALERT_RELEASE_ROWS.includes(rows)) throw new Error("Unknown customer alert migration predecessor");
+  return `(${integratedMigrationSchemaSql(76)}) AND (${rows===76?customerAlertAbsentSql:customerAlertPresentSql})`;
+}
+export function customerAlertMigrationPlan(rows) {
+  if (!CUSTOMER_ALERT_RELEASE_ROWS.includes(rows)) throw new Error("Unknown customer alert migration predecessor");
+  return rows===76?[[CUSTOMER_ALERT_MIGRATION,CUSTOMER_ALERT_MIGRATION.tag+".sql"]]:[];
+}
+export function classifyCustomerAlertLineage(output) {
+  const summary=[...output.matchAll(/^\[migration-ledger\] recognized lineage preserved: (76|77)\/77\s*$/gm)];
+  const applied=[...output.matchAll(/^\[migration-ledger\] APPLIED ([^ ]+) /gm)].map(x=>x[1]);
+  const pending=[...output.matchAll(/^\[migration-ledger\] PENDING ([^ ]+) /gm)].map(x=>x[1]);
+  if(summary.length!==1) throw new Error("Customer alert migration must be exact 76/77 or 77/77");
+  const rows=Number(summary[0][1]), plan=customerAlertMigrationPlan(rows).map(([m])=>m.tag);
+  const expected=rows===76?INTEGRATED_PRODUCTION_MIGRATIONS:[...INTEGRATED_PRODUCTION_MIGRATIONS,CUSTOMER_ALERT_MIGRATION.tag];
+  const hashes=[ZAPPY_ADI_HANDOFF_MIGRATION,ZAPPY_KNOWLEDGE_MIGRATION,CUSTOMER_ALERT_MIGRATION].every(m=>{
+    const status=plan.includes(m.tag)?"PENDING":"APPLIED";
+    const lines=output.split("\n").filter(x=>x.startsWith(`[migration-ledger] APPLIED ${m.tag} `)||x.startsWith(`[migration-ledger] PENDING ${m.tag} `));
+    return lines.length===1&&lines[0].trim()===`[migration-ledger] ${status} ${m.tag} sha256=${m.sha256}`;
+  });
+  if(applied.length!==rows||new Set(applied).size!==rows||!expected.every(x=>applied.includes(x))||JSON.stringify(pending)!==JSON.stringify(plan)||!hashes)
+    throw new Error("Customer alert migration must be exact 76/77 or 77/77");
+  return {rows,state:rows===76?"pending":"applied"};
+}
+export function assertCustomerAlertRuntimeBoundary(boundary, baseline, approved) {
+  if (boundary.rows===77&&boundary.state==="applied"&&Boolean(baseline)!==Boolean(approved)) return true;
+  throw new Error("Payment regression release requires exact already-applied schema77 and exact runtime identity; no migration permitted");
+}
+export function customerAlertRollbackDisposition({apiStopAttempted,migrationStarted,replacementStarted,migrationBoundaryRows,priorIsBaseline,priorIsApproved}) {
+  if (!mayRestoreRollbackApi({apiStopAttempted,migrationStarted,replacementStarted}) || migrationBoundaryRows!==77 || Boolean(priorIsBaseline)===Boolean(priorIsApproved)) return "forward-only";
+  return priorIsBaseline?"restore-original-baseline":"restore-exact-approved";
+}
+export function integratedMigrationSchemaSql(ledgerRows) {
+  if (!INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows)) throw new Error("Unknown integrated migration predecessor");
+  const handoffAbsent = `NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='support_threads' AND column_name='escalation_reason')
+    AND to_regclass('public.support_escalation_jobs') IS NULL AND to_regclass('public.support_escalation_jobs_due') IS NULL`;
+  const knowledgeAbsent = `to_regclass('public.zappy_knowledge_revisions') IS NULL AND to_regclass('public.zappy_knowledge_latest_idx') IS NULL`;
+  return `(${campaignMigrationSchemaSql(74)}) AND (${integratedSupportBoundary}) AND (${ledgerRows===74?handoffAbsent:supportHandoffSchemaSql}) AND (${ledgerRows===76?zappyKnowledgeSchemaSql:knowledgeAbsent})`;
+}
+
+export function integratedMigrationPlan(ledgerRows) {
+  if (!INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows)) throw new Error("Unknown integrated migration predecessor");
+  return [ ...(ledgerRows===74 ? [[ZAPPY_ADI_HANDOFF_MIGRATION,ZAPPY_ADI_HANDOFF_MIGRATION.tag+".sql"]] : []),
+    ...(ledgerRows<76 ? [[ZAPPY_KNOWLEDGE_MIGRATION,ZAPPY_KNOWLEDGE_MIGRATION.tag+".sql"]] : []) ];
+}
+
+
+/** Exact 72/73/74 physical boundary; no ledger-only, partially applied, or
+ * unreviewed schema state may qualify. Safe to query read-only on predecessor. */
+export function campaignMigrationSchemaSql(ledgerRows) {
+  if (!ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledgerRows))
+    throw new Error("Unknown Zappy campaign migration predecessor");
+  const csrAbsent = `NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public'
+    AND table_name='order_notification_jobs' AND column_name='recipient_shift_id')
+    AND to_regclass('public.order_notification_jobs_claim_due_idx') IS NULL
+    AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+      AND conname IN ('order_notification_jobs_recipient_shift_fk','order_notification_jobs_csr_recipient_check','order_notification_jobs_claim_state_check'))
+    AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+      AND conname='order_notification_jobs_notification_type_check' AND contype='c' AND convalidated
+      AND pg_get_constraintdef(oid) LIKE '%staff_sms%' AND pg_get_constraintdef(oid) NOT LIKE '%csr_claim_%')
+    AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('public.order_notification_jobs')
+      AND conname='order_notification_jobs_state_check' AND contype='c' AND convalidated
+      AND pg_get_constraintdef(oid) LIKE '%queued%' AND pg_get_constraintdef(oid) NOT LIKE '%claim_%')`;
+  const campaignAbsent = `to_regclass('public.zappy_campaigns') IS NULL
+    AND to_regclass('public.zappy_campaign_recipients') IS NULL AND to_regclass('public.zappy_campaign_impressions') IS NULL`;
+  return `(${zappySupportSchemaSql}) AND (${ledgerRows===72?csrAbsent:csrClaimSchemaSql}) AND (${ledgerRows===74?zappyCampaignSchemaSql:campaignAbsent})`;
+}
 
 const preReleaseSchemaInvariants = (ledgerRows) => Object.freeze([
   Object.freeze({ id: "migration_ledger_rows", expected: String(ledgerRows), allowed: /^\d+$/ }),
@@ -396,7 +680,8 @@ export function assertPreReleaseSchemaInvariantDiagnostics(rows, ledgerRows = 56
   return true;
 }
 
-export function migrationsForRestoredLedger(ledgerRows) {
+export function migrationsForRestoredLedger(ledgerRows, { integratedRelease = false } = {}) {
+  if (integratedRelease) return integratedMigrationPlan(ledgerRows);
   if (!VERIFIED_RESTORE_LEDGER_ROWS.includes(ledgerRows))
     throw new Error("Isolated restore migration ledger length is not a recognized release predecessor");
   return [
@@ -416,6 +701,8 @@ export function migrationsForRestoredLedger(ledgerRows) {
     ...(ledgerRows <= 65 ? [[CUSTOMER_DEBT_MIGRATION, `${CUSTOMER_DEBT_MIGRATION.tag}.sql`]] : []),
     ...(ledgerRows <= 66 ? [[SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION, `${SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION.tag}.sql`]] : []),
     ...(ledgerRows === PRODUCTION_CURRENT_LEDGER_ROWS ? [[ZAPPY_SUPPORT_MIGRATION, `${ZAPPY_SUPPORT_MIGRATION.tag}.sql`]] : []),
+    ...(ledgerRows === PRODUCTION_ZAPPY_LEDGER_ROWS ? [[CSR_CLAIM_ALERT_MIGRATION,`${CSR_CLAIM_ALERT_MIGRATION.tag}.sql`]] : []),
+    ...([PRODUCTION_ZAPPY_LEDGER_ROWS,PRODUCTION_CSR_ALERT_LEDGER_ROWS].includes(ledgerRows) ? [[ZAPPY_CAMPAIGN_MIGRATION,`${ZAPPY_CAMPAIGN_MIGRATION.tag}.sql`]] : []),
   ];
 }
 
@@ -636,32 +923,22 @@ export function assertProductionConfig(config, expected) {
     api.LABEL_PRINT_ENABLED !== "false"
   )
     throw new Error("Production printing must remain disabled for this release");
+  assertCsrNotificationConfig(api);
   if (!["0", "1"].includes(api.ORDER_NOTIFICATION_WORKER_ENABLED))
     throw new Error("Production order notification worker setting is invalid");
   if (api.ORDER_NOTIFICATION_WORKER_ENABLED === "1") {
-    const lightKeys = ["TUYA_TENANT_ID", "TUYA_CLIENT_ID", "TUYA_CLIENT_SECRET", "TUYA_API_BASE_URL", "TUYA_DEVICE_ID"];
-    const hasLight = lightKeys.some(name => typeof api[name] === "string" && api[name].trim() !== "");
-    const hasPush = api.PUSH_ENABLED === "true";
-    const hasSms = api.SMS_ENABLED === "true";
-    if (!hasLight && !hasPush && !hasSms) throw new Error("Production order notification worker needs at least one configured channel");
-    if (hasPush && (!api.VAPID_PUBLIC_KEY || !api.VAPID_PRIVATE_KEY))
-      throw new Error("Production CSR push configuration is incomplete");
-    if (hasSms && (!api.TWILIO_ACCOUNT_SID || !api.TWILIO_AUTH_TOKEN || !api.TWILIO_PHONE_NUMBER))
-      throw new Error("Production CSR SMS configuration is incomplete");
-    if (hasLight) {
-      if (!/^\d+$/.test(String(api.TUYA_TENANT_ID ?? "")) || Number(api.TUYA_TENANT_ID) <= 0)
-        throw new Error("Production order light tenant is invalid");
-      for (const name of lightKeys.slice(1)) {
-        if (typeof api[name] !== "string" || api[name].trim() === "")
-          throw new Error(`Required production order light setting is missing: ${name}`);
-      }
-      let tuyaUrl;
-      try { tuyaUrl = new URL(api.TUYA_API_BASE_URL); }
-      catch { throw new Error("Production order light API URL is invalid"); }
-      if (tuyaUrl.protocol !== "https:" || tuyaUrl.pathname !== "/" || tuyaUrl.search || tuyaUrl.hash ||
-          !["openapi.tuyaus.com", "openapi.tuyaeu.com", "openapi.tuyain.com", "openapi.tuyacn.com", "openapi-ueaz.tuyaus.com", "openapi-weaz.tuyaeu.com"].includes(tuyaUrl.hostname))
-        throw new Error("Production order light API URL is not approved");
+    if (!/^\d+$/.test(String(api.TUYA_TENANT_ID ?? "")) || Number(api.TUYA_TENANT_ID) <= 0)
+      throw new Error("Production order light tenant is invalid");
+    for (const name of ["TUYA_CLIENT_ID", "TUYA_CLIENT_SECRET", "TUYA_API_BASE_URL", "TUYA_DEVICE_ID"]) {
+      if (typeof api[name] !== "string" || api[name].trim() === "")
+        throw new Error(`Required production order light setting is missing: ${name}`);
     }
+    let tuyaUrl;
+    try { tuyaUrl = new URL(api.TUYA_API_BASE_URL); }
+    catch { throw new Error("Production order light API URL is invalid"); }
+    if (tuyaUrl.protocol !== "https:" || tuyaUrl.pathname !== "/" || tuyaUrl.search || tuyaUrl.hash ||
+        !["openapi.tuyaus.com", "openapi.tuyaeu.com", "openapi.tuyain.com", "openapi.tuyacn.com", "openapi-ueaz.tuyaus.com", "openapi-weaz.tuyaeu.com"].includes(tuyaUrl.hostname))
+      throw new Error("Production order light API URL is not approved");
   }
   if (
     typeof db.POSTGRES_PASSWORD !== "string" ||
@@ -758,6 +1035,8 @@ export function assertApprovedImageMetadata({ service, reference, image, manifes
     image.Config?.Labels?.["com.myorder.deploy-sha"] !== APPROVED_RELEASE.revisions[service]
   )
     throw new Error(`Approved ${service} image metadata does not match the frozen release`);
+  if (service==="api" && !["","0","0:0","root","root:root"].includes(image.Config?.User??""))
+    throw new Error("Approved API image cannot read the protected private CA at its runtime UID");
   return true;
 }
 
@@ -1224,6 +1503,285 @@ export function sameWriterInventory(left, right) {
   );
 }
 
+// Both new CSR claim channels are explicitly approved for this candidate.
+// Configuration is independently validated without revealing provider secrets.
+export function assertCsrNotificationConfig(api, { requireActivation = false } = {}) {
+  if (!["true", "false"].includes(api.SMS_ENABLED) || !["true", "false"].includes(api.PUSH_ENABLED))
+    throw new Error("CSR push and SMS flags must be explicit");
+  if (requireActivation && (api.SMS_ENABLED !== "true" || api.PUSH_ENABLED !== "true" || api.ORDER_NOTIFICATION_WORKER_ENABLED !== "1"))
+    throw new Error("Approved combined release requires active CSR push and SMS escalation");
+  if (api.PUSH_ENABLED === "true") {
+    try {
+      if (api.ORDER_NOTIFICATION_WORKER_ENABLED !== "1") throw new Error("worker disabled");
+      const privateKey = Buffer.from(api.VAPID_PRIVATE_KEY ?? "", "base64url");
+      const publicKey = Buffer.from(api.VAPID_PUBLIC_KEY ?? "", "base64url");
+      if (privateKey.length !== 32 || publicKey.length !== 65 ||
+          privateKey.toString("base64url") !== api.VAPID_PRIVATE_KEY ||
+          publicKey.toString("base64url") !== api.VAPID_PUBLIC_KEY)
+        throw new Error("invalid keys");
+      const ecdh = createECDH("prime256v1");
+      ecdh.setPrivateKey(privateKey);
+      if (!ecdh.getPublicKey().equals(publicKey)) throw new Error("key mismatch");
+      const subject = api.VAPID_SUBJECT ?? "";
+      if (!/^mailto:[^@\s]+@myorder\.fun$/i.test(subject) && subject !== "https://myorder.fun")
+        throw new Error("invalid subject");
+    } catch {
+      throw new Error("Production CSR push VAPID configuration is incomplete or invalid");
+    }
+  }
+  if (api.SMS_ENABLED === "true" && (
+    api.ORDER_NOTIFICATION_WORKER_ENABLED !== "1" ||
+    !/^AC[a-fA-F0-9]{32}$/.test(api.TWILIO_ACCOUNT_SID ?? "") ||
+    !/^[a-fA-F0-9]{32}$/.test(api.TWILIO_AUTH_TOKEN ?? "") ||
+    !/^\+[1-9][0-9]{7,14}$/.test(api.TWILIO_PHONE_NUMBER ?? "")
+  )) throw new Error("Production CSR SMS configuration is incomplete or invalid");
+  return true;
+}
+
+export async function verifyCsrSmsProviderReadiness(api, fetchImpl = fetch) {
+  assertCsrNotificationConfig(api);
+  if (api.SMS_ENABLED !== "true") return false;
+  const account = api.TWILIO_ACCOUNT_SID;
+  const origin = "https://api.twilio.com";
+  const path = "/2010-04-01/Accounts/" + account;
+  const authorization = "Basic " + Buffer.from(account + ":" + api.TWILIO_AUTH_TOKEN).toString("base64");
+  async function read(url) {
+    const response = await fetchImpl(url, {
+      method: "GET", redirect: "error", headers: { Authorization: authorization },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok || !response.body) throw new Error("invalid response");
+    const chunks = [];
+    let length = 0;
+    for await (const chunk of response.body) {
+      length += chunk.byteLength;
+      if (length > 65536) throw new Error("response too large");
+      chunks.push(chunk);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  }
+  try {
+    const current = await read(origin + path + ".json");
+    if (current.sid !== account || current.status !== "active" || current.type !== "Full") throw new Error("account unavailable");
+    const numbers = await read(origin + path + "/IncomingPhoneNumbers.json?" +
+      new URLSearchParams({PhoneNumber: api.TWILIO_PHONE_NUMBER, PageSize: "20"}));
+    if (!Array.isArray(numbers.incoming_phone_numbers) || !numbers.incoming_phone_numbers.some(number =>
+      number.account_sid === account && number.phone_number === api.TWILIO_PHONE_NUMBER && number.capabilities?.sms === true
+    )) throw new Error("sender unavailable");
+  } catch {
+    // Never reveal credentials, phone numbers, or provider response bodies.
+    throw new Error("Production CSR SMS provider account/sender readiness was not verified");
+  }
+  return true;
+}
+
+export function assertLegacySmsRollbackBoundary({ workerEnabled, smsEnabledTenantCount, candidateSmsEnabled, ledgerRows, newClaimJobs, willRun = true }) {
+  if (!["0","1"].includes(workerEnabled) || !Number.isSafeInteger(smsEnabledTenantCount) || smsEnabledTenantCount < 0 ||
+      ![72,73,74].includes(ledgerRows) || !Number.isSafeInteger(newClaimJobs) || newClaimJobs < 0)
+    throw new Error("Cannot verify original notification worker/legacy SMS state for rollback");
+  if (workerEnabled === "1" && smsEnabledTenantCount !== 0 && candidateSmsEnabled !== "true")
+    throw new Error("Candidate would disable active tenant SMS escalation");
+  if (workerEnabled === "1" && willRun && (ledgerRows !== 72 || newClaimJobs !== 0))
+    throw new Error("Old notification worker must not restart after claim migration or escalation activation");
+  return true;
+}
+
+// This no-migration payment candidate and its exact rollback baseline both
+// understand migration 0098/0099 and active claim escalation. Preserve the
+// effective runtime configuration instead of treating that baseline as the
+// pre-0098 legacy notification worker.
+// This separately approved immutable tooling revision activates only the
+// private ADI gateway. The previous baseline remains intentionally disabled.
+export const APPROVED_ZAPPY_AI_MODE="private";
+export const ZAPPY_PRIVATE_BASE="https://100.106.162.47:9443/v1";
+export const ZAPPY_PRIVATE_MODEL="adi-myorder";
+export const ZAPPY_CA_HOST="/home/serveradmin/.myorder-secrets/zappy-staging.crt";
+export const ZAPPY_CA_CONTAINER="/run/secrets/zappy-adi-ca.crt";
+export const ZAPPY_CA_FINGERPRINT="4A:83:31:FB:4B:DC:35:5C:BC:AE:C9:91:6D:C8:31:BD:8F:D9:C0:F1:67:90:8A:81:06:4F:C9:CF:77:12:D1:31";
+export function assertZappyAiExplicitlyDisabled(api) {
+  if (["ZAPPY_AI_BASE_URL","ZAPPY_AI_MODEL","ZAPPY_AI_API_KEY"].some(name=>String(api[name]??"").trim()!=="") ||
+      api.NODE_TLS_REJECT_UNAUTHORIZED==="0")
+    throw new Error("Original runtime must remain Zappy AI disabled; unapproved/partial AI or insecure TLS configuration");
+  return true;
+}
+
+export function assertZappyPrivateEnvironment(api) {
+  if (APPROVED_ZAPPY_AI_MODE!=="private" || api.ZAPPY_AI_BASE_URL!==ZAPPY_PRIVATE_BASE ||
+      api.ZAPPY_AI_MODEL!==ZAPPY_PRIVATE_MODEL || !/^[A-Za-z0-9._~+/=:-]{20,4096}$/.test(api.ZAPPY_AI_API_KEY??"") ||
+      api.NODE_EXTRA_CA_CERTS!==ZAPPY_CA_CONTAINER || api.NODE_TLS_REJECT_UNAUTHORIZED==="0")
+    throw new Error("Approved private Zappy configuration is missing, partial or insecure");
+  return true;
+}
+
+export function assertZappyPrivateComposeConfig(config) {
+  const api=config.services?.api;
+  assertZappyPrivateEnvironment(api?.environment??{});
+  const mounts=(api.volumes??[]).filter(value=>typeof value==="object" && value.target===ZAPPY_CA_CONTAINER);
+  if (mounts.length!==1 || mounts[0].type!=="bind" || mounts[0].source!==ZAPPY_CA_HOST ||
+      mounts[0].read_only!==true || mounts[0].bind?.create_host_path!==false)
+    throw new Error("Approved private Zappy CA bind must be exact, read-only, and cannot create host paths");
+  return true;
+}
+
+export function loadVerifiedZappyCa() {
+  assertRealFilesystemPath(ZAPPY_CA_HOST,"file");
+  const info=statSync(ZAPPY_CA_HOST);
+  const directory=statSync(path.dirname(ZAPPY_CA_HOST));
+  if ((info.mode&0o777)!==0o600 || info.nlink!==1 || info.uid!==process.getuid() ||
+      (directory.mode&0o777)!==0o700 || directory.uid!==process.getuid())
+    throw new Error("Approved private Zappy CA owner or mode is invalid");
+  const ca=readFileSync(ZAPPY_CA_HOST);
+  let certificate;
+  try {certificate=new X509Certificate(ca);} catch {throw new Error("Approved private Zappy CA is invalid");}
+  const now=Date.now();
+  if (certificate.fingerprint256!==ZAPPY_CA_FINGERPRINT || certificate.checkIP("100.106.162.47")!=="100.106.162.47" ||
+      Date.parse(certificate.validFrom)>now || Date.parse(certificate.validTo)<=now)
+    throw new Error("Approved private Zappy CA fingerprint, IP identity or validity mismatch");
+  return ca;
+}
+
+// A resumed TLS session can omit the peer certificate object even when the
+// TLS socket is valid. Force a fresh handshake for every pin-checked probe.
+export function requestZappyModels(ca, apiKey, request=httpsRequest) {
+  return new Promise((resolve,reject)=>{
+    const req=request(ZAPPY_PRIVATE_BASE+"/models",{method:"GET",ca,rejectUnauthorized:true,agent:false,
+      headers:{"Accept":"application/json",...(apiKey?{Authorization:"Bearer "+apiKey}:{})}},response=>{
+      try {
+        if (response.socket?.authorized!==true || response.socket.getPeerCertificate()?.fingerprint256!==ZAPPY_CA_FINGERPRINT) {
+          response.destroy(); reject(new Error("peer verification failed"));return;
+        }
+        const chunks=[];let size=0;
+        response.on("data",data=>{size+=data.length;if(size>65536){response.destroy();reject(new Error("response too large"));}else chunks.push(data);});
+        response.on("error",reject);
+        response.on("end",()=>{try{resolve({status:response.statusCode,body:response.statusCode===200?JSON.parse(Buffer.concat(chunks).toString("utf8")):null});}catch{reject(new Error("invalid model response"));}});
+      } catch {reject(new Error("private TLS verification failed"));}
+    });
+    req.on("error",reject);req.setTimeout(10000,()=>req.destroy(new Error("timeout")));req.end();
+  });
+}
+export async function verifyZappyPrivateGateway(config,{readCa=loadVerifiedZappyCa,probe=requestZappyModels}={}) {
+  assertZappyPrivateComposeConfig(config);
+  const api=config.services.api.environment;
+  try {
+    const ca=readCa();
+    const unauthorized=await probe(ca,undefined);
+    if (unauthorized.status!==401) throw new Error("anonymous gateway access");
+    const authenticated=await probe(ca,api.ZAPPY_AI_API_KEY);
+    if (authenticated.status!==200 || !Array.isArray(authenticated.body?.data) ||
+        !authenticated.body.data.some(model=>model.id===ZAPPY_PRIVATE_MODEL))
+      throw new Error("private model unavailable");
+  } catch {throw new Error("Approved private Zappy TLS/auth/model readiness was not verified");}
+  return true;
+}
+
+/** The newly started exact image must itself trust the read-only CA and use
+ * the intended private gateway. No customer data or completions are sent. */
+export function verifyZappyPrivateRuntime(compose,{spawn=spawnSync}={}) {
+  const script=`(async()=>{const e=process.env; if(e.ZAPPY_AI_BASE_URL!==${JSON.stringify(ZAPPY_PRIVATE_BASE)}||e.ZAPPY_AI_MODEL!==${JSON.stringify(ZAPPY_PRIVATE_MODEL)}||e.NODE_EXTRA_CA_CERTS!==${JSON.stringify(ZAPPY_CA_CONTAINER)}||e.NODE_TLS_REJECT_UNAUTHORIZED==='0'||!e.ZAPPY_AI_API_KEY)process.exit(1);
+    const fs=await import('node:fs');const {X509Certificate}=await import('node:crypto');
+    const cert=new X509Certificate(fs.readFileSync(e.NODE_EXTRA_CA_CERTS));
+    if(cert.fingerprint256!==${JSON.stringify(ZAPPY_CA_FINGERPRINT)}||cert.checkIP('100.106.162.47')!=='100.106.162.47')process.exit(1);
+    const result=await fetch(e.ZAPPY_AI_BASE_URL+'/models',{method:'GET',headers:{Authorization:'Bearer '+e.ZAPPY_AI_API_KEY},redirect:'error',signal:AbortSignal.timeout(10000)});
+    if(result.status!==200||!result.body)process.exit(1);const chunks=[];let size=0;
+    for await(const chunk of result.body){size+=chunk.byteLength;if(size>65536)process.exit(1);chunks.push(chunk);}
+    const data=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!Array.isArray(data.data)||!data.data.some(m=>m.id===e.ZAPPY_AI_MODEL))process.exit(1);
+  })().catch(()=>process.exit(1));`;
+  const result=spawn("docker",[...compose.args,"exec","-T","api","node","-e",script],{timeout:15000,encoding:"utf8",env:releaseComposeEnvironment()});
+  if(result.error||result.status!==0)throw new Error("Exact private Zappy runtime TLS/auth/model readiness not verified");
+  return true;
+}
+
+export function assertPaymentReleaseNotificationContinuity(runtime, candidate) {
+  assertCsrNotificationConfig(runtime, {requireActivation:true});
+  assertCsrNotificationConfig(candidate, {requireActivation:true});
+  for (const name of ["PUSH_ENABLED","SMS_ENABLED","ORDER_NOTIFICATION_WORKER_ENABLED","TWILIO_ACCOUNT_SID","TWILIO_AUTH_TOKEN","TWILIO_PHONE_NUMBER","VAPID_PUBLIC_KEY","VAPID_PRIVATE_KEY","VAPID_SUBJECT",
+    "TUYA_TENANT_ID","TUYA_CLIENT_ID","TUYA_CLIENT_SECRET","TUYA_API_BASE_URL","TUYA_DEVICE_ID"]) {
+    if ((runtime[name] ?? "") !== (candidate[name] ?? ""))
+      throw new Error("Runtime notification configuration differs from validated payment candidate");
+  }
+  return true;
+}
+
+export function assertActivePrivateRuntimeContinuity(runtime, candidate, mounts) {
+  assertZappyPrivateEnvironment(runtime);
+  assertZappyPrivateEnvironment(candidate);
+  const caMounts=(mounts??[]).filter(mount=>mount.Destination===ZAPPY_CA_CONTAINER);
+  if (caMounts.length!==1 || caMounts[0].Type!=="bind" || caMounts[0].Source!==ZAPPY_CA_HOST || caMounts[0].RW!==false)
+    throw new Error("Existing active private Zappy runtime CA mount mismatch");
+  for (const name of ["ZAPPY_AI_BASE_URL","ZAPPY_AI_MODEL","ZAPPY_AI_API_KEY","NODE_EXTRA_CA_CERTS"])
+    if(runtime[name]!==candidate[name])throw new Error("Existing active private Zappy runtime configuration changed");
+  return assertPaymentReleaseNotificationContinuity(runtime,candidate);
+}
+
+function assertLiveApiNotificationRollback(compose, container) {
+  const env=Object.fromEntries((container.Config?.Env??[]).map(item=>{
+    const pos=item.indexOf("=");return [item.slice(0,pos),item.slice(pos+1)];
+  }));
+  return assertActivePrivateRuntimeContinuity(env,compose.config.services.api.environment,container.Mounts);
+}
+
+export const DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256 = "172ca865c0eb6fba2bbc01f74e0f07d42a87db9dde6db3bb87f8088466c25927";
+
+/** Use the exact reviewed candidate script, not a weaker equivalent query. */
+export function loadDigitalCheckoutDowngradeGuard(releaseRoot) {
+  const sourcePath = path.join(releaseRoot, "scripts/release/assert-digital-checkout-downgrade-safe.sql");
+  assertRealFilesystemPath(sourcePath, "file");
+  const source = readFileSync(sourcePath);
+  if (createHash("sha256").update(source).digest("hex") !== DIGITAL_CHECKOUT_DOWNGRADE_GUARD_SHA256)
+    throw new Error("Reviewed digital checkout downgrade guard checksum mismatch");
+  return source;
+}
+
+export function integratedRollbackDisposition({apiStopAttempted,migrationStarted,replacementStarted,migrationBoundaryRows,priorIsBaseline,priorIsApproved}) {
+  if (!mayRestoreRollbackApi({apiStopAttempted,migrationStarted,replacementStarted})) return "forward-only";
+  if (priorIsBaseline===true && !priorIsApproved && migrationBoundaryRows===74) return "restore-original-baseline";
+  if (priorIsApproved===true && !priorIsBaseline && migrationBoundaryRows===76) return "restore-exact-approved";
+  return "forward-only";
+}
+
+export function assertNoMigrationPrivateAdminRelease(boundary) {
+  if (boundary?.rows!==76 || boundary?.state!=="applied")
+    throw new Error("Private admin release requires exact already-applied 76-row lineage; no migrations permitted");
+  return true;
+}
+
+export function noMigrationPrivateRollbackDisposition({apiStopAttempted,migrationStarted,replacementStarted,migrationBoundaryRows,priorIsBaseline,priorIsApproved}) {
+  if (!mayRestoreRollbackApi({apiStopAttempted,migrationStarted,replacementStarted}) || migrationBoundaryRows!==76) return "forward-only";
+  if(priorIsBaseline===true && !priorIsApproved)return "restore-original-baseline";
+  if(priorIsApproved===true && !priorIsBaseline)return "restore-exact-approved";
+  return "forward-only";
+}
+
+export function assertNoPaymentReleaseMigration(migrationState) {
+  if (migrationState !== "applied")
+    throw new Error("Payment release requires the complete exact 74-row ledger; no migrations permitted");
+  return true;
+}
+
+/** Execute immediately before restoring an unreviewed-v1 writer.
+ * Caller must prove all database writers and ingress are stopped; never
+ * automatically cancel attempts, change payment state or release holds. */
+export function verifyDigitalCheckoutDowngradeBeforeRestart(compose, containerBaseline, {
+  verifyInventory = verifyWriterSet, verifyStopped = stopAndVerifyWriters, spawn = spawnSync,
+} = {}) {
+  if (!sameWriterInventory(verifyInventory(compose), containerBaseline))
+    throw new Error("Production writer inventory changed before legacy restart");
+  verifyStopped(compose, containerBaseline);
+  const source = loadDigitalCheckoutDowngradeGuard(compose.releaseRoot);
+  const result = spawn("docker", [
+    ...compose.args, "exec", "-T", "db", "psql", "-X", "-v", "ON_ERROR_STOP=1",
+    "-U", String(compose.config.services.db.environment.POSTGRES_USER), "-d", PRODUCTION.database, "-f", "-",
+  ], { input: source, env: releaseComposeEnvironment(), timeout: 30000, encoding:"utf8" });
+  if (result.error || result.status !== 0) {
+    // The SQL's only custom error is an aggregate count; other SQL errors
+    // can contain private values. Do not surface any raw output.
+    if (typeof result.stderr === "string" && /DIGITAL_CHECKOUT_DOWNGRADE_BLOCKED: \d+ unresolved reviewed attempts; \d+ unresolved credit holds/.test(result.stderr))
+      throw new Error("DIGITAL_CHECKOUT_DOWNGRADE_BLOCKED: unresolved reviewed attempts or credit holds; no legacy writer restarted");
+    throw new Error("Digital checkout downgrade guard could not be verified; no legacy writer restarted");
+  }
+  return true;
+}
+
 function verifyWriterSet(compose) {
   const rows = run("docker", [
     "ps",
@@ -1270,6 +1828,8 @@ function verifyWriterSet(compose) {
     api?.image === approvedImageReference("api");
   if (!apiIsBaseline && !apiIsApproved)
     throw new Error("Current production API is not the exact recorded rollback or approved image");
+  const notificationRuntime=JSON.parse(run("docker",["inspect",api.id]))[0];
+  assertLiveApiNotificationRollback(compose,notificationRuntime);
   const platform = idsByService.get("platform");
   const platformIsBaseline =
     platform?.imageId === PRODUCTION_BASELINE.platformImage &&
@@ -1416,6 +1976,20 @@ function stopAndVerifyWriters(compose, containerBaseline) {
     throw new Error(
       `Production database still has ${sessions} client connections; refusing snapshot/migration`,
     );
+}
+
+function verifyLegacyCheckoutCutover(compose) {
+  const unresolved = query(compose, `
+    SELECT count(*) FROM public.digital_checkout_attempts
+    WHERE NOT (checkout_snapshot ? 'reviewedFinancial')
+      AND (
+        state IN ('prepared', 'creating', 'created', 'approved', 'capturing', 'captured', 'reconciliation_required')
+        OR (state = 'finalized' AND finalized_order_id IS NULL)
+        OR (state = 'failed' AND (provider_order_id IS NOT NULL OR reconciliation_state IN ('pending', 'manual_review')))
+      )
+  `);
+  if (unresolved !== "0")
+    throw new Error("Production checkout cutover requires reconciliation of unresolved legacy digital attempts");
 }
 
 async function verifyProductionPayPalReadiness(compose) {
@@ -1688,6 +2262,17 @@ function safePrintAssetsCopy(apiId, sharedRoot) {
   }
 }
 
+export function releaseRepresentativeCountsSql(ledgerRows) {
+  let result = "SELECT 'orders='||(SELECT count(*) FROM orders)||';inventory_transaction_log='||(SELECT count(*) FROM inventory_transaction_log)||';inventory_reservations='||(SELECT count(*) FROM inventory_reservations)||';inventory_balances='||(SELECT count(*) FROM inventory_balances)||';catalog_items='||(SELECT count(*) FROM catalog_items)||';order_items='||(SELECT count(*) FROM order_items)";
+  if (ledgerRows >= 72) result += "||';order_notification_jobs='||(SELECT count(*) FROM order_notification_jobs)";
+  if (ledgerRows >= 74) result += "||';zappy_campaigns='||(SELECT count(*) FROM zappy_campaigns)||';zappy_campaign_recipients='||(SELECT count(*) FROM zappy_campaign_recipients)||';zappy_campaign_impressions='||(SELECT count(*) FROM zappy_campaign_impressions)";
+  if (ledgerRows >= 74) result += "||';support_threads='||(SELECT count(*) FROM support_threads)||';support_messages='||(SELECT count(*) FROM support_messages)||';digital_checkout_attempts='||(SELECT count(*) FROM digital_checkout_attempts)||';customer_credit_ledger='||(SELECT count(*) FROM customer_credit_ledger)";
+  if (ledgerRows >= 75) result += "||';support_escalation_jobs='||(SELECT count(*) FROM support_escalation_jobs)";
+  if (ledgerRows >= 76) result += "||';zappy_knowledge_revisions='||(SELECT count(*) FROM zappy_knowledge_revisions)||';notifications='||(SELECT count(*) FROM notifications)";
+  if (ledgerRows >= 77) result += "||';customer_order_alert_jobs='||(SELECT count(*) FROM customer_order_alert_jobs)";
+  return result;
+}
+
 function createSnapshot(compose, backupRoot, baseline) {
   const sourceApi = baseline?.get("api");
   const sourcePlatform = baseline?.get("platform");
@@ -1730,13 +2315,13 @@ function createSnapshot(compose, backupRoot, baseline) {
     compose,
     "SELECT id || '|' || hash || '|' || created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
-  if (![PRODUCTION_PREDECESSOR_LEDGER_ROWS, PRODUCTION_TARGET_LEDGER_ROWS, PRODUCTION_CURRENT_LEDGER_ROWS, PRODUCTION_ZAPPY_LEDGER_ROWS].includes(ledger.split("\n").length))
+  if (ledger.split("\n").length!==77)
     throw new Error(
-      "Expected a recognized production snapshot ledger (66, 67, 71 or 72 rows)",
+      "Expected exact existing 77-row snapshot ledger",
     );
   const counts = query(
     compose,
-    "SELECT 'orders='||(SELECT count(*) FROM orders)||';inventory_transaction_log='||(SELECT count(*) FROM inventory_transaction_log)||';inventory_reservations='||(SELECT count(*) FROM inventory_reservations)||';inventory_balances='||(SELECT count(*) FROM inventory_balances)||';catalog_items='||(SELECT count(*) FROM catalog_items)||';order_items='||(SELECT count(*) FROM order_items)",
+    releaseRepresentativeCountsSql(ledger.split("\n").length),
   );
   const fd = openSync(partial, "wx", 0o600);
   try {
@@ -1913,6 +2498,27 @@ export async function loadPreservedSnapshot(backupRoot) {
   };
 }
 
+/** A PostgreSQL image first starts a temporary Unix-socket-only server to
+ * initialize the database, then stops it and starts the final server. A
+ * socket readiness probe can succeed against that temporary server. Require
+ * an actual SQL connection to the final TCP listener inside the network-none
+ * recovery container, with a bounded wait. */
+export function waitForIsolatedRecoveryPostgres(name, {
+  spawn = spawnSync,
+  sleep = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000),
+  attempts = 90,
+} = {}) {
+  for (let i = 0; i < attempts; i++) {
+    const check = spawn("docker", [
+      "exec", name, "psql", "-h", "127.0.0.1", "-U", "postgres",
+      "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc", "SELECT 1",
+    ], { encoding: "utf8", timeout: 5000 });
+    if (!check.error && check.status === 0 && check.stdout?.trim() === "1") return true;
+    if (i + 1 < attempts) sleep();
+  }
+  throw new Error("Isolated recovery database final TCP listener did not become ready");
+}
+
 function restoreSnapshotInIsolation(snapshot) {
   const name = `myorder-release1-restore-${process.pid}-${Date.now()}`;
   if (spawnSync("docker", ["inspect", name], { stdio: "ignore" }).status === 0)
@@ -1936,29 +2542,7 @@ function restoreSnapshotInIsolation(snapshot) {
   ]);
   const started = true;
   try {
-    let ready = false;
-    for (let i = 0; i < 45; i++) {
-      const check = spawnSync(
-        "docker",
-        [
-          "exec",
-          name,
-          "pg_isready",
-          "-U",
-          "postgres",
-          "-d",
-          "alavont_recovery",
-        ],
-        { stdio: "ignore" },
-      );
-      if (check.status === 0) {
-        ready = true;
-        break;
-      }
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
-    }
-    if (!ready)
-      throw new Error("Isolated recovery database did not become ready");
+    waitForIsolatedRecoveryPostgres(name);
     const fd = openSync(snapshot.archive, "r");
     const result = spawnSync(
       "docker",
@@ -1967,6 +2551,8 @@ function restoreSnapshotInIsolation(snapshot) {
         "-i",
         name,
         "pg_restore",
+        "-h",
+        "127.0.0.1",
         "-U",
         "postgres",
         "-d",
@@ -2023,6 +2609,10 @@ function restoreSnapshotInIsolation(snapshot) {
       throw new Error("Isolated restore schema diagnostic returned invalid JSON");
     }
     assertPreReleaseSchemaInvariantDiagnostics(invariantRows, ledgerRows);
+    if (CUSTOMER_ALERT_RELEASE_ROWS.includes(ledgerRows)) {
+      const predecessor = run("docker", ["exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc", `SELECT ${customerAlertSchemaSql(ledgerRows)}`]).trim();
+      if (predecessor !== "t") throw new Error("Isolated restore integrated predecessor schema does not match ledger");
+    }
     const counts = run("docker", [
       "exec",
       name,
@@ -2035,13 +2625,13 @@ function restoreSnapshotInIsolation(snapshot) {
       "-v",
       "ON_ERROR_STOP=1",
       "-Atc",
-      "SELECT 'orders='||(SELECT count(*) FROM orders)||';inventory_transaction_log='||(SELECT count(*) FROM inventory_transaction_log)||';inventory_reservations='||(SELECT count(*) FROM inventory_reservations)||';inventory_balances='||(SELECT count(*) FROM inventory_balances)||';catalog_items='||(SELECT count(*) FROM catalog_items)||';order_items='||(SELECT count(*) FROM order_items)",
+      releaseRepresentativeCountsSql(ledgerRows),
     ]);
     if (counts.trim() !== snapshot.counts.trim())
       throw new Error(
         "Restored representative table counts differ from snapshot metadata",
       );
-    const migrations = migrationsForRestoredLedger(ledgerRows);
+    const migrations = CUSTOMER_ALERT_RELEASE_ROWS.includes(ledgerRows)?customerAlertMigrationPlan(ledgerRows):migrationsForRestoredLedger(ledgerRows,{integratedRelease:INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows)});
     for (const [migration, filename] of migrations) {
       const migrationPath = path.join(
         PRODUCTION.root,
@@ -2130,14 +2720,31 @@ function restoreSnapshotInIsolation(snapshot) {
         AND (${storefrontClosureSchemaSql})
         AND (${holidayDecorationsSchemaSql}) AND (${staffSessionSchemaSql}) AND (${customerDebtSchemaSql}) AND (${shiftInventoryOverrideCodesSchemaSql})
         ${ledgerRows >= PRODUCTION_CURRENT_LEDGER_ROWS ? `AND (${zappySupportSchemaSql})` : ""}
+        ${CUSTOMER_ALERT_RELEASE_ROWS.includes(ledgerRows) ? `AND (${customerAlertSchemaSql(77)})` : INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows) ? `AND (${integratedMigrationSchemaSql(76)})` : ZAPPY_CAMPAIGN_RELEASE_LEDGER_ROWS.includes(ledgerRows)? `AND (${csrClaimSchemaSql}) AND (${zappyCampaignSchemaSql})`:""}
         AND (SELECT count(*) FROM drizzle.__drizzle_migrations)=${ledgerRows}`,
     ]).trim();
     if (rehearsalVerified !== "t")
       throw new Error("Isolated production rehearsal schema verification failed");
+    if (INTEGRATED_RELEASE_LEDGER_ROWS.includes(ledgerRows)||CUSTOMER_ALERT_RELEASE_ROWS.includes(ledgerRows)) {
+      const preservedLedger = run("docker", ["exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc",
+        "SELECT id || '|' || hash || '|' || created_at::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id"]).trim();
+      if (preservedLedger !== recoveredLedger.trim()) throw new Error("Isolated campaign rehearsal altered the preserved ledger");
+      if (ledgerRows===76) {
+        const emptyJobs=run("docker",["exec",name,"psql","-U","postgres","-d","alavont_recovery","-X","-v","ON_ERROR_STOP=1","-Atc","SELECT NOT EXISTS (SELECT 1 FROM customer_order_alert_jobs)"]).trim();
+        if(emptyJobs!=="t") throw new Error("Customer alert migration attempted historical job backfill");
+      }
+      if (ledgerRows < 76) {
+        const emptyNewTables = ledgerRows===74
+          ? "SELECT NOT EXISTS (SELECT 1 FROM support_escalation_jobs) AND NOT EXISTS (SELECT 1 FROM zappy_knowledge_revisions)"
+          : "SELECT NOT EXISTS (SELECT 1 FROM zappy_knowledge_revisions)";
+        const noNewData = run("docker", ["exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery", "-X", "-v", "ON_ERROR_STOP=1", "-Atc",emptyNewTables]).trim();
+        if (noNewData !== "t") throw new Error("Integrated migration created unexpected escalation or knowledge data");
+      }
+    }
     const countsAfterRehearsal = run("docker", [
       "exec", name, "psql", "-U", "postgres", "-d", "alavont_recovery",
       "-X", "-v", "ON_ERROR_STOP=1", "-Atc",
-      "SELECT 'orders='||(SELECT count(*) FROM orders)||';inventory_transaction_log='||(SELECT count(*) FROM inventory_transaction_log)||';inventory_reservations='||(SELECT count(*) FROM inventory_reservations)||';inventory_balances='||(SELECT count(*) FROM inventory_balances)||';catalog_items='||(SELECT count(*) FROM catalog_items)||';order_items='||(SELECT count(*) FROM order_items)",
+      releaseRepresentativeCountsSql(ledgerRows),
     ]).trim();
     if (countsAfterRehearsal !== snapshot.counts.trim())
       throw new Error("Migration 0077-through-0092 rehearsal changed representative production data counts");
@@ -2197,6 +2804,10 @@ function verifyMigrationSourceChecksums(releaseRoot) {
     [SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION, `${SHIFT_INVENTORY_OVERRIDE_CODES_MIGRATION.tag}.sql`],
     ...POST_0092_MIGRATIONS.map(migration => [migration, `${migration.tag}.sql`]),
     [ZAPPY_SUPPORT_MIGRATION, `${ZAPPY_SUPPORT_MIGRATION.tag}.sql`],
+    [CSR_CLAIM_ALERT_MIGRATION, `${CSR_CLAIM_ALERT_MIGRATION.tag}.sql`],
+    [ZAPPY_CAMPAIGN_MIGRATION, `${ZAPPY_CAMPAIGN_MIGRATION.tag}.sql`],
+    ...integratedMigrationPlan(74),
+    ...customerAlertMigrationPlan(76),
   ]) {
     const migrationPath = path.join(releaseRoot, "lib/db/drizzle", filename);
     if (createHash("sha256").update(readFileSync(migrationPath)).digest("hex") !== migration.sha256)
@@ -2210,18 +2821,23 @@ function verifyMigration(compose) {
     "SELECT substring(hash from 1 for 0) || id::text FROM drizzle.__drizzle_migrations ORDER BY created_at,id",
   );
   const ledgerRows = actual.split("\n").length;
-  if (ledgerRows !== PRODUCTION_ZAPPY_LEDGER_ROWS)
-    throw new Error("Production migration ledger must have 72 applied entries for this release");
+  if (ledgerRows !== PRODUCTION_INTEGRATED_LEDGER_ROWS)
+    throw new Error("Production migration ledger must have 77 applied entries for this release");
   const journal = JSON.parse(
     readFileSync(
       path.join(compose.releaseRoot, "lib/db/drizzle/meta/_journal.json"),
       "utf8",
     ),
   );
-  if (journal.entries.length !== PRODUCTION_ZAPPY_LEDGER_ROWS ||
-      journal.entries.at(-1)?.tag !== ZAPPY_SUPPORT_MIGRATION.tag ||
-      ZAPPY_PRODUCTION_MIGRATIONS.some(tag => !journal.entries.some(entry => entry.tag === tag))) {
-    throw new Error("Candidate migration journal must contain the reviewed 72-entry Zappy lineage");
+  if (journal.entries.length !== PRODUCTION_INTEGRATED_LEDGER_ROWS ||
+      journal.entries[71]?.tag !== ZAPPY_SUPPORT_MIGRATION.tag ||
+      journal.entries[72]?.tag !== CSR_CLAIM_ALERT_MIGRATION.tag ||
+      journal.entries[73]?.tag !== ZAPPY_CAMPAIGN_MIGRATION.tag ||
+      journal.entries[74]?.tag !== ZAPPY_ADI_HANDOFF_MIGRATION.tag || String(journal.entries[74]?.when)!==ZAPPY_ADI_HANDOFF_MIGRATION.timestamp ||
+      journal.entries[75]?.tag !== ZAPPY_KNOWLEDGE_MIGRATION.tag || String(journal.entries[75]?.when)!==ZAPPY_KNOWLEDGE_MIGRATION.timestamp ||
+      journal.entries[76]?.tag!==CUSTOMER_ALERT_MIGRATION.tag || String(journal.entries[76]?.when)!==CUSTOMER_ALERT_MIGRATION.timestamp ||
+      INTEGRATED_PRODUCTION_MIGRATIONS.some(tag => !journal.entries.some(entry => entry.tag === tag))) {
+    throw new Error("Candidate migration journal must contain the reviewed ordered 77-entry customer alert lineage");
   }
   verifyMigrationSourceChecksums(compose.releaseRoot);
   const validator = run(
@@ -2240,14 +2856,14 @@ function verifyMigration(compose) {
     ],
     { env: { ...process.env, DEPLOY_SHA: releaseIdentity.sha } },
   );
-  for (const tag of ZAPPY_PRODUCTION_MIGRATIONS)
+  for (const tag of INTEGRATED_PRODUCTION_MIGRATIONS)
     if (!validator.includes(`APPLIED ${tag} `))
       throw new Error(`Post-migration validator did not confirm ${tag}`);
   if (!validator.includes(`APPLIED ${MIGRATION_0077.tag} `))
     throw new Error(`Post-migration validator did not preserve ${MIGRATION_0077.tag}`);
   if (!validator.includes(`APPLIED ${MIGRATION_0078.tag} `))
     throw new Error(`Post-migration validator did not preserve ${MIGRATION_0078.tag}`);
-  if (classifyMigrationLineage(validator, { zappyRelease: true }) !== "applied")
+  if (classifyCustomerAlertLineage(validator).state !== "applied")
     throw new Error(
       "Post-migration validator did not confirm the complete candidate migration lineage",
     );
@@ -2255,7 +2871,7 @@ function verifyMigration(compose) {
     SELECT (${fulfillmentSchemaSql}) AND
       (${storefrontClosureSchemaSql}) AND
       (${holidayDecorationsSchemaSql}) AND (${staffSessionSchemaSql}) AND (${customerDebtSchemaSql}) AND (${shiftInventoryOverrideCodesSchemaSql}) AND
-      (${zappySupportSchemaSql}) AND
+      (${customerAlertSchemaSql(77)}) AND
       EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='catalogue_options' AND column_name='option_values' AND udt_name='jsonb')
       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='catalog_items' AND column_name='barcode' AND udt_name='text')
       AND EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='order_items' AND column_name='variant_snapshot' AND udt_name='jsonb')
@@ -2426,12 +3042,45 @@ function verifyP0Schema(compose) {
   return true;
 }
 
-export function classifyMigrationLineage(output, { zappyRelease = false } = {}) {
+export function classifyMigrationLineage(output, { zappyRelease = false, zappyCampaignRelease = false, integratedRelease = false } = {}) {
   const expected = EXPECTED_PRODUCTION_MIGRATIONS;
   const applied = APPLIED_PRODUCTION_MIGRATIONS;
   const pending = [
     ...output.matchAll(/\[migration-ledger\] PENDING ([^ ]+)/g),
   ].map((match) => match[1]);
+  if (integratedRelease) {
+    const summary = [...output.matchAll(/^\[migration-ledger\] recognized lineage preserved: (\d+)\/(\d+)\s*$/gm)];
+    if (summary.length===1 && summary[0][2]==="76") {
+      const rows=Number(summary[0][1]);
+      if (INTEGRATED_RELEASE_LEDGER_ROWS.includes(rows)) {
+        const expectedPending=integratedMigrationPlan(rows).map(([migration])=>migration.tag);
+        const requiredApplied=rows===74?ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS:rows===75?[...ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS,ZAPPY_ADI_HANDOFF_MIGRATION.tag]:INTEGRATED_PRODUCTION_MIGRATIONS;
+        const appliedTags=[...output.matchAll(/^\[migration-ledger\] APPLIED ([^ ]+) /gm)].map(match=>match[1]);
+        if (appliedTags.length===rows && new Set(appliedTags).size===rows && JSON.stringify(pending)===JSON.stringify(expectedPending) && requiredApplied.every(tag=>appliedTags.includes(tag))) {
+          // New migration status/hash lines must exactly correspond to their reviewed bytes.
+          const lines=[ZAPPY_ADI_HANDOFF_MIGRATION,ZAPPY_KNOWLEDGE_MIGRATION].every(migration=>{
+            const status=expectedPending.includes(migration.tag)?"PENDING":"APPLIED";
+            const matches=output.split("\n").filter(line=>line.startsWith(`[migration-ledger] APPLIED ${migration.tag} `)||line.startsWith(`[migration-ledger] PENDING ${migration.tag} `));
+            return matches.length===1 && matches[0].trim()===`[migration-ledger] ${status} ${migration.tag} sha256=${migration.sha256}`;
+          });
+          if(lines) return pending.length?"pending":"applied";
+        }
+      }
+    }
+    throw new Error("Production migration state is not the reviewed exact 74/76, 75/76, or fully applied 76/76 integrated lineage");
+  }
+  if (zappyCampaignRelease) {
+    const summary = [...output.matchAll(/^\[migration-ledger\] recognized lineage preserved: (\d+)\/(\d+)\s*$/gm)];
+    if (summary.length === 1 && summary[0][2] === "74") {
+      const ledgerRows = Number(summary[0][1]);
+      const plan = ledgerRows === 72 ? [ZAPPY_PRODUCTION_MIGRATIONS,[CSR_CLAIM_ALERT_MIGRATION.tag,ZAPPY_CAMPAIGN_MIGRATION.tag]]
+        : ledgerRows === 73 ? [CSR_ALERT_PRODUCTION_MIGRATIONS,[ZAPPY_CAMPAIGN_MIGRATION.tag]]
+        : ledgerRows === 74 ? [ZAPPY_CAMPAIGN_PRODUCTION_MIGRATIONS,[]] : null;
+      if (plan && JSON.stringify(pending) === JSON.stringify(plan[1]) &&
+          plan[0].every(tag => output.includes(`APPLIED ${tag} `))) return pending.length ? "pending" : "applied";
+    }
+    throw new Error("Production migration state is not the reviewed ordered 72/74, 73/74, or fully applied 74/74 Zappy campaign lineage");
+  }
   if (zappyRelease) {
     if (pending.length === 1 && pending[0] === ZAPPY_SUPPORT_MIGRATION.tag &&
         applied.every(tag => output.includes(`APPLIED ${tag} `)) &&
@@ -2482,7 +3131,10 @@ function validatePendingLineage(compose) {
     ],
     { env: { ...process.env, DEPLOY_SHA: releaseIdentity.sha } },
   );
-  return classifyMigrationLineage(output, { zappyRelease: true });
+  const {state,rows}=classifyCustomerAlertLineage(output);
+  if (query(compose,`SELECT ${customerAlertSchemaSql(rows)}`) !== "t")
+    throw new Error("Production integrated physical schema does not match the reviewed ledger boundary");
+  return {state,rows};
 }
 
 async function waitFor(url, expectedSha, attempts = 45) {
@@ -2667,6 +3319,7 @@ async function main() {
   let compose;
   let containerBaseline;
   let migrationState = "unknown";
+  let migrationBoundaryRows=0;
   let apiStopAttempted = false;
   let migrationStarted = false;
   let replacementStarted = false;
@@ -2674,22 +3327,26 @@ async function main() {
     "verify-release-images": async () => verifyApprovedReleaseImages(),
     validate: async () => {
       compose = validateComposeRuntimeConfig(releaseRoot, envFile, overlayFile);
+      await verifyZappyPrivateGateway(compose.config);
+      assertCsrNotificationConfig(compose.config.services.api.environment, {requireActivation:true});
       await verifyProductionPayPalReadiness(compose);
+      await verifyCsrSmsProviderReadiness(compose.config.services.api.environment);
       containerBaseline = verifyWriterSet(compose);
     },
     "validate-lineage": async () => {
       verifyMigrationSourceChecksums(compose.releaseRoot);
-      migrationState = validatePendingLineage(compose);
-      const runtimeAlreadyAdvanced = ["api", "platform"].some((service) => {
-        const current = containerBaseline.get(service);
-        return (
-          (current?.imageId === APPROVED_RELEASE.manifests[service] &&
-            current?.revision === APPROVED_RELEASE.revisions[service] &&
-            current?.image === approvedImageReference(service))
-        );
-      });
-      if (runtimeAlreadyAdvanced && migrationState !== "applied")
-        throw new Error("Approved runtime image cannot be resumed before the exact 72-row migration lineage is applied");
+      if (APPROVED_REVIEWED_CHECKOUT_WRITER) loadDigitalCheckoutDowngradeGuard(compose.releaseRoot);
+      const boundary=validatePendingLineage(compose);
+      migrationState=boundary.state; migrationBoundaryRows=boundary.rows;
+      verifyLegacyCheckoutCutover(compose);
+      const current=containerBaseline.get("api");
+      const platform=containerBaseline.get("platform");
+      const apiBaseline=current?.imageId===PRODUCTION_BASELINE.apiImage && current?.revision===PRODUCTION_BASELINE.apiRevision && current?.image===PRODUCTION_BASELINE.apiReference;
+      const apiApproved=current?.imageId===APPROVED_RELEASE.manifests.api && current?.revision===APPROVED_RELEASE.revisions.api && current?.image===approvedImageReference("api");
+      assertCustomerAlertRuntimeBoundary(boundary,apiBaseline,apiApproved);
+      if(apiBaseline && (platform?.imageId!==PRODUCTION_BASELINE.platformImage||platform?.revision!==PRODUCTION_BASELINE.platformRevision||platform?.image!==PRODUCTION_BASELINE.platformReference))
+        throw new Error("Customer alert predecessor platform identity mismatch");
+
     },
     "verify-writer-inventory": async () => {
       const current = verifyWriterSet(compose);
@@ -2709,6 +3366,11 @@ async function main() {
     },
     "verify-writers-stopped": async () => {
       stopAndVerifyWriters(compose, containerBaseline);
+      const boundary=validatePendingLineage(compose);
+      if (boundary.rows!==migrationBoundaryRows || boundary.state!==migrationState) throw new Error("Integrated migration boundary changed after writer shutdown");
+      if(boundary.rows===77&&query(compose,"SELECT NOT EXISTS (SELECT 1 FROM customer_order_alert_jobs WHERE state='processing')")!=="t")
+        throw new Error("Customer alert worker has unresolved processing jobs; no automatic restart");
+      verifyLegacyCheckoutCutover(compose);
       safePrintAssetsCopy(containerBaseline.get("api").id, sharedRoot);
     },
     snapshot: async () => {
@@ -2731,23 +3393,21 @@ async function main() {
       return restoreSnapshotInIsolation(snapshot.value);
     },
     migrate: async () => {
-      if (migrationState === "applied") {
-        console.log("production resume: exact 72-row migration lineage is already applied");
-        return;
-      }
-      migrationStarted = true;
-      run("docker", [...compose.args, "run", "--pull", "never", "--rm", "--no-deps", "migrate"], {
-        env: releaseComposeEnvironment(),
-      });
+      if(migrationBoundaryRows!==77||migrationState!=="applied") throw new Error("Payment regression release must not execute any migration");
+      console.log("Exact 77-row lineage already applied; no migration executed");
     },
-    "verify-migration": async () => verifyMigration(compose),
+    "verify-migration": async () => {
+      verifyMigration(compose);
+      if(migrationBoundaryRows!==77||query(compose,releaseRepresentativeCountsSql(77)).trim()!==snapshot.value?.counts?.trim())
+        throw new Error("No-migration release altered production representative or notification counts");
+    },
     "start-api": async () => {
       replacementStarted = true;
       return run("docker", [...compose.args, "up", "--pull", "never", "--no-build", "-d", "--no-deps", "api"], {
         env: releaseComposeEnvironment(),
       });
     },
-    "verify-api": async () => waitForApiContainer(compose, sha),
+    "verify-api": async () => { await waitForApiContainer(compose, sha); verifyZappyPrivateRuntime(compose); },
     "start-platform-proxy": async () =>
       run(
         "docker",
@@ -2860,7 +3520,7 @@ async function main() {
       const recentLogs = readSmokeRecentServiceLogs(compose);
       const secretLikeLogEntries = (
         recentLogs.match(
-          /(?:PAYPAL_CLIENT_SECRET|UBER_CLIENT_SECRET|SETTINGS_ENC_KEY|CLERK_SECRET_KEY|PRINT_BRIDGE_API_KEY)\s*[:=]\s*(?!\[REDACTED\])\S+|authorization\s*:\s*bearer\s+\S+/gi,
+          /(?:PAYPAL_CLIENT_SECRET|UBER_CLIENT_SECRET|SETTINGS_ENC_KEY|CLERK_SECRET_KEY|PRINT_BRIDGE_API_KEY|ZAPPY_AI_API_KEY)\s*[:=]\s*(?!\[REDACTED\])\S+|authorization\s*:\s*bearer\s+\S+/gi,
         ) ?? []
       ).length;
       if (secretLikeLogEntries)
@@ -2901,22 +3561,16 @@ async function main() {
   try {
     await executeProductionSequence(actions);
   } catch (error) {
-    if (
-      mayRestoreRollbackApi({ apiStopAttempted, migrationStarted, replacementStarted }) &&
-      containerBaseline?.get("api")?.id
-    ) {
+    if (mayRestoreRollbackApi({ apiStopAttempted, migrationStarted, replacementStarted }) && containerBaseline?.get("api")?.id) {
       const priorApiId = containerBaseline.get("api").id;
       const inspected = JSON.parse(run("docker", ["inspect", priorApiId]))[0];
-      if (
-        inspected.Image !== PRODUCTION_BASELINE.apiImage ||
-        inspected.Config.Image !== PRODUCTION_BASELINE.apiReference ||
-        inspected.Config.Labels?.["org.opencontainers.image.revision"] !== PRODUCTION_BASELINE.apiRevision ||
-        inspected.Config.Labels?.["com.docker.compose.project"] !==
-          PRODUCTION.project
-      )
-        throw new Error(
-          "Pre-migration failure: preserved production API baseline could not be verified; API remains stopped",
-        );
+      const priorIsBaseline=inspected.Image===PRODUCTION_BASELINE.apiImage && inspected.Config.Image===PRODUCTION_BASELINE.apiReference &&
+        inspected.Config.Labels?.["org.opencontainers.image.revision"]===PRODUCTION_BASELINE.apiRevision;
+      const priorIsApproved=inspected.Image===APPROVED_RELEASE.manifests.api && inspected.Config.Image===approvedImageReference("api") &&
+        inspected.Config.Labels?.["org.opencontainers.image.revision"]===APPROVED_RELEASE.revisions.api;
+      const disposition=customerAlertRollbackDisposition({apiStopAttempted,migrationStarted,replacementStarted,migrationBoundaryRows,priorIsBaseline,priorIsApproved});
+      if (disposition==="forward-only" || inspected.Config.Labels?.["com.docker.compose.project"]!==PRODUCTION.project)
+        throw new Error("Integrated failure requires forward-only recovery; no previous writer restarted");
       const priorNginxId = containerBaseline.get("nginx")?.id;
       const priorNginx = priorNginxId
         ? JSON.parse(run("docker", ["inspect", priorNginxId]))[0]
@@ -2930,11 +3584,23 @@ async function main() {
         throw new Error(
           "Pre-migration failure: original production ingress identity could not be verified; services remain stopped",
         );
+      // The baseline is a legacy payment writer. Require the read-only downgrade
+      // guard before restarting it, and forbid restoration after replacement starts.
+      assertLiveApiNotificationRollback(compose, inspected);
+      if (!inspected.State?.Running) {
+        const currentBoundary=validatePendingLineage(compose);
+        if (currentBoundary.rows!==migrationBoundaryRows) throw new Error("Integrated migration boundary changed; no previous writer restarted");
+        if (disposition==="restore-original-baseline" && APPROVED_REVIEWED_CHECKOUT_WRITER) verifyDigitalCheckoutDowngradeBeforeRestart(compose, containerBaseline);
+        else {
+          if (!sameWriterInventory(verifyWriterSet(compose), containerBaseline)) throw new Error("Production writer inventory changed before exact approved restart");
+          stopAndVerifyWriters(compose,containerBaseline);
+        }
+      }
       if (!inspected.State?.Running) run("docker", ["start", priorApiId]);
       if (!priorNginx.State?.Running) run("docker", ["start", priorNginxId]);
-      await waitFor("http://127.0.0.1:8081/api/healthz", PRODUCTION_BASELINE.apiRevision);
+      await waitFor("http://127.0.0.1:8081/api/healthz", disposition==="restore-original-baseline"?PRODUCTION_BASELINE.apiRevision:APPROVED_RELEASE.revisions.api);
       throw new Error(
-        `Pre-migration deployment gate failed; restored the original API container (${error instanceof Error ? error.message : "unknown"})`,
+        `Integrated deployment gate failed; restored the exact original API container (${error instanceof Error ? error.message : "unknown"})`,
       );
     }
     throw error;

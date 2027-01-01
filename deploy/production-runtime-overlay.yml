@@ -9,8 +9,15 @@ services:
       RECEIPT_PRINT_ENABLED: "false"
       LABEL_PRINT_ENABLED: "false"
       ORDER_NOTIFICATION_WORKER_ENABLED: ${ORDER_NOTIFICATION_WORKER_ENABLED:-0}
+      NODE_EXTRA_CA_CERTS: /run/secrets/zappy-adi-ca.crt
     volumes:
       - /opt/alavont/shared/print-assets:/var/lib/myorder/print-assets
+      - type: bind
+        source: /home/serveradmin/.myorder-secrets/zappy-staging.crt
+        target: /run/secrets/zappy-adi-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
   platform:
     image: ${MYORDER_PLATFORM_IMAGE:?approved Platform image is required}
     pull_policy: never
